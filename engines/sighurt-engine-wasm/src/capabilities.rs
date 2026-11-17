@@ -1062,10 +1062,16 @@ fn resolve_url(state: &HostState, raw: &str) -> String {
         .and_then(|base| base.join(raw))
         .map_or_else(|_| raw.to_string(), |url| url.as_str().to_string());
     // A guest can make up any number of URLs, of any length; only remember a page's worth.
-    if urls.len() < 1024 && raw.len() <= 1024 {
+    if may_cache_url(urls.len(), raw, &url) {
         urls.insert(raw.to_string(), url.clone());
     }
     url
+}
+
+/// Whether `resolve_url` may remember `raw` and its resolution `url`, given `cached` entries:
+/// both are kept, so both are bounded (a resolution can be as long as the page's URL).
+fn may_cache_url(cached: usize, raw: &str, url: &str) -> bool {
+    cached < 1024 && raw.len() <= 1024 && url.len() <= 4096
 }
 
 /// The guest handle after `last`: handles count up from 1 and skip 0, which guests read as
@@ -2510,6 +2516,15 @@ fn load_module(engine: &WasmEngine, parent: &HostState, url: &str) -> Option<(i3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolved_urls_are_cached_only_when_small() {
+        assert!(may_cache_url(0, "a", "https://x/a"));
+        assert!(!may_cache_url(1024, "a", "https://x/a"));
+        assert!(!may_cache_url(0, &"a".repeat(1025), "https://x/a"));
+        assert!(may_cache_url(0, "a", &"b".repeat(4096)));
+        assert!(!may_cache_url(0, "a", &"b".repeat(4097)));
+    }
 
     #[test]
     fn registers_the_guest_api() {
