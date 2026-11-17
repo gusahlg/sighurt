@@ -235,6 +235,9 @@ impl<T: Clone + PartialEq> Navigator<T> {
             sent.moved = true;
             return None;
         }
+        // Before any document committed there is nothing to commit within; the request waits
+        // for its load, as [`loading_stopped`](Self::loading_stopped) lets it.
+        self.document?;
         let navigation = sent.navigation;
         self.sent = None;
         let url = history.current()?.1.to_owned();
@@ -348,6 +351,16 @@ mod tests {
         nav.started();
         nav.committed(url(1), list(&[1], 0));
         nav
+    }
+
+    #[test]
+    fn a_list_change_before_any_document_commits_nothing() {
+        let mut nav = Navigator::<u32>::default();
+        let navigation = NavigationId::next();
+        nav.load(navigation, url(1));
+        assert!(nav.list_changed(true, list(&[1], 0)).is_none());
+        // The request still waits for its load.
+        assert_eq!(nav.started(), (navigation, true));
     }
 
     #[test]

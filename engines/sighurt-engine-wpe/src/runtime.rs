@@ -1886,9 +1886,16 @@ unsafe extern "C" fn script_done(
         let error: glib::Error = unsafe { from_glib_full(error) };
         Err(error.message().to_owned())
     } else {
-        let text: glib::GString = unsafe { from_glib_full(ffi::jsc_value_to_string(value)) };
+        // NULL when converting the value threw: a panic here would cross into C.
+        let text = unsafe { ffi::jsc_value_to_string(value) };
+        let outcome = if text.is_null() {
+            Err("the script's result has no string form".to_owned())
+        } else {
+            let text: glib::GString = unsafe { from_glib_full(text) };
+            Ok(text.to_string())
+        };
         unsafe { glib::gobject_ffi::g_object_unref(value.cast()) };
-        Ok(text.to_string())
+        outcome
     };
     let note = match tag {
         Tag::Test => Note::Script(outcome),
