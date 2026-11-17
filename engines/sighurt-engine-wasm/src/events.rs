@@ -44,6 +44,8 @@ const MAX_QUEUED_EVENTS: usize = 4096;
 const MAX_LISTENERS: usize = 1024;
 /// Largest custom event, type and payload together, in bytes; larger ones are dropped.
 const MAX_EVENT_BYTES: usize = 64 * 1024;
+/// The longest event type a listener may name: each listener keeps its type twice.
+const MAX_EVENT_TYPE: usize = 1024;
 
 /// `online_state` sentinel values.
 const ONLINE_UNKNOWN: u8 = 0;
@@ -406,7 +408,9 @@ pub fn register_event_functions(linker: &mut Linker<HostState>) -> Result<()> {
         "api_on_event",
         |caller: Caller<'_, HostState>, type_ptr: u32, type_len: u32, callback_id: u32| -> u32 {
             match guest_str(&caller, type_ptr, type_len) {
-                Some(event_type) if !event_type.is_empty() => {
+                Some(event_type)
+                    if !event_type.is_empty() && event_type.len() <= MAX_EVENT_TYPE =>
+                {
                     let mut events = caller.data().events.lock().unwrap();
                     events.add_listener(event_type, callback_id)
                 }

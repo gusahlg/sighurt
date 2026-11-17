@@ -357,7 +357,9 @@ impl VideoPlaybackState {
         let dur = self.duration_ms();
         let pos = if self.playing {
             let start = self.play_start.expect("play_start when playing");
-            self.base_position_ms + start.elapsed().as_millis() as u64
+            // Saturating: with no video loaded a seek keeps any position the guest names.
+            self.base_position_ms
+                .saturating_add(u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX))
         } else {
             self.base_position_ms
         };
@@ -804,6 +806,14 @@ pub fn register_video_functions(linker: &mut Linker<HostState>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clock_seeked_to_the_end_of_time_does_not_overflow() {
+        let mut state = VideoPlaybackState::default();
+        state.seek(u64::MAX);
+        state.play();
+        assert_eq!(state.current_position_ms(), u64::MAX);
+    }
 
     /// Nothing a guest names reaches FFmpeg unless it is an HTTP(S) URL the policy allows.
     #[test]
