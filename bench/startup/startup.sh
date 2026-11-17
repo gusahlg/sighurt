@@ -68,7 +68,7 @@ os.execv(sys.argv[1], sys.argv[1:])' "$sig" "${START_URL:-demo://pattern}" > "$r
     wait $pid 2>/dev/null
     [[ $rep == 0 ]] && continue
     python3 -I - "$run/sig.log" "$i" "$rep" >> "$out/runs.txt" <<'PY'
-import re, sys
+import os, re, sys
 log, build, rep = sys.argv[1:]
 t = {}
 startup = ''
@@ -83,7 +83,7 @@ for line in open(log, errors='replace'):
         t.setdefault('chrome_' + surface, at)
         if surface == 'page':
             t.setdefault('page', at)
-    elif kind == 'frame' and 'engine=demo' in rest:
+    elif kind == 'frame' and 'engine=' + os.environ.get('START_ENGINE', 'demo') + ' ' in rest + ' ':
         key = 'page'
     elif kind == 'startup':
         startup = rest.strip()

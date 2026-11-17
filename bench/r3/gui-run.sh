@@ -11,7 +11,8 @@
 # WPE WebKit; workloads without a prefix run in Servo, `wpe-*` in WebKit, whose `.htm` files
 # r-wpe.config.toml routes to it) and LABEL-light/sig (`demo-*` workloads: the demo engine).
 # Workloads are bench/r3/workloads.toml. Each run is one bench/measure JSON in OUT; analyse
-# with bench/r3/gui-analyze.py OUT.
+# with bench/r3/gui-analyze.py OUT. A LABEL of the form NAME@mimalloc or NAME@jemalloc runs NAME's
+# builds with that allocator LD_PRELOADed (from the repository's pinned nixpkgs).
 set -u
 out=$(realpath -m "$1") reps=$2 labels=$3 workloads=$4
 here=$(cd "$(dirname "$0")" && pwd)
@@ -19,12 +20,19 @@ bench=$(cd "$here/.." && pwd)
 bin=${R3_BIN:-$HOME/sig-out/r3-perf/bin}
 mkdir -p "$out/builds" "$out/home"
 cp "$here"/builds/*.config.toml "$out/builds/"
+repo=$(cd "$bench/.." && pwd)
 for label in $labels; do
+  name=${label%@*} preload=
+  if [[ $label == *@* ]]; then
+    alloc=${label#*@}
+    preload=$(nix-build --no-out-link -E "(import $repo/nix/nixpkgs.nix {}).$alloc")/lib/lib$alloc.so
+  fi
+  preload_line=${preload:+"LD_PRELOAD = \"$preload\""}
   for kind in servo wpe demo; do
     case $kind in
-      servo) dir=$bin/$label-full config=r.config.toml ;;
-      wpe) dir=$bin/$label-full config=r-wpe.config.toml ;;
-      demo) dir=$bin/$label-light config=r-demo.config.toml ;;
+      servo) dir=$bin/$name-full config=r.config.toml ;;
+      wpe) dir=$bin/$name-full config=r-wpe.config.toml ;;
+      demo) dir=$bin/$name-light config=r-demo.config.toml ;;
     esac
     cat > "$out/builds/$label-$kind.toml" <<EOF
 description = "$label-$kind"
@@ -41,6 +49,7 @@ sig = "sig"
 [env]
 SIG_DIAG = "1"
 HOME = "$out/home"
+$preload_line
 EOF
   done
 done

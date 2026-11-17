@@ -6,14 +6,16 @@
 # Cases: hover (LABEL-light, pointer motion every 10 ms over demo://resize: status line and page
 # repaint), churn (LABEL-light, tab switches every 125 ms between a demo page and sig://home),
 # servo-scroll (LABEL-full, a wheel notch every 1/60 s over a long page), servo-type (LABEL-full,
-# a letter every 100 ms into a textarea above a long document), wpe-scroll (LABEL-full).
+# a letter every 100 ms into a textarea above a long document), wpe-scroll (LABEL-full),
+# startup and startup-session (LABEL-light from its exec, 3 s, with no session or with
+# bench/r3/session-100.toml restored).
 set -u
 out=$(realpath -m "$1") label=$2
 here=$(cd "$(dirname "$0")" && pwd)
 bench=$(cd "$here/.." && pwd)
 bin=${R3_BIN:-$HOME/sig-out/r3-perf/bin}
 mkdir -p "$out"
-for case in ${PROFILE_CASES:-hover churn servo-scroll servo-type wpe-scroll}; do
+for case in ${PROFILE_CASES:-hover churn servo-scroll servo-type wpe-scroll startup startup-session}; do
   run=$out/run-$case
   rm -rf "$run" && mkdir -p "$run/config/sighurt" "$run/state" "$run/data" "$run/cache"
   case $case in
@@ -21,6 +23,7 @@ for case in ${PROFILE_CASES:-hover churn servo-scroll servo-type wpe-scroll}; do
     servo-scroll) sig=$bin/$label-full/sig; urls="file://$bench/workloads/research/long.html" ;;
     servo-type) sig=$bin/$label-full/sig; urls="file://$bench/workloads/research/type.html" ;;
     wpe-scroll) sig=$bin/$label-full/sig; urls="file://$bench/workloads/research/long.htm" ;;
+    startup*) sig=$bin/$label-light/sig; urls="demo://pattern" ;;
   esac
   cat > "$run/config/sighurt/config.toml" <<CONF
 version = 1
@@ -36,8 +39,19 @@ schemes = ["demo"]
 [routing.wpe]
 extensions = ["htm"]
 [session]
-restore = false
+restore = $([[ $case == startup-session ]] && echo true || echo false)
 CONF
+  if [[ $case == startup* ]]; then
+    [[ $case == startup-session ]] && { mkdir -p -m 700 "$run/state/sighurt"; install -m 600 "$here/session-100.toml" "$run/state/sighurt/session.toml"; }
+    XDG_CONFIG_HOME=$run/config XDG_STATE_HOME=$run/state XDG_CACHE_HOME=$run/cache XDG_DATA_HOME=$run/data \
+      HOME=$run SIG_DIAG=1 perf record -q -F 20000 --call-graph dwarf,8192 -o "$out/$label-$case.data" -- "$sig" $urls > "$run/sig.log" 2>&1 &
+    pid=$!
+    sleep 3
+    pkill -INT -f "^$sig $urls" ; wait $pid
+    perf report -i "$out/$label-$case.data" --comm sig --no-children -g none --sort dso,symbol --percent-limit 0.5 --stdio 2>&1 | grep -v '^#' | grep -v '^$' | head -60 > "$out/$label-$case.owner.txt"
+    perf report -i "$out/$label-$case.data" --no-children -g none --sort comm,dso --stdio 2>&1 | grep -v '^#' | grep -v '^$' | head -25 > "$out/$label-$case.threads.txt"
+    continue
+  fi
   XDG_CONFIG_HOME=$run/config XDG_STATE_HOME=$run/state XDG_CACHE_HOME=$run/cache XDG_DATA_HOME=$run/data \
     HOME=$run "$sig" $urls > "$run/sig.log" 2>&1 &
   pid=$!

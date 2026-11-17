@@ -922,6 +922,36 @@ struct Shown<'a> {
 
 /// The per-tab arithmetic of [`BrowserState::summary`]: the current view, the committed
 /// address and title, whether it is loading, and back and forward.
+/// [`BrowserState::tabs`].
+pub struct Tabs<'a> {
+    state: &'a BrowserState,
+    tabs: std::slice::Iter<'a, Tab>,
+}
+
+impl<'a> Iterator for Tabs<'a> {
+    type Item = TabSummary<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.tabs.next().map(|tab| self.state.summary(tab))
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        self.tabs.nth(n).map(|tab| self.state.summary(tab))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.tabs.size_hint()
+    }
+}
+
+impl ExactSizeIterator for Tabs<'_> {}
+
+impl DoubleEndedIterator for Tabs<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.tabs.next_back().map(|tab| self.state.summary(tab))
+    }
+}
+
 fn shown<'a>(tab: &'a Tab, views: &'a BTreeMap<ViewId, View>, env: &Environment) -> Shown<'a> {
     let view = tab.current_view().and_then(|id| views.get(&id));
     let (url, title, content, reloads) = match tab.current() {
@@ -1119,9 +1149,14 @@ impl BrowserState {
         self.active
     }
 
-    /// The tabs, in tab-strip order, as the chrome shows them.
-    pub fn tabs(&self) -> impl ExactSizeIterator<Item = TabSummary<'_>> {
-        self.tabs.iter().map(|tab| self.summary(tab))
+    /// The tabs, in tab-strip order, as the chrome shows them. Each summary is made as it is
+    /// reached: `nth` and `skip` make none for the tabs they pass over, so `tabs().nth(active)`
+    /// costs one summary however many tabs there are.
+    pub fn tabs(&self) -> Tabs<'_> {
+        Tabs {
+            state: self,
+            tabs: self.tabs.iter(),
+        }
     }
 
     /// A view the core knows, for diagnostics.
