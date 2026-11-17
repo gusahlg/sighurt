@@ -1461,6 +1461,47 @@ mod tests {
         }
     }
 
+    /// The output layer's own cost of one page frame: a 300 KB sixel and a 4096-byte-chunked
+    /// kitty upload of the same size, written through a sink that takes `take` bytes a write
+    /// (a pty takes a few KiB at a time), drained to the end. Prints microseconds per frame.
+    /// `tools/cargo test --release -p sighurt-tui --lib output_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a timing, run by hand"]
+    fn output_cost() {
+        let mut sixel = b"\x1bP0;1;0q\"1;1;1600;880".to_vec();
+        while sixel.len() < 300_000 {
+            sixel.extend_from_slice(b"#12!40~#200!17?-$#3??@@~~");
+        }
+        sixel.extend_from_slice(b"\x1b\\");
+        let mut kitty = Vec::new();
+        while kitty.len() < 300_000 {
+            kitty.extend_from_slice(b"\x1b_Gm=1;");
+            kitty.extend(std::iter::repeat_n(b'A', 4096));
+            kitty.extend_from_slice(b"\x1b\\");
+        }
+        for (name, frame) in [("sixel", &sixel), ("kitty", &kitty)] {
+            for take in [4096, 65536] {
+                let sink = Takes(take);
+                let mut times = Vec::new();
+                for _ in 0..50 {
+                    let mut output = Output::new(16 << 20);
+                    let start = std::time::Instant::now();
+                    output.write_frame(&sink, frame, |_| true).expect("write");
+                    while output.pending_len() > 0 {
+                        output.drain(&&sink, &mut |_| true).expect("drain");
+                    }
+                    times.push(start.elapsed());
+                }
+                times.sort_unstable();
+                eprintln!(
+                    "output_cost {name} {} bytes, {take} a write: median {:.1} us",
+                    frame.len(),
+                    times[times.len() / 2].as_secs_f64() * 1e6
+                );
+            }
+        }
+    }
+
     fn devnull() -> std::fs::File {
         let path = if cfg!(windows) { "NUL" } else { "/dev/null" };
         std::fs::File::options()
