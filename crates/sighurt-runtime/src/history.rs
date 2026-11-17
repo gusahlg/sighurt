@@ -133,7 +133,7 @@ enum Owner {
 pub enum Ownership {
     /// This `sig` holds the session's lock: a share of it, held until the history is written
     /// for the last time.
-    Owner(Arc<fs::File>),
+    Owner(Arc<crate::persistence::SessionLock>),
     /// Another `sig` holds it.
     Elsewhere,
     /// Nobody could take it here (a read-only state directory).
@@ -854,7 +854,7 @@ struct Writer {
 impl Writer {
     fn new(
         path: PathBuf,
-        lock: Arc<fs::File>,
+        lock: Arc<crate::persistence::SessionLock>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> io::Result<Self> {
         let shared = Arc::new(Shared {
@@ -986,7 +986,7 @@ mod tests {
         let lock = fs::File::create(dir.join("session.lock")).unwrap();
         opened(
             Some(dir.join("history.toml")),
-            Ownership::Owner(Arc::new(lock)),
+            Ownership::Owner(Arc::new(crate::persistence::SessionLock(lock))),
             remember,
         )
     }
