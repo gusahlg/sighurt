@@ -1507,12 +1507,15 @@ impl App {
     /// Asks the engines for page content where text mode shows it (the shown view, if its
     /// engine has it), and stops where it no longer does. Returns whether it changed any.
     fn sync_semantics(&mut self) -> bool {
-        let live: HashSet<ViewId> = self.session.views().keys().copied().collect();
-        self.tui.semantic_on.retain(|view| live.contains(view));
-        let wants: Vec<(ViewId, bool)> = self
-            .session
-            .views()
+        let views = self.session.views();
+        self.tui.semantic_on.retain(|view| views.contains_key(view));
+        // Only a visible view in text mode wants its text, so only the views asked before and
+        // the visible ones can change: hidden tabs cost nothing here.
+        let wants: Vec<(ViewId, bool)> = views
             .iter()
+            .filter(|(view, entry)| {
+                (self.tui.text_mode && entry.visible) || self.tui.semantic_on.contains(view)
+            })
             .map(|(&view, entry)| {
                 let has = self
                     .session
@@ -1939,30 +1942,32 @@ impl App {
         let core = self.session.core();
         let active = core.active();
         let room = usize::from(self.tui.terminal.size().cols).saturating_mul(4);
-        let tabs = core
-            .tabs()
-            .enumerate()
-            .map(|(index, tab)| match index == active {
-                true => TabLine {
-                    engine: tab_engine(core, &tab).map(str::to_owned),
-                    title: tab.title.chars().take(room).collect(),
-                    // What it is loading until something commits: a new tab's first page.
-                    url: tab
-                        .url
-                        .or(tab.requested)
-                        .unwrap_or_default()
-                        .chars()
-                        .take(room)
-                        .collect(),
-                    loading: tab.loading,
+        // Only the active tab's line says more than whether it loads: no other tab's summary
+        // is made, so a draw does not cost more with every tab open in the background.
+        let tabs = (0..core.tabs().len())
+            .map(
+                |index| match (index == active).then(|| core.tabs().nth(index)).flatten() {
+                    Some(tab) => TabLine {
+                        engine: tab_engine(core, &tab).map(str::to_owned),
+                        title: tab.title.chars().take(room).collect(),
+                        // What it is loading until something commits: a new tab's first page.
+                        url: tab
+                            .url
+                            .or(tab.requested)
+                            .unwrap_or_default()
+                            .chars()
+                            .take(room)
+                            .collect(),
+                        loading: tab.loading,
+                    },
+                    None => TabLine {
+                        title: String::new(),
+                        url: String::new(),
+                        loading: core.tab_loading(index),
+                        engine: None,
+                    },
                 },
-                false => TabLine {
-                    title: String::new(),
-                    url: String::new(),
-                    loading: tab.loading,
-                    engine: None,
-                },
-            })
+            )
             .collect();
         let error_text = core
             .tabs()

@@ -628,6 +628,10 @@ pub struct BrowserState {
     pressed: HashMap<(SeatId, KeyCode), Option<ViewId>>,
     /// The terminals internal pages started.
     ptys: Ptys,
+    /// The views that may be visible or focused (a superset; [`Self::settle_engines`] keeps it):
+    /// only these can need hiding or blurring, so settling does not visit every view of every
+    /// background tab.
+    engaged: BTreeSet<ViewId>,
 }
 
 /// Applies `event` to `state` and returns what the executable should do.
@@ -1107,6 +1111,7 @@ impl BrowserState {
             held: None,
             pressed: HashMap::new(),
             ptys: Ptys::default(),
+            engaged: BTreeSet::new(),
         }
     }
 
@@ -1157,6 +1162,17 @@ impl BrowserState {
             state: self,
             tabs: self.tabs.iter(),
         }
+    }
+
+    /// Whether the tab at `index` is loading: its summary's `loading`, without the rest of the
+    /// summary (a frontend that shows only that of the tabs it does not show).
+    pub fn tab_loading(&self, index: usize) -> bool {
+        self.tabs.get(index).is_some_and(|tab| {
+            let view = tab.current_view().and_then(|id| self.views.get(&id));
+            let switching = tab.switch.and_then(|switch| self.views.get(&switch.view));
+            let pending = switching.or(view).and_then(|v| v.navigations.latest());
+            switching.is_some() || pending.is_some() || view.is_some_and(|v| v.loading)
+        })
     }
 
     /// A view the core knows, for diagnostics.
@@ -3389,9 +3405,13 @@ impl BrowserState {
         let shown = self.shown_view();
         let focused = self.focused_view();
         // Blur and hide first, so two views never have the keyboard at once.
-        for view in self.views.values_mut().filter(|v| !v.closing) {
-            let id = view.id;
-            let command = |command| Effect::Engine { view: id, command };
+        let views = &mut self.views;
+        self.engaged.retain(|id| {
+            let Some(view) = views.get_mut(id).filter(|v| !v.closing) else {
+                // A closing view keeps what it had; a closed one is gone.
+                return views.contains_key(id);
+            };
+            let command = |command| Effect::Engine { view: *id, command };
             if view.focused && focused != Some(view.id) {
                 view.focused = false;
                 fx.push(command(EngineCommand::SetFocus(false)));
@@ -3400,7 +3420,8 @@ impl BrowserState {
                 view.visible = false;
                 fx.push(command(EngineCommand::SetVisibility(false)));
             }
-        }
+            view.visible || view.focused
+        });
         if let Some(id) = shown {
             let zoom = self.tabs[self.active].zoom;
             let zooms = self.capabilities(&self.views[&id].engine).page_zoom;
@@ -3418,6 +3439,7 @@ impl BrowserState {
                 view.focused = true;
                 command(EngineCommand::SetFocus(true));
             }
+            self.engaged.insert(id);
         }
     }
 
