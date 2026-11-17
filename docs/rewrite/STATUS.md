@@ -5049,3 +5049,36 @@ Newest last. Each entry says what was decided and why.
     chrome surfaces, the comparison on macOS's and Windows' runners. Work: Claude Opus 5.5
     (lane), Claude Sonnet (the comparison harness), GPT-6 Astra (review of the Vulkan
     lifetime code).
+161. **The terminal pages' programs on macOS; the Wasm engine, a configuration watch, a
+    report event and crash restoration on Windows** (17 November 2026, branch `r3-port`;
+    amends 151; PORTING.md). On macOS the runtime's `pty.rs` is Unix's: a kqueue
+    `EVFILT_PROC`/`NOTE_EXIT` watch (with `waitid(WNOWAIT)` for an exit before it) and an
+    `EVFILT_USER` event for the session's end replace the pidfd and the pipe, `/dev/ptmx` is
+    opened with `O_CLOEXEC`, and the child marks close-on-exec every descriptor below the
+    higher of the soft limit and the highest one open before the fork, in place of
+    `close_range`. The grants, the launch activation and the `PATH` rule are the core's and
+    the same on every system. On Windows the Wasm engine builds without FFmpeg (video
+    refuses, `video_none.rs`; `Cargo.lock` unchanged) and with it sig's own pages; the
+    configuration is watched (`ReadDirectoryChangesW` on a thread: the stop event first, a
+    deadline only the configuration file moves, an overflow read as a change); the event
+    `Local\sighurt-report-<pid>` asks for the report, at most once a second, and is given up
+    when the name already exists; an unhandled-exception filter puts the console back, its
+    leave sequence written by a helper thread waited for 200 ms at most; the address line
+    takes drive and share paths. Found on the way: rustix reads a `&mut Vec` as a buffer of
+    its length, so the macOS configuration watch had never read its events and kept the
+    owner loop awake after the first change in its directory (fixed); the macOS "stall" of
+    the garbage test (151's open item) was the test's watchdog, the probe answer's late bytes
+    having become hundreds of `sig://help` tabs through the default keys (the test's keys
+    now only reach the page, and it runs again). An outside review of the lane's diff found
+    six defects (the sweep's limit, the pre-created event, the filter's blocking write, three
+    in the Windows watch), all fixed, and no Linux regression. The wgpu renderer's comparison
+    with the CPU backend (160) runs on both runners: on Metal ("Apple Paravirtual device")
+    within tolerance and blocking; on DX12 over WARP within tolerance in two runs, and in one
+    the test process died with an access violation as four tests opened devices at once,
+    unexplained, so that step does not block. *Evidence*: Ports run 44071337245 (macOS 969
+    tests, Windows 962, none failed) and CI run 44071337156 on 627c3ee; louise-pc's Linux
+    lines and both cross-checks. *Not there*: ConPTY for the terminal pages (they refuse on
+    Windows; the design is in PORTING.md); video on Windows; any real terminal emulator; any
+    web engine or window on either (Servo in the terminal on macOS is written up in
+    PORTING.md, untested); the pre-created event, a stalled console and the overflow were
+    not provoked on a runner. Work: Claude Opus 5.5 (lane), GPT-6 Astra (review).
