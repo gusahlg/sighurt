@@ -276,6 +276,7 @@ impl Wire {
     }
 }
 
+const BEL: u8 = 0x07;
 const CAN: u8 = 0x18;
 const SUB: u8 = 0x1a;
 const ESC: u8 = 0x1b;
@@ -395,10 +396,51 @@ pub fn terminator(wire: Wire) -> Terminator {
 
 /// `wire` after `bytes` have been written.
 pub fn advance(mut wire: Wire, bytes: &[u8]) -> Wire {
-    for &byte in bytes {
+    let mut index = 0;
+    while index < bytes.len() {
+        index += unchanged_run(wire, &bytes[index..]);
+        let Some(&byte) = bytes.get(index) else {
+            break;
+        };
         wire = step(wire, byte);
+        index += 1;
     }
     wire
+}
+
+/// How many leading bytes of `bytes` leave `wire` as it is, found without stepping through
+/// them: in ground, a string, a DCS body or a passthrough whose content is at ground or in a
+/// string, only `ESC` (and in an OSC also `BEL`) changes the state. A page frame is almost all
+/// such bytes (a sixel's body, a kitty chunk's base64). 0 in any other state.
+fn unchanged_run(wire: Wire, bytes: &[u8]) -> usize {
+    let osc = match (wire.outer, wire.inner) {
+        (Outer::Ground | Outer::Str | Outer::Dcs, _) => false,
+        (Outer::Osc, _) => true,
+        (Outer::Pass, Inner::Ground | Inner::Str) => false,
+        (Outer::Pass, Inner::Osc) => true,
+        _ => return 0,
+    };
+    let stops = |byte: u8| byte == ESC || (osc && byte == BEL);
+    // Eight bytes at a time: a word has an `ESC` (or a `BEL`) when one of its bytes XORed
+    // with it is zero.
+    const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
+    const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
+    let has_zero = |word: u64| word.wrapping_sub(ONES) & !word & HIGHS != 0;
+    let (words, _) = bytes.as_chunks::<8>();
+    let mut run = 0;
+    for word in words {
+        let word = u64::from_ne_bytes(*word);
+        if has_zero(word ^ (ONES * u64::from(ESC)))
+            || (osc && has_zero(word ^ (ONES * u64::from(BEL))))
+        {
+            break;
+        }
+        run += 8;
+    }
+    run + bytes[run..]
+        .iter()
+        .position(|&byte| stops(byte))
+        .unwrap_or(bytes.len() - run)
 }
 
 fn step(wire: Wire, byte: u8) -> Wire {
@@ -676,7 +718,13 @@ pub(super) fn plan_write(start: Wire, bytes: &[u8]) -> (usize, Wire) {
         len: 1,
     };
     let mut wire = start;
-    for (index, &byte) in bytes.iter().enumerate() {
+    let mut index = 0;
+    while index < bytes.len() {
+        // Bytes that change nothing need none of the checks below.
+        index += unchanged_run(wire, &bytes[index..]);
+        let Some(&byte) = bytes.get(index) else {
+            break;
+        };
         let next = step(wire, byte);
         if next != wire && !seen.contains(next) {
             if !covers(publish, next) {
@@ -693,6 +741,7 @@ pub(super) fn plan_write(start: Wire, bytes: &[u8]) -> (usize, Wire) {
             }
         }
         wire = next;
+        index += 1;
     }
     (bytes.len(), publish)
 }
@@ -728,6 +777,12 @@ pub struct Output {
     drops: u64,
     /// Parser state of bytes already accepted by `write`.
     wire: Wire,
+    /// What the last [`plan_write`] still covers when its write stopped short: that many unsent
+    /// bytes at the front, with the state it published. Every state they can leave the wire in
+    /// was among the planned ones, so the next write offers them again without reading them
+    /// again. Without it a frame the terminal takes a little at a time is read once per write.
+    /// Dropped whenever the queue's front or the wire changes other than by writing.
+    plan: Option<(usize, Wire)>,
     /// Last `wire_gen` applied from the signal path.
     #[cfg_attr(not(unix), allow(dead_code))]
     seen_gen: u64,
@@ -747,6 +802,7 @@ impl Output {
             sticky: 0,
             drops: 0,
             wire: Wire::GROUND,
+            plan: None,
             seen_gen: 0,
             #[cfg(test)]
             shifted: 0,
@@ -784,6 +840,7 @@ impl Output {
             return false;
         }
         self.wire = Wire::from_u8(wire);
+        self.plan = None;
         self.seen_gen = gen;
         self.pending.clear();
         self.pending_at = 0;
@@ -796,6 +853,7 @@ impl Output {
     #[cfg_attr(not(unix), allow(dead_code))]
     /// Account for `bytes` that were just written.
     pub fn advance_wire(&mut self, bytes: &[u8]) {
+        self.plan = None;
         self.wire = advance(self.wire, bytes);
     }
 
@@ -808,6 +866,7 @@ impl Output {
         if bytes.is_empty() {
             return;
         }
+        self.plan = None;
         self.reclaim_spent();
         let mut combined = Vec::with_capacity(bytes.len() + self.pending_len());
         combined.extend_from_slice(bytes);
@@ -835,6 +894,7 @@ impl Output {
     /// body is not kept; a cut kitty transfer through tmux is ended inside its passthrough.
     /// What is left, `extra` included, is never dropped by a later abort.
     pub fn abort(&mut self, extra: &[u8]) {
+        self.plan = None;
         self.reclaim_spent();
         let unsent = self.pending_len();
         let protect = self.reliable.max(self.sticky).min(unsent);
@@ -915,6 +975,7 @@ impl Output {
             self.pending.clear();
             self.pending_at = 0;
             self.reliable = 0;
+            self.plan = None;
         }
         let wrote = self.write_span(&fd, bytes, &mut publish)?;
         if wrote.handoff {
@@ -928,6 +989,7 @@ impl Output {
         }
         self.pending.extend_from_slice(rest);
         self.reliable = rest.len();
+        self.plan = wrote.plan;
         Ok(true)
     }
 
@@ -965,6 +1027,10 @@ impl Output {
             let rest = &frame[wrote.bytes..];
             if !rest.is_empty() {
                 self.queue_rest(rest);
+                // The queue was empty, so its front is the rest, when it was kept whole.
+                if self.pending_len() == rest.len() {
+                    self.plan = wrote.plan;
+                }
             }
             return Ok(());
         }
@@ -1017,7 +1083,10 @@ impl Output {
         self.reclaim_spent();
         while self.pending_at < self.pending.len() {
             let start = self.pending_at;
-            let (len, announced) = plan_write(self.wire, &self.pending[start..]);
+            let (len, announced) = match self.plan.take() {
+                Some((left, publish)) if left <= self.pending.len() - start => (left, publish),
+                _ => plan_write(self.wire, &self.pending[start..]),
+            };
             if len == 0 || !publish(announced) {
                 return Ok(true);
             }
@@ -1029,13 +1098,23 @@ impl Output {
                 }
             };
             if wrote == 0 {
-                let _ = publish(self.wire);
+                // Nothing taken (`EAGAIN`): the plan still holds for the next try.
+                if publish(self.wire) {
+                    self.plan = Some((len, announced));
+                }
                 break;
             }
             self.wire = advance(self.wire, &self.pending[start..start + wrote]);
+            debug_assert!(
+                covers(announced, self.wire),
+                "a reused plan covers its write"
+            );
             let handoff = !publish(self.wire);
             self.consume(wrote);
             if handoff || wrote < len {
+                if !handoff {
+                    self.plan = Some((len - wrote, announced));
+                }
                 return Ok(handoff);
             }
         }
@@ -1092,6 +1171,7 @@ impl Output {
                 return Ok(SpanWrite {
                     bytes: written,
                     handoff: true,
+                    plan: None,
                 });
             }
             let chunk = &rest[..len];
@@ -1106,10 +1186,15 @@ impl Output {
                 }
             };
             if n == 0 {
-                let _ = publish(self.wire);
-                break;
+                let kept = publish(self.wire);
+                return Ok(SpanWrite {
+                    bytes: written,
+                    handoff: false,
+                    plan: kept.then_some((len, announced)),
+                });
             }
             self.wire = advance(self.wire, &chunk[..n]);
+            debug_assert!(covers(announced, self.wire), "a plan covers its write");
             let handoff = !publish(self.wire);
             written += n;
             rest = &rest[n..];
@@ -1117,12 +1202,14 @@ impl Output {
                 return Ok(SpanWrite {
                     bytes: written,
                     handoff,
+                    plan: (!handoff).then_some((len - n, announced)),
                 });
             }
         }
         Ok(SpanWrite {
             bytes: written,
             handoff: false,
+            plan: None,
         })
     }
 }
@@ -1131,6 +1218,8 @@ struct SpanWrite {
     bytes: usize,
     /// A fatal handler published its own wire. Do not queue what follows.
     handoff: bool,
+    /// What the last plan still covers of the unwritten rest ([`Output::plan`]).
+    plan: Option<(usize, Wire)>,
 }
 
 #[cfg(unix)]
@@ -1163,6 +1252,43 @@ mod tests {
 
     fn unsent(output: &Output) -> &[u8] {
         &output.pending[output.pending_at..]
+    }
+
+    /// The skip over bytes that change nothing gives the state stepping byte by byte gives,
+    /// from every state, on bytes rich in what changes states.
+    #[test]
+    fn advance_skips_only_what_changes_nothing() {
+        let alphabet = b"\x1b\x07\x18\x1a\\P_]tmux;[@~ Aa0\x7f\x80";
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        // The `Closing` states are published only: no byte is stepped from them.
+        let stepped_from = OUTERS
+            .iter()
+            .filter(|o| !matches!(o, Outer::Closing | Outer::Closing1 | Outer::Closing2));
+        for &outer in stepped_from {
+            for &inner in &INNERS {
+                let start = Wire { outer, inner };
+                for _ in 0..200 {
+                    let len = usize::try_from(next() % 80).unwrap();
+                    let bytes: Vec<u8> = (0..len)
+                        .map(|_| {
+                            let r = next();
+                            match r % 4 {
+                                0 => alphabet[usize::try_from((r >> 8) % 22).unwrap()],
+                                _ => b'A' + u8::try_from((r >> 8) % 26).unwrap(),
+                            }
+                        })
+                        .collect();
+                    let stepped = bytes.iter().fold(start, |wire, &byte| step(wire, byte));
+                    assert_eq!(advance(start, &bytes), stepped, "{start:?} {bytes:?}");
+                }
+            }
+        }
     }
 
     #[test]
