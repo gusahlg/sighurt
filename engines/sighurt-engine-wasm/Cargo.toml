@@ -58,9 +58,12 @@ rustix = { workspace = true, features = ["event", "fs", "termios"] }
 coremidi = "0.7"
 
 # Video (`video_ffmpeg.rs`). Not on Windows, where FFmpeg would come from vcpkg: there the
-# decoder refuses (`video_none.rs`).
+# decoder refuses (`video_none.rs`). Only what the decoder uses: demuxing, decoding and scaling.
+# libavdevice and libavfilter, which it does not use, bring about 60 more shared objects, and the
+# dynamic loader binds every symbol they import when `sig` starts, whatever it opens (about
+# 25 ms of a 40 ms start, bench/HYPOTHESES.md H-START3).
 [target.'cfg(not(windows))'.dependencies]
-ffmpeg-next = "8.1.0"
+ffmpeg-next = { version = "8.1.0", default-features = false, features = ["codec", "format", "software-scaling"] }
 
 [dev-dependencies]
 wat = "1"
