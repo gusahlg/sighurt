@@ -118,6 +118,28 @@ fn joins_the_cell_before(c: char) -> bool {
     pair.graphemes(true).count() == 1
 }
 
+/// `cluster` without the end that would join what the terminal is sent next, the next cell's
+/// cluster: a trailing joiner (a family emoji cut short joins the emoji after it), a
+/// prepended mark, a lone regional indicator (it pairs with the next into a flag). The grid
+/// would then hold two cells where the terminal draws one cluster, and every cell after them
+/// would be drawn a column off.
+fn trim_what_joins_the_next(mut cluster: &str) -> &str {
+    let joins = |cluster: &str| {
+        !cluster.is_ascii()
+            && ["a", "\u{1f600}", "\u{1f1f8}"].iter().any(|next| {
+                let mut pair = String::with_capacity(cluster.len() + next.len());
+                pair.push_str(cluster);
+                pair.push_str(next);
+                pair.graphemes(true).count() == 1
+            })
+    };
+    while joins(cluster) {
+        let last = cluster.chars().next_back().map_or(0, char::len_utf8);
+        cluster = &cluster[..cluster.len() - last];
+    }
+    cluster
+}
+
 /// The screen the terminal should show, and the screen it was last sent.
 pub struct Grid {
     cols: u16,
@@ -188,7 +210,7 @@ impl Grid {
     ) -> u16 {
         // Marks with no base of their own would join the cell before this one on the terminal:
         // a cluster is placed without them.
-        let cluster = cluster.trim_start_matches(joins_the_cell_before);
+        let cluster = trim_what_joins_the_next(cluster.trim_start_matches(joins_the_cell_before));
         if row >= self.rows || col >= self.cols || cluster.is_empty() {
             return 0;
         }
@@ -475,6 +497,36 @@ fn color_params(color: Color, foreground: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cell_never_ends_in_what_joins_the_next() {
+        let family = "\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        assert_eq!(
+            trim_what_joins_the_next(&format!("{family}\u{200d}")),
+            family
+        );
+        assert_eq!(trim_what_joins_the_next(family), family);
+        assert_eq!(trim_what_joins_the_next("\u{1f1f8}"), "");
+        assert_eq!(
+            trim_what_joins_the_next("\u{1f1f8}\u{1f1ea}"),
+            "\u{1f1f8}\u{1f1ea}"
+        );
+        assert_eq!(trim_what_joins_the_next("e\u{301}"), "e\u{301}");
+        assert_eq!(trim_what_joins_the_next("a"), "a");
+        let mut grid = Grid::new(4, 1);
+        let width = grid.put_cluster(
+            0,
+            0,
+            &format!("{family}\u{200d}"),
+            Color::Default,
+            Color::Default,
+            Attrs::default(),
+        );
+        assert_eq!(
+            (width, grid.cell(0, 0).unwrap().grapheme.as_str()),
+            (2, family)
+        );
+    }
 
     fn bold_red() -> (Color, Attrs) {
         (
