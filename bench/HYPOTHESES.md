@@ -724,6 +724,101 @@ the sandbox), never committed.
   unchanged line hits the cache. Decision 128's 0.5 ms status-line shaping is cold caches
   after an idle gap, not the shaper. Not changed.
 
+### Optimization session (17 November 2026, the r3 perf lane): method
+
+On louise-pc (AMD Ryzen 5 5500, 12 threads, RTX 4060, NVIDIA 595.80, Linux 6.18.35), not
+tensor-ash: these numbers compare only with each other, not with the sessions above. Every
+`sig` is a release build with line tables for the workspace's crates
+(`bench/r3/build.sh`): `light` is the window and the terminal with the demo and Wasm engines and
+both GPU renderers, `full` the default features with the demo engine and Vulkan. The baseline is
+1.1.0 (b1da7e3); every comparison ran the builds interleaved in one lock hold
+(`bench/r3/round*.sh`). Profiles are `perf record` with DWARF unwinding (`bench/r3/profile-*.sh`):
+`perf` works on louise-pc, which tensor-ash's sandbox did not allow. The machine was shared with
+three other lanes, which ran work outside the lock now and then (bench/measure's quiet gate saw
+10 to 12 busy cores before some runs); comparisons within one hold are what count. All results
+and the full tables: [`results/R3-PERF.md`](results/R3-PERF.md).
+
+### H-TUI2: The output layer reads each byte of a frame once
+
+- **Seen:** perf of `sig --tui` dragging on `demo://resize` (`bench/r3/tui-lat.py`, a fake
+  terminal on a pty, 1600×880 page): `plan_write` and `step` (the output layer's model of the
+  terminal's and tmux's parsers, decision 155) were 54 % of sig's CPU with sixel and 71 % with
+  kitty. Before every `write` the planner walked the parser over the whole unsent rest of the
+  frame, and a pty takes a few KiB a write, so a 300 KB frame was read 40 to 75 times.
+- **Change:** a plan a short write did not use up is kept and offered again (its published
+  state still covers every state those bytes can leave), and the parser skips eight bytes at a
+  time over bytes that cannot change its state.
+- **Prediction:** `output_cost` (a 300 KB frame through a sink taking 4 KiB a write) falls by
+  more than 90 %; in `tui-lat.py`, kitty and sixel `drag-iso` input to the image's end and
+  `drag-stream` CPU fall beyond the spread; `tmux` cases, the idle cases and key echo do not
+  move.
+- **Guards:** the output layer's unit and fuzz tests (against reference tmux, VT500 and strict
+  parsers), a new test of the skip against byte-by-byte stepping, `tests/tui.rs`.
+- **Outcome:** supported, kept (c5372ca). `output_cost` medians, 4 KiB writes: sixel 41–63 ms
+  → 47–49 µs, kitty 33–44 ms → 54–60 µs; 64 KiB writes: 4–6 ms → 44–53 µs. Terminal matrix,
+  5 runs a build interleaved (base and m are 1.1.0 and 1.1.0 with config-ext merged, new adds
+  this), medians: kitty `drag-iso` input to image end 23.8 / 23.9 → 8.5 ms, image transfer
+  16.8 → 2.7 ms; kitty `drag-stream` sig CPU 36.7 / 37.0 → 15.2 %, image interval 57 → 41 ms,
+  input to next image p50 45 → 24 ms, p90 68 → 41 ms; sixel `drag-iso` 6.4 → 3.7 ms; sixel
+  `drag-stream` CPU 14.4 → 7.6 %, p50 23.0 → 19.6 ms. Through tmux and idle nothing moved.
+  Wakeups while a frame drains rose (kitty `drag-stream` 81 → 1 503 a second): sig now sleeps
+  until the pty has room where it used to spend that time re-reading the frame; the writes are
+  the kernel's as before.
+
+### H-TABS1: Per-input work does not grow with background tabs
+
+- **Seen (reported by the port lane):** with the default keys and the Wasm engine, a megabyte of
+  random typed input (`random_input(0x5eed, 1 << 20)` of `tests/tui.rs`) is taken at about
+  20 KiB/s once it has opened hundreds of `sig://help` tabs. `bench/r3/tui-flood.py` replays
+  it: 431 KiB/s at 7 tabs, 32 KiB/s at 1 000 (the most there may be), 11.6 s for the
+  megabyte. perf at 600+ tabs: `sighurt_core::state::shown` and `summary` 26 %: every
+  `core.tabs().nth(active)` (several a pass) summarised every tab before the active one.
+- **Change:** `BrowserState::tabs` is an iterator whose `nth` skips without summarising
+  (625b6f7); then the terminal chrome summarises only the active tab (`tab_loading` for the
+  others), `sync_semantics` visits only the visible views and those asked for text, and
+  `settle_engines` only the views that may be visible or focused (aed1ca9).
+- **Outcome:** supported, kept. After the first change: the megabyte in 2.4 s, 350 KiB/s at
+  1 000 tabs (10×), and `settle_engines` the largest item left (17 %). After the second: 2.1 s,
+  460–500 KiB/s at 1 000 tabs, against 600–750 KiB/s at a few tabs; what is left in the profile
+  is opening the tabs (the Wasm module's hash and instantiation) and the harness's own report
+  every 64 KiB (made cheaper too, 273c764). The core's and the terminal's tests pass unchanged.
+
+### H-START3: sig starts without the FFmpeg it does not use
+
+- **Seen:** `sig --version` takes 34 ms of CPU (perf stat), 85 % in the dynamic loader's symbol
+  lookup: with BIND_NOW (nixpkgs' hardening) every symbol of 105 shared objects is bound at
+  start, 25 009 symbol relocations, most of them FFmpeg's and its codec libraries'. The decoder
+  uses demuxing, decoding and scaling only; ffmpeg-next's default features also link
+  libavdevice and libavfilter. (H-START2's "15 ms before main" was this, not the library
+  search: `LD_LIBRARY_PATH=` changes nothing.)
+- **Change:** ffmpeg-next with `codec`, `format` and `software-scaling` only (5aa2143). No
+  Cargo.lock change.
+- **Outcome:** supported, kept. 30 runs each: `sig --version` 46.4 → 23.9 ms median, 19 915
+  relocations; the terminal's exec to its probe query 31 → 21 ms (5 runs, harness resolution
+  5 ms), RSS −3.7 MiB; the window's first frame (`startup-all.sh`, 10 runs interleaved, demo
+  engine) 36.7 → 31.2 ms with a 5 000-visit history (ranges 36.0–38.3 and 30.6–32.3), the default
+  build on `demo://pattern` 44.8 → 40.0 ms, Servo's first page 163.7 → 159.6 ms.
+
+### H-ALLOC1: Another allocator (measured, not adopted)
+
+- **Question:** glibc malloc against mimalloc 3.4.5 and jemalloc 5.3.1, `LD_PRELOAD`ed from the
+  pinned nixpkgs: no code or Cargo change (`bench/r3/alloc.sh`, `gui-run.sh` `NAME@alloc`).
+- **Outcome:** jemalloc is the only candidate. Window, 3 runs each: Servo continuous wheel CPU
+  61.7 → 53.7 % (mimalloc 53.1), typing into a long page 9.7 → 8.8 %; the flooding Wasm guest's
+  idle RSS 431 → 184 MiB and wakeups 305 → 130 a second (mimalloc 446 MiB); but idle RSS +16 MiB
+  (Servo, 242 → 258) and mimalloc +120 to +370 MiB. The terminal: no CPU change, mimalloc +15 MiB.
+  Adopting one is a new dependency (`tikv-jemallocator` as the global allocator, or Servo's
+  `servo-allocator/use-jemalloc`): not done, a proposal.
+
+### H-LTO1: Fat LTO and one codegen unit (measured, not adopted)
+
+- **Prediction (the levers note, 6 November):** LTO 10–20 % on typical code; on Sighurt little,
+  since the dependencies are optimized already and the hot loops are the encoders.
+- **Outcome:** a light `sig` (no Servo) with `lto = "fat"`, `codegen-units = 1`: sixel
+  `drag-stream` CPU −17 % (8.6 → 7.1 %, beyond the spread), everything else inside the spread
+  (kitty CPU, latencies, startup −1.3 ms), a ten times longer build, a binary 27 % smaller.
+  Not adopted (`results/R3-PERF.md`).
+
 ## Predictions for the IPC-removal session (gpui-baseline against 3c510fe)
 
 Written on 2 October 2026, before the session's first run. The session measures the baseline

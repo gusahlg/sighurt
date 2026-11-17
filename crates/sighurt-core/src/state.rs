@@ -628,6 +628,10 @@ pub struct BrowserState {
     pressed: HashMap<(SeatId, KeyCode), Option<ViewId>>,
     /// The terminals internal pages started.
     ptys: Ptys,
+    /// The views that may be visible or focused (a superset; [`Self::settle_engines`] keeps it):
+    /// only these can need hiding or blurring, so settling does not visit every view of every
+    /// background tab.
+    engaged: BTreeSet<ViewId>,
 }
 
 /// Applies `event` to `state` and returns what the executable should do.
@@ -922,6 +926,36 @@ struct Shown<'a> {
 
 /// The per-tab arithmetic of [`BrowserState::summary`]: the current view, the committed
 /// address and title, whether it is loading, and back and forward.
+/// [`BrowserState::tabs`].
+pub struct Tabs<'a> {
+    state: &'a BrowserState,
+    tabs: std::slice::Iter<'a, Tab>,
+}
+
+impl<'a> Iterator for Tabs<'a> {
+    type Item = TabSummary<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.tabs.next().map(|tab| self.state.summary(tab))
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        self.tabs.nth(n).map(|tab| self.state.summary(tab))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.tabs.size_hint()
+    }
+}
+
+impl ExactSizeIterator for Tabs<'_> {}
+
+impl DoubleEndedIterator for Tabs<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.tabs.next_back().map(|tab| self.state.summary(tab))
+    }
+}
+
 fn shown<'a>(tab: &'a Tab, views: &'a BTreeMap<ViewId, View>, env: &Environment) -> Shown<'a> {
     let view = tab.current_view().and_then(|id| views.get(&id));
     let (url, title, content, reloads) = match tab.current() {
@@ -1077,6 +1111,7 @@ impl BrowserState {
             held: None,
             pressed: HashMap::new(),
             ptys: Ptys::default(),
+            engaged: BTreeSet::new(),
         }
     }
 
@@ -1119,9 +1154,30 @@ impl BrowserState {
         self.active
     }
 
-    /// The tabs, in tab-strip order, as the chrome shows them.
-    pub fn tabs(&self) -> impl ExactSizeIterator<Item = TabSummary<'_>> {
-        self.tabs.iter().map(|tab| self.summary(tab))
+    /// The tabs, in tab-strip order, as the chrome shows them. Each summary is made as it is
+    /// reached: `nth` and `skip` make none for the tabs they pass over, so `tabs().nth(active)`
+    /// costs one summary however many tabs there are.
+    pub fn tabs(&self) -> Tabs<'_> {
+        Tabs {
+            state: self,
+            tabs: self.tabs.iter(),
+        }
+    }
+
+    /// Where tab `id` is in the tab strip, from 0, without summarising any tab.
+    pub fn tab_position(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    /// Whether the tab at `index` is loading: its summary's `loading`, without the rest of the
+    /// summary (a frontend that shows only that of the tabs it does not show).
+    pub fn tab_loading(&self, index: usize) -> bool {
+        self.tabs.get(index).is_some_and(|tab| {
+            let view = tab.current_view().and_then(|id| self.views.get(&id));
+            let switching = tab.switch.and_then(|switch| self.views.get(&switch.view));
+            let pending = switching.or(view).and_then(|v| v.navigations.latest());
+            switching.is_some() || pending.is_some() || view.is_some_and(|v| v.loading)
+        })
     }
 
     /// A view the core knows, for diagnostics.
@@ -3354,9 +3410,13 @@ impl BrowserState {
         let shown = self.shown_view();
         let focused = self.focused_view();
         // Blur and hide first, so two views never have the keyboard at once.
-        for view in self.views.values_mut().filter(|v| !v.closing) {
-            let id = view.id;
-            let command = |command| Effect::Engine { view: id, command };
+        let views = &mut self.views;
+        self.engaged.retain(|id| {
+            let Some(view) = views.get_mut(id).filter(|v| !v.closing) else {
+                // A closing view keeps what it had; a closed one is gone.
+                return views.contains_key(id);
+            };
+            let command = |command| Effect::Engine { view: *id, command };
             if view.focused && focused != Some(view.id) {
                 view.focused = false;
                 fx.push(command(EngineCommand::SetFocus(false)));
@@ -3365,7 +3425,8 @@ impl BrowserState {
                 view.visible = false;
                 fx.push(command(EngineCommand::SetVisibility(false)));
             }
-        }
+            view.visible || view.focused
+        });
         if let Some(id) = shown {
             let zoom = self.tabs[self.active].zoom;
             let zooms = self.capabilities(&self.views[&id].engine).page_zoom;
@@ -3383,6 +3444,7 @@ impl BrowserState {
                 view.focused = true;
                 command(EngineCommand::SetFocus(true));
             }
+            self.engaged.insert(id);
         }
     }
 

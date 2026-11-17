@@ -1,0 +1,14 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>dom</title>
+<style>body{margin:0;font:14px sans-serif;background:#fff} li{padding:2px 8px} li:nth-child(odd){background:#eef}</style></head><body>
+<textarea id="t" style="position:absolute;left:20px;top:20px;width:600px;height:200px;font:20px monospace" autofocus></textarea>
+<ul id="l" style="position:absolute;left:640px;top:0;margin:0;width:500px"></ul>
+<script>
+// A framework-like re-render on every keystroke: 1500 list items rebuilt with DOM calls,
+// filtered by the typed text, plus a little JS work per item.
+var l=document.getElementById('l'), t=document.getElementById('t');
+function render(){ var q=t.value.slice(-1); var f=document.createDocumentFragment();
+  for(var i=0;i<1500;i++){ var li=document.createElement('li'); var s='item '+i+' '+((i*2654435761)>>>0).toString(16)+' '+q;
+    li.textContent=s; li.className=(s.length%3)?'a':'b'; li.setAttribute('data-i',i); f.appendChild(li);}
+  l.textContent=''; l.appendChild(f); }
+t.addEventListener('input', render); render();
+</script></body></html>

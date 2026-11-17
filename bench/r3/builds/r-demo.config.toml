@@ -1,0 +1,12 @@
+version = 1
+[input]
+keymap = "bindings"
+[keys]
+"ctrl-l" = "location.focus"
+"ctrl-tab" = "tab.next"
+"ctrl-q" = "browser.quit"
+"ctrl-t" = "tab.new"
+"ctrl-w" = "tab.close"
+"ctrl-o" = "page.open {workloads}/article.html"
+[routing.demo]
+schemes = ["demo"]
