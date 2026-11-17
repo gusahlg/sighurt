@@ -749,7 +749,14 @@ fn fuzz_routing_of_raw_urls() {
         // A page only for a name of the build's, from a sig: address.
         if let Some(sighurt_core::router::Routed::Page(name)) = &routed {
             assert!(config.internal_pages().contains(name), "{name}");
-            assert!(text
+            // As a URL parser reads it: without the C0 controls and spaces around it, and
+            // without any tab or line break ("sig\r://help" is sig://help, to every check).
+            let read: String = text
+                .trim_matches(|c: char| c <= ' ')
+                .chars()
+                .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+                .collect();
+            assert!(read
                 .get(..4)
                 .is_some_and(|s| s.eq_ignore_ascii_case("sig:")));
         }
