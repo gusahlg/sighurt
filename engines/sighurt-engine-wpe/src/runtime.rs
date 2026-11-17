@@ -1169,6 +1169,12 @@ impl<T: WpeTarget> WpeRuntime<T> {
         let Some(page) = self.pages.remove(&view) else {
             return false;
         };
+        // A web process stuck in a page's script never reads WebKit's request to close the
+        // page: it would outlive the tab, and sig (louise-pc's race: 14 of 60 quits with such a
+        // page left it running). When WebKit has seen it stop answering, end it.
+        if !page.web_view.property::<bool>("is-web-process-responsive") {
+            unsafe { ffi::webkit_web_view_terminate_web_process(page.web()) };
+        }
         page.view.set_sink(None);
         if let Some((frame, _)) = &page.pending {
             finish_unshown(page.wpe(), frame);
