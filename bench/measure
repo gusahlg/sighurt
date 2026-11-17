@@ -195,7 +195,68 @@ def script_resize_storm(ctx, duration):
     run_tool("swaymsg", "output", OUTPUT, "resolution", f"{width}x{height}", "scale", "1")
 
 
+# ── Research additions (not in the repository's harness) ──
+
+LETTERS = "abcdefghijklmnopqrstuvwxyz"
+
+
+def pixel_probe(ctx, region, action, kind, limit):
+    """Takes a screenshot of `region`, runs `action`, records the input (kind) and polls
+    screenshots until the region changes, for at most `limit` s. Appends to ctx["pixels"]."""
+    before = probes.screenshot(region)
+    action()
+    sent = time.monotonic()
+    ctx["inputs"].append((sent, kind))
+    if before is None:
+        return
+    while time.monotonic() < sent + limit:
+        shot = probes.screenshot(region)
+        if shot and shot[2] != before[2]:
+            ctx["pixels"].append((sent, time.monotonic() - sent))
+            return
+    ctx["pixels"].append((sent, None))
+
+
+def script_type_page(ctx, duration):
+    """Clicks into the textarea at page (20,20)-(620,220) and types a letter every 0.25 s,
+    each timed to the textarea's pixels changing on screen."""
+    move_to_page(ctx, 300, 120)
+    time.sleep(0.2)
+    ctx["seat"].click()
+    time.sleep(0.8)
+    region = (20, ctx["page_top"] + 20, 600, 200)
+    at_rate(0.25, duration, lambda k: pixel_probe(ctx, region, lambda: ctx["seat"].press(LETTERS[k % 26]), "page", 0.24))
+
+
+def script_type_url_px(ctx, duration):
+    """Focuses the address line (ctrl+l) and types a letter every 0.25 s, each timed to the
+    chrome strip's pixels changing; Escape at the end."""
+    ctx["seat"].press("ctrl+l")
+    time.sleep(0.5)
+    at_rate(0.25, duration - 0.6, lambda k: pixel_probe(ctx, ctx["chrome_region"], lambda: ctx["seat"].press(LETTERS[k % 26]), "chrome", 0.24))
+    ctx["seat"].press("escape")
+
+
+def script_scroll_px(ctx, duration):
+    """One wheel notch down every 0.25 s, each timed to the page's pixels changing."""
+    w, h = ctx["output"]
+    region = (40, ctx["page_top"] + 40, w - 80, 200)
+    at_rate(0.25, duration, lambda k: pixel_probe(ctx, region, lambda: ctx["seat"].scroll(1), "page", 0.24))
+
+
+def script_scroll_fast(ctx, duration):
+    """A fast wheel: one notch every 1/60 s for the whole window (continuous scrolling)."""
+    def turn(k):
+        ctx["seat"].scroll(1)
+        ctx["inputs"].append((time.monotonic(), "page"))
+    at_rate(1 / 60, duration, turn)
+
+
 SCRIPTS = {
+    "scroll-fast": script_scroll_fast,
+    "type-page": script_type_page,
+    "type-url-px": script_type_url_px,
+    "scroll-px": script_scroll_px,
     "none": script_none,
     "scroll-down": scroll(lambda k, n: 3),
     "scroll-article": scroll(lambda k, n: 1 if k < n // 2 else -1),
@@ -229,7 +290,10 @@ def gpu_query():
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return None
-    util, temp, clock, pstate = [v.strip() for v in out.split(",")]
+    try:
+        util, temp, clock, pstate = [v.strip() for v in out.split(",")]
+    except ValueError:
+        return None  # nvidia-smi segfaults on this desktop (6 Nov 2026)
     return {"util_pct": float(util), "temp_c": float(temp), "clock_mhz": float(clock), "pstate": pstate}
 
 
@@ -354,7 +418,7 @@ def main():
     # restores beside the ones it is asked to open) every run; caches kept per build.
     env.update({"XDG_CONFIG_HOME": str(home / "config"), "XDG_DATA_HOME": str(home / "data"),
                 "XDG_STATE_HOME": str(home / "state"), "XDG_CACHE_HOME": str(cache)})
-    targets = [str(HERE / "workloads" / p) for p in workload["open"]]
+    targets = [p if "://" in p else str(HERE / "workloads" / p) for p in workload["open"]]
     # A build that writes its report as JSON (`diagnostics_file`): at exit, and at every mark
     # through counters_signal.
     report_file = home / "diagnostics.json" if build.get("diagnostics_file") else None
@@ -549,7 +613,9 @@ def main():
                    "rss": [(t - launch, sum(v or 0 for v in p.values())) for t, p in sampler.light],
                    "gpu": [(t - launch, v) for t, v in gpu.samples],
                    "pmon": {k: (t - launch, v) for k, (t, v) in gpu.pmon.items()},
-                   "events": [(t - launch, e) for t, e in events]}
+                   "events": [(t - launch, e) for t, e in events],
+                   "inputs": [(t - launch, k) for t, k in ctx["inputs"]],
+                   "pixels": [(t - launch, d) for t, d in ctx["pixels"]]}
         (raw / "samples.json").write_text(json.dumps(samples))
         if os.environ.get("SIG_SWAY_LOG"):
             shutil.copy(os.environ["SIG_SWAY_LOG"], raw / "sway.log")

@@ -12,7 +12,11 @@
 # first `frame engine=demo` line (the page's first frame presented) and its `startup` line
 # when it prints one, then quits it with ctrl+q. Prints one line per run to OUT/runs.txt and
 # the medians per build at the end. Times are milliseconds after exec. HISTORY_FILE, when set,
-# is copied into each run's state directory as the history of visited pages.
+# is copied into each run's state directory as the history of visited pages; SESSION_FILE, when
+# set, as its saved session (and [session] restore is then on). EXTRA_ENV ("VAR=value ...")
+# is added to sig's environment (LD_PRELOAD, say).
+# START_URL (default demo://pattern), START_WAIT (a regex for the page's first frame line; default
+# " frame engine=demo") and START_ENGINE ([engines] default; default demo) pick another page.
 set -u
 out=$(realpath -m "${1:?usage: startup.sh OUT REPS SIG...}")
 reps=${2:?usage: startup.sh OUT REPS SIG...}
@@ -33,17 +37,22 @@ for rep in $(seq 0 "$reps"); do # round 0 warms the page cache and is not report
     if [[ -n ${HISTORY_FILE:-} ]]; then
       mkdir -m 700 "$run/state/sighurt" && install -m 600 "$HISTORY_FILE" "$run/state/sighurt/history.toml"
     fi
+    restore=false
+    if [[ -n ${SESSION_FILE:-} ]]; then
+      mkdir -p -m 700 "$run/state/sighurt" && install -m 600 "$SESSION_FILE" "$run/state/sighurt/session.toml"
+      restore=true
+    fi
     cat > "$run/config/sighurt/config.toml" <<CONF
 version = 1
 [engines]
-default = "demo"
+default = "${START_ENGINE:-demo}"
 [routing.demo]
 schemes = ["demo"]
 [session]
-restore = false
+restore = $restore
 CONF
     XDG_CONFIG_HOME=$run/config XDG_STATE_HOME=$run/state XDG_DOWNLOAD_DIR=$run/downloads \
-      XDG_CACHE_HOME=$run/cache XDG_DATA_HOME=$run/data SIG_DIAG=1 RUST_LOG=error \
+      XDG_CACHE_HOME=$run/cache XDG_DATA_HOME=$run/data SIG_DIAG=1 RUST_LOG=error env ${EXTRA_ENV:-} \
       python3 -I -c 'import os, sys, time
 sys.stderr.write("sig-diag t=%.6f exec\n" % time.monotonic()); sys.stderr.flush()
 os.execv(sys.argv[1], sys.argv[1:])' "$sig" "${START_URL:-demo://pattern}" > "$run/sig.log" 2>&1 &
