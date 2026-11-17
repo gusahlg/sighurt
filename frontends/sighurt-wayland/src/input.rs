@@ -1291,7 +1291,10 @@ mod tests {
             assert_eq!(compose_table(&context).is_some(), first.is_some());
         }
         let cached = start.elapsed() / 100;
-        eprintln!("compose_cost: first {parsed:?}, cached {cached:?} (found: {})", first.is_some());
+        eprintln!(
+            "compose_cost: first {parsed:?}, cached {cached:?} (found: {})",
+            first.is_some()
+        );
     }
 
     // Keys by evdev code on a Swedish (se) layout.
