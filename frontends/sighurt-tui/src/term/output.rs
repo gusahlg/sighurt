@@ -1027,8 +1027,9 @@ impl Output {
             let rest = &frame[wrote.bytes..];
             if !rest.is_empty() {
                 self.queue_rest(rest);
-                // The queue was empty, so its front is the rest, when it was kept whole.
-                if self.pending_len() == rest.len() {
+                // The queue was empty, so its front is the rest, when it was kept whole: a
+                // rest over the cap is replaced, and what replaces it may be as long.
+                if rest.len() <= self.cap {
                     self.plan = wrote.plan;
                 }
             }

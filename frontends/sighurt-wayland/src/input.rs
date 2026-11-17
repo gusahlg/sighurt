@@ -143,32 +143,21 @@ pub(crate) struct Xkb {
 }
 
 /// The locale's compose table, or `en_US.UTF-8`'s when the locale has none (the "C" locale),
-/// so dead keys work whatever the locale. Parsed once per thread and locale: the table is the
-/// locale's Compose file, thousands of lines, and every `wl_keyboard.keymap` (a keyboard
-/// appearing, a layout change) asked for it again.
+/// so dead keys work whatever the locale. Parsed at every `wl_keyboard.keymap`, about 2 ms:
+/// the table also depends on the user's Compose file and what it includes, which may have
+/// changed or been repaired since the last keymap.
 fn compose_table(context: &xkb::Context) -> Option<xkb::compose::Table> {
-    thread_local! {
-        static TABLE: std::cell::RefCell<Option<(Option<std::ffi::OsString>, Option<xkb::compose::Table>)>> =
-            const { std::cell::RefCell::new(None) };
-    }
     let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
         .into_iter()
         .filter_map(std::env::var_os)
         .find(|value| !value.is_empty());
-    TABLE.with_borrow_mut(|cached| {
-        if let Some((_, table)) = cached.as_ref().filter(|(cached, _)| *cached == locale) {
-            return table.clone();
-        }
-        let from = |name: &std::ffi::OsStr| {
-            xkb::compose::Table::new_from_locale(context, name, xkb::compose::COMPILE_NO_FLAGS).ok()
-        };
-        let table = locale
-            .as_deref()
-            .and_then(from)
-            .or_else(|| from("en_US.UTF-8".as_ref()));
-        *cached = Some((locale, table.clone()));
-        table
-    })
+    let from = |name: &std::ffi::OsStr| {
+        xkb::compose::Table::new_from_locale(context, name, xkb::compose::COMPILE_NO_FLAGS).ok()
+    };
+    locale
+        .as_deref()
+        .and_then(from)
+        .or_else(|| from("en_US.UTF-8".as_ref()))
 }
 
 impl Xkb {
@@ -1275,27 +1264,6 @@ impl Dispatch<WlKeyboard, SeatId> for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// What a `wl_keyboard.keymap` costs in compose tables: the first parse of the locale's
-    /// Compose file and the cached ones after it. A timing, run by hand:
-    /// `tools/cargo test --release -p sighurt-wayland --lib compose_cost -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "a timing, run by hand"]
-    fn compose_cost() {
-        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        let start = std::time::Instant::now();
-        let first = compose_table(&context);
-        let parsed = start.elapsed();
-        let start = std::time::Instant::now();
-        for _ in 0..100 {
-            assert_eq!(compose_table(&context).is_some(), first.is_some());
-        }
-        let cached = start.elapsed() / 100;
-        eprintln!(
-            "compose_cost: first {parsed:?}, cached {cached:?} (found: {})",
-            first.is_some()
-        );
-    }
 
     // Keys by evdev code on a Swedish (se) layout.
     const KEY_2: u32 = 3;

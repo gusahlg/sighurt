@@ -134,7 +134,7 @@ bytes after every cycle; glyph cache 181 glyphs. Levels off, as H-MEM1 found.
 | Per-input work independent of background tabs (H-TABS1) | aed1ca9 | the flood: 2.4 → 2.1 s; at 1 000 tabs 350 → 460–500 KiB/s; `settle_engines` (17 % of the profile) gone |
 | The report finds a view's tab by id | 273c764 | a diagnostics report of 1 000 tabs made a million summaries (the flood asks for one every 64 KiB, so its dips at 800–960 tabs are partly the harness's) |
 | FFmpeg without libavdevice and libavfilter (H-START3) | 5aa2143 | `sig --version` 46.4 → 23.9 ms; terminal exec → probe 31 → 21 ms, RSS −3.7 MiB; window first frame 36.7 → 31.2 ms (with history), Servo build on demo 44.8 → 40.0 ms |
-| The compose table is parsed once per locale | 090709f | a keymap's compose table 1.7 ms → 0.23 µs after the first (`compose_cost`); sig's CPU per new virtual keyboard 1–2 → 0–1 ms (`keymaps.sh`, 20 keyboards, 3 runs, 10 ms resolution). The first keymap still parses it; the profiles' 5–8 % in xkbcommon was mostly the keymap's own compile, which is not cached |
+| ~~The compose table is parsed once per locale~~ | 090709f, taken out again | Measured 1.7 ms → 0.23 µs per keymap event, but withdrawn after review: the table also depends on the user's Compose file and its includes, so a cache keyed by locale kept an edited file's old mappings and kept a failed parse until restart. A keymap event is rare; 1.7 ms there is not worth a stale table. |
 
 ### From 1.1.0 to the lane's last tree (the same harnesses, the holds named)
 
@@ -149,7 +149,6 @@ bytes after every cycle; glyph cache 181 glyphs. Levels off, as H-MEM1 found.
 | `sig --version` | 46.4 ms | 21.7 ms | rounds 3 and 5 |
 | random input with 1 000 tabs open | 32 KiB/s | 460–500 KiB/s | rounds 2 and 4 |
 | the whole random megabyte | 11.6 s | 2.1 s | rounds 2 and 4 |
-| a new keyboard's compose table | 1.7 ms | 0.23 µs (after the first) | round 4 |
 
 Nothing in the window's engine paths changed: Servo's and WPE WebKit's frame rates and latencies
 above are 1.1.0's and stay so.

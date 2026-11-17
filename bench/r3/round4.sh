@@ -12,7 +12,6 @@ PERF_AT=600 PERF_OUT=$o/flood-new3.perf LIMIT=300 python3 "$here/tui-flood.py" "
 perf report -i "$o/flood-new3.perf" --no-children -g none --sort symbol --percent-limit 0.4 --stdio 2>&1 | grep -v '^#' | grep -v '^$' | head -60 > "$o/flood-new3.symbols.txt"
 "$here/micro.sh" "$o/micro-new3" 3
 cfg=(--config 'profile.release.debug="line-tables-only"' --config 'profile.release.package."*".debug=false')
-for r in 1 2 3; do cargo test --release "${cfg[@]}" -p sighurt-wayland --lib compose_cost -- --ignored --nocapture; done > "$o/micro-new3/compose_cost.txt" 2>&1
 "$here/build.sh" lto light-lto > "$o/build-lto.log" 2>&1 || echo "lto build failed"
 tools/headless-sway --renderer gles2 -- bash -c "
   '$here/keymaps.sh' '$o/keymaps' 3 'new2 new3'
