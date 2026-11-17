@@ -13,7 +13,7 @@ perf report -i "$o/flood-new3.perf" --no-children -g none --sort symbol --percen
 "$here/micro.sh" "$o/micro-new3" 3
 cfg=(--config 'profile.release.debug="line-tables-only"' --config 'profile.release.package."*".debug=false')
 for r in 1 2 3; do cargo test --release "${cfg[@]}" -p sighurt-wayland --lib compose_cost -- --ignored --nocapture; done > "$o/micro-new3/compose_cost.txt" 2>&1
-/usr/bin/time -v "$here/build.sh" lto light-lto > "$o/build-lto.log" 2>&1 || echo "lto build failed"
+"$here/build.sh" lto light-lto > "$o/build-lto.log" 2>&1 || echo "lto build failed"
 tools/headless-sway --renderer gles2 -- bash -c "
   '$here/keymaps.sh' '$o/keymaps' 3 'new2 new3'
   '$here/../startup/startup.sh' '$o/startup-r4' 10 '$o/bin/new2-light/sig' '$o/bin/new3-light/sig' '$o/bin/lto-light/sig'
