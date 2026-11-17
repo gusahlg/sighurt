@@ -5082,3 +5082,36 @@ Newest last. Each entry says what was decided and why.
     web engine or window on either (Servo in the terminal on macOS is written up in
     PORTING.md, untested); the pre-created event, a stalled console and the overflow were
     not provoked on a runner. Work: Claude Opus 5.5 (lane), GPT-6 Astra (review).
+162. **The terminal's output is read once, per-input work does not grow with the tabs, and
+    `sig` starts without FFmpeg's device and filter libraries** (17 November 2026, branch
+    `r3-perf`; `bench/results/R3-PERF.md`, `bench/HYPOTHESES.md` H-TUI2, H-TABS1, H-START3,
+    H-ALLOC1, H-LTO1; amends 155). The output layer planned the whole unsent frame again
+    before every short write (155's model; a pty takes a few KiB a write), 54 % of `sig`'s
+    CPU with sixel and 71 % with kitty: it keeps the plan a short write did not use up, only
+    while the rest it was made for is the queue's front, and passes eight bytes at a time over
+    bytes that cannot change the parser's state. A kitty image after one input 23.8 → 8.5 ms,
+    a kitty drag 36.7 → 15.2 % CPU and 45 → 24 ms at the median; sixel 6.4 → 3.7 ms and
+    14.4 → 7.6 %; through tmux and idle unchanged; `sig` now sleeps until the pty has room
+    (more wakeups during a kitty frame, less CPU). `BrowserState::tabs().nth` no longer
+    summarises every earlier tab, the terminal chrome summarises the active tab only,
+    `sync_semantics` and the core's `settle_engines` visit only the views that may be shown
+    or focused, and the diagnostics report finds a view's tab by id: a megabyte of random
+    input with up to 1 000 `sig://help` tabs 11.6 → 2.1 s (161's finding). ffmpeg-next is
+    linked with `codec`, `format` and `software-scaling` only (about 60 shared objects
+    fewer, all bound at start; `Cargo.lock` unchanged): `sig --version` 46 → 24 ms, the
+    terminal's start 31 → 21 ms, the window's first frame about 5 ms sooner. An outside
+    review found the skip, the kept plan's invalidations and the narrowed visits sound, and
+    three defects: a plan kept for a rest the queue had replaced (not reachable at the
+    browser's 16 MiB cap; fixed), and a compose-table cache by locale that kept an edited
+    Compose file's old mappings and a failed parse (taken out: a keymap event is rare and
+    1.7 ms). *Evidence*, louise-pc (Ryzen 5 5500, RTX 4060), each comparison inside one hold
+    of the lock against 1.1.0: the tables of R3-PERF.md, which is also the baseline of 1.1.0
+    there (terminal, window with Servo and WPE WebKit, startup, renderers, encoders); the CI
+    lines without Servo, headless.sh 257 of 257, both cross-checks; the output fuzz tests and
+    a test holding the skip against stepping byte by byte. *Measured and left for the user*:
+    jemalloc preloaded (Servo scrolling 61.7 → 53.7 % CPU, a flooding guest's RSS 431 → 184
+    MiB, 16 MiB more idle; a new dependency) and fat LTO of the light build (the sixel path
+    17 % cheaper, the rest inside the spread, a ten times longer build). *Not shown*: any
+    real terminal or display, the user's Rio and tmux, tmux 3.8, Servo or WPE WebKit pages
+    in the terminal. Work: Claude Opus 5.5 (lane), GPT-6 Astra (review), Claude Fable 5.2
+    (the review's fixes).
