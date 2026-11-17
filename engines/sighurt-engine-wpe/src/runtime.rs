@@ -2347,6 +2347,12 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
         self.shut_down = true;
         let views: Vec<ViewId> = self.pages.keys().copied().collect();
         for view in views {
+            // A web process busy in a page's script (a loop, a huge DOM, a canvas filled each
+            // frame) never reads WebKit's request to end, and outlived sig, its CPU with it.
+            // Nothing of the session is in a web process: end each, as a crash would.
+            if let Some(page) = self.pages.get(&view) {
+                unsafe { ffi::webkit_web_view_terminate_web_process(page.web()) };
+            }
             self.close(view);
         }
         self.in_flight.clear();
