@@ -29,7 +29,7 @@
 //! page's budget of buffered bytes ([`crate::net`]). A worker opens no file dialog.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 
@@ -45,6 +45,8 @@ use crate::engine::{Budget, ThreadCount, WasmEngine};
 pub const MAX_WORKERS: usize = 16;
 /// Most worker threads alive in a runtime, over all its guests.
 pub const MAX_WORKER_THREADS: usize = 32;
+/// Most ended workers a guest's table keeps for the messages it has not read.
+const MAX_ENDED: usize = 64;
 /// Most messages, and most bytes of them, waiting in either direction between a guest and one
 /// of its workers.
 pub const MAX_QUEUED_MESSAGES: usize = 1024;
@@ -94,6 +96,17 @@ struct Worker {
     outbox: Arc<Mutex<Mailbox>>,
     /// The worker's budget, cancelled on terminate.
     budget: Budget,
+    /// Set when the worker's thread has ended, however it ended.
+    finished: Arc<AtomicBool>,
+}
+
+/// Sets its flag when dropped: the end of a worker thread, a panic's unwinding included.
+struct Finished(Arc<AtomicBool>);
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 /// Registry of workers spawned by one guest. Created on first spawn.
@@ -114,6 +127,7 @@ impl WorkerState {
     /// parent's origin, and its network policy and byte budget; canvas, input, timers, and
     /// memory are its own.
     fn spawn(&mut self, url: String, parent: &HostState) -> u32 {
+        self.reap();
         let Some(engine) = parent.engine.clone() else {
             return 0;
         };
@@ -142,11 +156,13 @@ impl WorkerState {
         };
         let page_url = parent.current_url.lock().unwrap().clone();
         let bytes = inbox_bytes.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let done = Finished(finished.clone());
         let started = std::thread::Builder::new()
             .name("sighurt-wasm-worker".into())
             .stack_size(crate::engine::GUEST_THREAD_STACK)
             .spawn(move || {
-                let _counted = (mine, all);
+                let _counted = (mine, all, done);
                 let inbox = (inbox_rx, bytes);
                 let result = worker_main(&url, &page_url, &engine, child.clone(), inbox);
                 if let Err(message) = result {
@@ -163,9 +179,33 @@ impl WorkerState {
             inbox_bytes,
             outbox,
             budget,
+            finished,
         };
         self.workers.insert(id, worker);
         id
+    }
+
+    /// Forgets the workers whose threads have ended by themselves (a failed fetch or compile, an
+    /// error in `start_app`) and left nothing unread, so a guest can't grow the table by spawning
+    /// workers that fail. One whose messages the guest has not read yet stays, at most
+    /// [`MAX_ENDED`] of them: past that the oldest ids go, messages and all.
+    fn reap(&mut self) {
+        self.workers.retain(|_, worker| {
+            !worker.finished.load(Ordering::Acquire)
+                || !worker.outbox.lock().unwrap().messages.is_empty()
+        });
+        let mut ended: Vec<u32> = self
+            .workers
+            .iter()
+            .filter(|(_, worker)| worker.finished.load(Ordering::Acquire))
+            .map(|(&id, _)| id)
+            .collect();
+        if ended.len() > MAX_ENDED {
+            ended.sort_unstable();
+            for id in &ended[..ended.len() - MAX_ENDED] {
+                self.workers.remove(id);
+            }
+        }
     }
 
     fn post(&self, id: u32, data: Vec<u8>) -> bool {
@@ -359,6 +399,41 @@ pub fn register_worker_functions(linker: &mut Linker<HostState>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn worker(finished: bool) -> Worker {
+        let (inbox_tx, _rx) = std::sync::mpsc::sync_channel(1);
+        Worker {
+            inbox_tx,
+            inbox_bytes: Arc::default(),
+            outbox: Arc::default(),
+            budget: HostState::default().budget,
+            finished: Arc::new(AtomicBool::new(finished)),
+        }
+    }
+
+    #[test]
+    fn workers_whose_threads_ended_are_forgotten() {
+        let mut state = WorkerState::default();
+        for id in 1..=100 {
+            state.workers.insert(id, worker(id % 10 != 0));
+        }
+        state.reap();
+        assert_eq!(state.workers.len(), 10);
+        assert!(state.workers.keys().all(|id| id % 10 == 0));
+        // An ended worker whose messages wait stays, up to MAX_ENDED of them, the newest kept.
+        for id in 1000..1100 {
+            let ended = worker(true);
+            ended.outbox.lock().unwrap().post(vec![1]);
+            state.workers.insert(id, ended);
+        }
+        state.reap();
+        assert_eq!(state.workers.len(), 10 + MAX_ENDED);
+        assert!(state.workers.contains_key(&1099) && !state.workers.contains_key(&1000));
+        let guard = Finished(Arc::new(AtomicBool::new(false)));
+        let flag = guard.0.clone();
+        drop(guard);
+        assert!(flag.load(Ordering::Acquire));
+    }
 
     #[test]
     fn a_mailbox_holds_a_bounded_number_of_bytes_and_messages() {
