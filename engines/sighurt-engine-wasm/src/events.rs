@@ -40,6 +40,8 @@ use crate::capabilities::{guest_bytes, guest_str, next_handle, write_prefix, Hos
 /// Maximum events kept in a guest's pending queue. Older events are dropped
 /// on overflow to prevent unbounded growth from a slow / non-listening guest.
 const MAX_QUEUED_EVENTS: usize = 4096;
+/// Most bytes (types and payloads) the pending queue holds; an event past it is dropped.
+const MAX_QUEUED_BYTES: usize = 4 * 1024 * 1024;
 /// Most listeners a guest may register; `api_on_event` fails past it.
 const MAX_LISTENERS: usize = 1024;
 /// Largest custom event, type and payload together, in bytes; larger ones are dropped.
@@ -76,6 +78,8 @@ pub struct EventState {
     listener_owner: HashMap<u32, String>,
     last_listener_id: u32,
     queue: VecDeque<PendingEvent>,
+    /// Bytes of the types and payloads in `queue`.
+    queued_bytes: usize,
     current: CurrentEvent,
 
     // Built-in detector state — updated inside `drain_pending_events`.
@@ -105,6 +109,7 @@ impl Default for EventState {
             listener_owner: HashMap::new(),
             last_listener_id: 0,
             queue: VecDeque::new(),
+            queued_bytes: 0,
             current: CurrentEvent::default(),
             last_canvas_size: None,
             last_focused: None,
@@ -157,11 +162,25 @@ impl EventState {
 
     fn enqueue(&mut self, event: PendingEvent) {
         if self.listeners.contains_key(&event.event_type) {
+            let size = event.event_type.len() + event.data.len();
             if self.queue.len() >= MAX_QUEUED_EVENTS {
-                self.queue.pop_front();
+                self.pop_queued();
             }
+            // Past the byte bound the oldest events go first, as past the count bound.
+            while self.queued_bytes + size > MAX_QUEUED_BYTES && self.pop_queued().is_some() {}
+            if self.queued_bytes + size > MAX_QUEUED_BYTES {
+                return;
+            }
+            self.queued_bytes += size;
             self.queue.push_back(event);
         }
+    }
+
+    /// Removes the oldest queued event.
+    fn pop_queued(&mut self) -> Option<PendingEvent> {
+        let ev = self.queue.pop_front()?;
+        self.queued_bytes -= ev.event_type.len() + ev.data.len();
+        Some(ev)
     }
 
     fn start_online_checker(&mut self) {
@@ -317,7 +336,7 @@ pub fn drain_pending_events(
     // ── Drain queue → dispatch tuples ─────────────────────────────────
     let mut out = Vec::new();
     while out.len() < limit {
-        let Some(ev) = g.queue.pop_front() else {
+        let Some(ev) = g.pop_queued() else {
             break;
         };
         if let Some(vec) = g.listeners.get(&ev.event_type) {
@@ -497,4 +516,47 @@ pub fn register_event_functions(linker: &mut Linker<HostState>) -> Result<()> {
     )?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listening() -> EventState {
+        let mut state = EventState::default();
+        assert_ne!(state.add_listener("x".into(), 1), 0);
+        state
+    }
+
+    #[test]
+    fn the_queue_holds_a_bounded_number_of_bytes() {
+        let mut state = listening();
+        for _ in 0..200 {
+            state.enqueue(PendingEvent {
+                event_type: "x".into(),
+                data: vec![0; MAX_EVENT_BYTES - 1],
+            });
+            assert!(state.queued_bytes <= MAX_QUEUED_BYTES);
+        }
+        let held: usize = state
+            .queue
+            .iter()
+            .map(|e| e.event_type.len() + e.data.len())
+            .sum();
+        assert_eq!(held, state.queued_bytes);
+        assert!(state.queue.len() <= MAX_QUEUED_BYTES / MAX_EVENT_BYTES);
+        while state.pop_queued().is_some() {}
+        assert_eq!(state.queued_bytes, 0);
+    }
+
+    #[test]
+    fn an_event_larger_than_the_bound_is_dropped() {
+        let mut state = listening();
+        state.enqueue(PendingEvent {
+            event_type: "x".into(),
+            data: vec![0; MAX_QUEUED_BYTES],
+        });
+        assert!(state.queue.is_empty());
+        assert_eq!(state.queued_bytes, 0);
+    }
 }
