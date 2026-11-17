@@ -675,6 +675,10 @@ fn in_range(op: &DrawOp) -> bool {
 }
 
 #[cfg(test)]
+#[path = "draw_fuzz.rs"]
+mod fuzz_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
