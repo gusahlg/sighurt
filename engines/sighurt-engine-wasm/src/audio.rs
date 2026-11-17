@@ -17,6 +17,14 @@ use crate::capabilities::{
 };
 use crate::engine::Wait;
 
+/// Most channels (one rodio player each) a guest may open.
+const MAX_CHANNELS: usize = 16;
+
+/// Whether a channel may be used: it exists already, or there is room for one more.
+fn may_open_channel(open: usize, exists: bool) -> bool {
+    exists || open < MAX_CHANNELS
+}
+
 /// Per-channel audio state: a rodio Player plus metadata.
 struct AudioChannel {
     player: rodio::Player,
@@ -40,22 +48,27 @@ impl AudioEngine {
         })
     }
 
-    fn channel(&mut self, id: u32) -> &mut AudioChannel {
+    /// Channel `id`, made on first use; `None` for a new id when [`MAX_CHANNELS`] exist.
+    fn channel(&mut self, id: u32) -> Option<&mut AudioChannel> {
+        if !may_open_channel(self.channels.len(), self.channels.contains_key(&id)) {
+            return None;
+        }
         let mixer = self.device_sink.mixer();
-        self.channels.entry(id).or_insert_with(|| AudioChannel {
+        Some(self.channels.entry(id).or_insert_with(|| AudioChannel {
             player: rodio::Player::connect_new(mixer),
             duration_ms: 0,
             looping: false,
-        })
+        }))
     }
 
-    /// Replaces what `channel` plays with the sound file in `data`. False if it can't be decoded.
-    fn play(&mut self, channel: u32, data: Vec<u8>) -> bool {
+    /// Replaces what `channel` plays with the sound file in `data`. `Some(false)` if it can't be
+    /// decoded, `None` if the channel is refused.
+    fn play(&mut self, channel: u32, data: Vec<u8>) -> Option<bool> {
         let Ok(source) = rodio::Decoder::try_from(std::io::Cursor::new(data)) else {
-            return false;
+            return Some(false);
         };
         let duration = source.total_duration().unwrap_or_default();
-        let ch = self.channel(channel);
+        let ch = self.channel(channel)?;
         ch.player.clear();
         ch.duration_ms = duration.as_millis() as u64;
         if ch.looping {
@@ -64,7 +77,7 @@ impl AudioEngine {
             ch.player.append(source);
         }
         ch.player.play();
-        true
+        Some(true)
     }
 }
 
@@ -84,19 +97,26 @@ fn play(state: &HostState, channel: u32, data: Vec<u8>, hint: u32) -> i32 {
     match with_started(&state.audio, AudioEngine::try_new, |a| {
         a.play(channel, data)
     }) {
-        Some(true) => {
+        Some(Some(true)) => {
             state.log(
                 ConsoleLevel::Log,
                 format!("[AUDIO] Playing on channel {channel}"),
             );
             0
         }
-        Some(false) => {
+        Some(Some(false)) => {
             state.log(
                 ConsoleLevel::Error,
                 format!("[AUDIO] Failed to decode audio for channel {channel}"),
             );
             -2
+        }
+        Some(None) => {
+            state.log(
+                ConsoleLevel::Error,
+                format!("[AUDIO] Too many channels; channel {channel} refused"),
+            );
+            -5
         }
         None => {
             state.log(ConsoleLevel::Error, "[AUDIO] No audio device available");
@@ -355,10 +375,25 @@ pub fn register_audio_functions(linker: &mut Linker<HostState>) -> Result<()> {
         "api_audio_set_loop",
         |caller: Caller<'_, HostState>, enabled: u32| {
             with_started(&caller.data().audio, AudioEngine::try_new, |a| {
-                a.channel(0).looping = enabled != 0;
+                if let Some(ch) = a.channel(0) {
+                    ch.looping = enabled != 0;
+                }
             });
         },
     )?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channels_are_capped_but_existing_ones_keep_working() {
+        assert!(may_open_channel(0, false));
+        assert!(may_open_channel(MAX_CHANNELS - 1, false));
+        assert!(!may_open_channel(MAX_CHANNELS, false));
+        assert!(may_open_channel(MAX_CHANNELS, true));
+    }
 }

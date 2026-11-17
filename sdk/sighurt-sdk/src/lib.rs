@@ -1879,7 +1879,8 @@ pub fn audio_set_loop(enabled: bool) {
 
 /// Play audio on a specific channel. Multiple channels play simultaneously.
 /// Channel 0 is the default used by `audio_play`. Use channels 1+ for layered
-/// sound effects, background music, etc.
+/// sound effects, background music, etc. A guest has at most 16 channels: a new one past that
+/// returns `-5`.
 pub fn audio_channel_play(channel: u32, data: &[u8]) -> i32 {
     unsafe { _api_audio_channel_play(channel, data.as_ptr() as u32, data.len() as u32) }
 }
