@@ -141,6 +141,14 @@ bytes after every cycle; glyph cache 181 glyphs. Levels off, as H-MEM1 found.
 - **Capping a write's plan at 64 KiB** (the first form of H-TUI2): bounded the rescan but still
   read each byte up to 16 times at 4 KiB writes; replaced by keeping the plan, never measured
   on its own.
+- **Fat LTO with one codegen unit** (H-LTO1; `build.sh lto light-lto`, the light build only):
+  a 10.4-minute build on louise-pc (against about 1 minute incremental), binary 113 → 82 MB.
+  5 runs interleaved against the same tree's ordinary release build: sixel `drag-stream` CPU
+  8.6 → 7.1 % (ranges 8.57–8.71 and 7.00–7.28), kitty `drag-stream` 15.0 → 14.9 % and every
+  latency, interval and startup inside the spread; `sig --version` 21.7 → 21.1 ms; the window's
+  first page 30.8 → 29.5 ms (10 runs, ranges overlapping); RSS +0.6 MiB. Servo's build was not
+  tried (its link under the 9 G cap is the risk). A measured gain of a few per cent on the
+  terminal's encode path only: not adopted; the user's "an extra when everything else is done".
 - **Another allocator** (H-ALLOC1): jemalloc lowers Servo's scrolling CPU 13 % and the flooding
   guest's memory 57 %, at +16 MiB idle; mimalloc costs 120–370 MiB more. A new dependency:
   proposal only.

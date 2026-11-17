@@ -810,6 +810,15 @@ and the full tables: [`results/R3-PERF.md`](results/R3-PERF.md).
   Adopting one is a new dependency (`tikv-jemallocator` as the global allocator, or Servo's
   `servo-allocator/use-jemalloc`): not done, a proposal.
 
+### H-LTO1: Fat LTO and one codegen unit (measured, not adopted)
+
+- **Prediction (the levers note, 6 November):** LTO 10–20 % on typical code; on Sighurt little,
+  since the dependencies are optimized already and the hot loops are the encoders.
+- **Outcome:** a light `sig` (no Servo) with `lto = "fat"`, `codegen-units = 1`: sixel
+  `drag-stream` CPU −17 % (8.6 → 7.1 %, beyond the spread), everything else inside the spread
+  (kitty CPU, latencies, startup −1.3 ms), a ten times longer build, a binary 27 % smaller.
+  Not adopted (`results/R3-PERF.md`).
+
 ## Predictions for the IPC-removal session (gpui-baseline against 3c510fe)
 
 Written on 2 October 2026, before the session's first run. The session measures the baseline
