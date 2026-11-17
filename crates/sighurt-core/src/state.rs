@@ -1164,6 +1164,11 @@ impl BrowserState {
         }
     }
 
+    /// Where tab `id` is in the tab strip, from 0, without summarising any tab.
+    pub fn tab_position(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
     /// Whether the tab at `index` is loading: its summary's `loading`, without the rest of the
     /// summary (a frontend that shows only that of the tabs it does not show).
     pub fn tab_loading(&self, index: usize) -> bool {
