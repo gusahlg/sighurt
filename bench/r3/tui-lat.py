@@ -23,7 +23,7 @@ SCENARIO:
 Every scenario also reports startup (exec -> the probe's query, -> first output after the
 replies, -> the first image's last byte) and sig's CPU time, voluntary context switches
 (wakeups) and RSS over the measured window. PERF_OUT=FILE records a perf profile of sig over
-the window. Prints a JSON summary; raw output in OUT.
+the window; PERF_EXEC=FILE runs sig under perf record from its exec (startup). Prints a JSON summary; raw output in OUT.
 """
 import fcntl, json, os, pty, re, select, shutil, signal, statistics, struct, subprocess, sys, termios, time
 
@@ -63,7 +63,11 @@ if pid == 0:
     err = os.open(f"{out}/stderr.outer", os.O_WRONLY | os.O_CREAT, 0o644); os.dup2(err, 2)
     if WRAP == "tmux":
         os.execvpe("tmux", argv, env)
-    os.execve(sig, [sig, "--tui", "--diagnostics", f"{out}/diag.json", url], env)
+    argv = [sig, "--tui", "--diagnostics", f"{out}/diag.json", url]
+    if os.environ.get("PERF_EXEC"):  # the whole run under perf record, startup included
+        argv = ["perf", "record", "-q", "-F", "20000", "--call-graph", "dwarf,8192", "-o", os.environ["PERF_EXEC"], "--"] + argv
+        os.execvpe("perf", argv, env)
+    os.execve(sig, argv, env)
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * cw, rows * ch))
 fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_NONBLOCK)
 REPLIES = (b"\x1b_Gi=31;OK\x1b\\" if proto == "kitty" else b"") + f"\x1b[6;{ch};{cw}t".encode() + b"\x1b[?62;4c"
@@ -137,7 +141,7 @@ perf = None
 if os.environ.get("PERF_OUT") and sp:
     # perf record on sig for the measured window (frame pointers are absent: DWARF unwinding).
     perf = subprocess.Popen(["perf", "record", "-q", "-F", os.environ.get("PERF_FREQ", "1999"), "--call-graph",
-                             "dwarf,16384", "-p", str(sp), "-o", os.environ["PERF_OUT"]],
+                             "dwarf,8192", "-p", str(sp), "-o", os.environ["PERF_OUT"]],
                             stdout=subprocess.DEVNULL, stderr=open(f"{out}/perf.err", "w"))
     pump(0.5)
 c0 = proc_counters(sp) if sp else None

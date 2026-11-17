@@ -11,7 +11,13 @@ for c in ${PROFILE_CASES:-sixel:drag-stream kitty:drag-stream tmux-sixel:drag-st
   proto=${c%%:*} scen=${c#*:} wrap=
   [[ $proto == tmux-* ]] && { wrap=tmux; proto=${proto#tmux-}; }
   name=$label-${c/:/-}
-  WRAP=$wrap PERF_OUT=$out/$name.data timeout 120 python3 "$here/tui-lat.py" "$bin/$label-light/sig" "$out/run-$name" "$proto" "$scen" > "$out/$name.json"
-  perf report -i "$out/$name.data" --no-children --sort symbol --percent-limit 0.3 --stdio 2>/dev/null | grep -v '^$' | head -80 > "$out/$name.symbols.txt"
-  perf report -i "$out/$name.data" --no-children --sort dso --stdio 2>/dev/null | grep -v '^$' | head -30 > "$out/$name.dso.txt"
+  WRAP=$wrap PERF_OUT=$out/$name.data timeout 300 python3 "$here/tui-lat.py" "$bin/$label-light/sig" "$out/run-$name" "$proto" "$scen" > "$out/$name.json"
+  perf report -i "$out/$name.data" --no-children -g none --sort symbol --percent-limit 0.3 --stdio 2>&1 | grep -v '^#' | grep -v '^$' | head -60 > "$out/$name.symbols.txt"
+  perf report -i "$out/$name.data" --no-children -g none --sort dso --stdio 2>&1 | grep -v '^#' | grep -v '^$' | head -30 > "$out/$name.dso.txt"
 done
+# Startup: sig under perf from its exec, the idle scenario (the profile's first second is the
+# start), reported for sig's own command.
+name=$label-startup
+PERF_EXEC=$out/$name.data timeout 300 python3 "$here/tui-lat.py" "$bin/$label-light/sig" "$out/run-$name" sixel idle > "$out/$name.json"
+perf report -i "$out/$name.data" --comm sig --no-children -g none --sort symbol --percent-limit 0.3 --stdio 2>&1 | grep -v '^#' | grep -v '^$' | head -60 > "$out/$name.symbols.txt"
+perf report -i "$out/$name.data" --comm sig --no-children -g none --sort dso --stdio 2>&1 | grep -v '^#' | grep -v '^$' | head -30 > "$out/$name.dso.txt"
