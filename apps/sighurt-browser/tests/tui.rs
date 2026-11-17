@@ -2547,6 +2547,30 @@ fn dump_prints_the_page_as_text_to_a_pipe() {
     assert!(!out.contains('\x1b'), "escape sequences in the dump");
 }
 
+/// `--help`, `--version` and `--default-config` into a pipe nobody reads (`| head -1` once
+/// it has its line): sig ends normally, without a panic's message.
+#[test]
+fn printing_into_a_closed_pipe_is_no_panic() {
+    for flag in ["--help", "--version", "--default-config"] {
+        let (read, write) = std::io::pipe().unwrap();
+        drop(read);
+        let output = Command::new(env!("CARGO_BIN_EXE_sig"))
+            .arg(flag)
+            .stdin(Stdio::null())
+            .stdout(write)
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "{flag}: {:?}\n{err}",
+            output.status
+        );
+        assert!(err.is_empty(), "{flag}: {err}");
+    }
+}
+
 #[test]
 fn dump_fails_with_a_message_and_a_nonzero_exit() {
     let (status, out, err) = dump("fail", &["demo://nope"]);
