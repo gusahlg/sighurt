@@ -781,7 +781,12 @@ fn store_cached(dir: &Path, hash: &str, module: &Module) -> Result<()> {
         return Ok(());
     }
     let bytes = module.serialize().context("serialize compiled module")?;
-    let tmp = dir.join(format!("{hash}.{}.tmp", std::process::id()));
+    // A name of this store's own: two loaders compiling the same module at once would
+    // otherwise truncate the file the first one already renamed into place, under a reader
+    // that may have it mapped.
+    static STORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let store = STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!("{hash}.{}.{store}.tmp", std::process::id()));
     std::fs::write(&tmp, &bytes).with_context(|| format!("write {}", tmp.display()))?;
     if let Err(e) = std::fs::rename(&tmp, &dest) {
         let _ = std::fs::remove_file(&tmp);
