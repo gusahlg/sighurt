@@ -136,6 +136,36 @@ bytes after every cycle; glyph cache 181 glyphs. Levels off, as H-MEM1 found.
 | FFmpeg without libavdevice and libavfilter (H-START3) | 5aa2143 | `sig --version` 46.4 → 23.9 ms; terminal exec → probe 31 → 21 ms, RSS −3.7 MiB; window first frame 36.7 → 31.2 ms (with history), Servo build on demo 44.8 → 40.0 ms |
 | The compose table is parsed once per locale | 090709f | a keymap's compose table 1.7 ms → 0.23 µs after the first (`compose_cost`); sig's CPU per new virtual keyboard 1–2 → 0–1 ms (`keymaps.sh`, 20 keyboards, 3 runs, 10 ms resolution). The first keymap still parses it; the profiles' 5–8 % in xkbcommon was mostly the keymap's own compile, which is not cached |
 
+### From 1.1.0 to the lane's last tree (the same harnesses, the holds named)
+
+| What | 1.1.0 | Now | Where |
+|---|---|---|---|
+| kitty: input → whole image, isolated | 23.8 ms | 8.5 ms | round 2 (base / new), round 5 (final 8.5) |
+| kitty: continuous drag, sig CPU / images in 6 s | 36.7 % / 110 | 15.0 % / 148 | round 2, round 5 |
+| sixel: input → whole image, isolated | 6.4 ms | 3.7 ms | round 2 |
+| sixel: continuous drag, sig CPU | 14.4 % | 7.6–8.6 % | rounds 2 and 5 |
+| the terminal's start to its probe query | 31 ms | 21 ms | rounds 2 and 5 |
+| the window's first page, demo engine | 36.8 ms (base hold) | 29.7–31.0 ms | baseline, rounds 3–5 |
+| `sig --version` | 46.4 ms | 21.7 ms | rounds 3 and 5 |
+| random input with 1 000 tabs open | 32 KiB/s | 460–500 KiB/s | rounds 2 and 4 |
+| the whole random megabyte | 11.6 s | 2.1 s | rounds 2 and 4 |
+| a new keyboard's compose table | 1.7 ms | 0.23 µs (after the first) | round 4 |
+
+Nothing in the window's engine paths changed: Servo's and WPE WebKit's frame rates and latencies
+above are 1.1.0's and stay so.
+
+## Checks on the lane's last tree
+
+Round 5 and 6 on louise-pc: `cargo fmt --all --check`; the two clippy lines without Servo of
+CLAUDE.md's "Before a commit"; `cargo test` of the browser, runtime and window with the demo, Wasm,
+line-chrome and wgpu features (123 tests, none failed in round 6); the workspace line without
+Servo, every binary (`--no-fail-fast`): 1 536 passed, 1 failed, the session-ownership test's
+race with the pty tests' forks, fixed in the test (28f7622); `apps/sighurt-browser/tests/headless.sh`
+257 checks passed, none failed (the renderers scenario included). Round 7, after that fix: the
+runtime's lib tests five times in full, 82 passed each time; both `tools/cross-check` lines
+(aarch64-apple-darwin, x86_64-pc-windows-msvc) clean. The Servo lines were not run: no Servo or
+WPE WebKit code changed.
+
 ## Not adopted
 
 - **Capping a write's plan at 64 KiB** (the first form of H-TUI2): bounded the rescan but still
