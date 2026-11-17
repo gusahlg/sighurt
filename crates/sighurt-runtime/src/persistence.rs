@@ -1803,8 +1803,22 @@ mod tests {
         fs::write(&path, "not toml [").unwrap();
         assert!(load_session(&path).is_err());
         assert!(path.exists());
-        // The owner let go when it finished: now this one owns the session.
-        SessionWriter::new(path.clone(), || {}).unwrap().finish();
+        // The owner let go when it finished: now this one owns the session. A program another
+        // test of this binary forks (the pty tests) holds every descriptor of the process, the
+        // lock's too, from its fork to its exec: the lock can stay taken for that moment.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let writer = loop {
+            match SessionWriter::new(path.clone(), || {}) {
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                other => break other.unwrap(),
+            }
+        };
+        writer.finish();
         let error = load_session(&path).unwrap_err();
         assert!(error.contains("It is kept as"), "{error}");
     }
