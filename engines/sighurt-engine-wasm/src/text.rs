@@ -8,7 +8,8 @@
 //!
 //! Guests measure on worker threads and the rasterizer paints for the owner thread, so each has
 //! a font system of its own, made from one scan of the system fonts: a guest measuring long
-//! text never holds a lock that painting needs. Painting holds its lock to lay a line out and
+//! text never holds a lock that painting (or the owner's damage tracking, which measures with
+//! painting's) needs. Painting holds its lock to lay a line out and
 //! find its glyphs' images, not to blend them, so bands of a frame blend text at once.
 //!
 //! Owns: the font systems, the measurement cache, the cache of lines laid out for painting and
@@ -212,26 +213,7 @@ fn glyphs(
         shaped = layout_line(&mut fonts.system, text, size, family, weight, italic);
         shaped.as_ref()
     } else {
-        let key = (text, size.to_bits(), family, weight, italic);
-        let hash = hash_key(&key);
-        let known = fonts
-            .lines
-            .get(&hash)
-            .is_some_and(|((l, s, f, w, i), _)| (l.as_str(), *s, f.as_str(), *w, *i) == key);
-        if !known {
-            let line = layout_line(&mut fonts.system, text, size, family, weight, italic);
-            let glyphs = line.as_ref().map_or(0, |line| line.glyphs.len());
-            // Bound the memory a guest drawing ever new strings can take.
-            if fonts.lines.len() >= 4096 || fonts.line_glyphs + glyphs > MAX_CACHED_GLYPHS {
-                fonts.lines.clear();
-                fonts.line_glyphs = 0;
-            }
-            let key = (text.to_string(), key.1, family.to_string(), weight, italic);
-            if let Some((_, Some(old))) = fonts.lines.insert(hash, (key, line)) {
-                fonts.line_glyphs -= old.glyphs.len();
-            }
-            fonts.line_glyphs += glyphs;
-        }
+        let hash = painted_line(fonts, text, size, family, weight, italic);
         fonts.lines[&hash].1.as_ref()
     };
     let Some(line) = line else {
@@ -259,6 +241,63 @@ fn glyphs(
         }
     }
     found
+}
+
+/// Lays `text` (a first line of at most [`MAX_CACHED_TEXT`] bytes with `family`) out into
+/// `fonts.lines` unless it is there; its key's hash.
+fn painted_line(
+    fonts: &mut Painting,
+    text: &str,
+    size: f32,
+    family: &str,
+    weight: u16,
+    italic: bool,
+) -> u64 {
+    let key = (text, size.to_bits(), family, weight, italic);
+    let hash = hash_key(&key);
+    let known = fonts
+        .lines
+        .get(&hash)
+        .is_some_and(|((l, s, f, w, i), _)| (l.as_str(), *s, f.as_str(), *w, *i) == key);
+    if !known {
+        let line = layout_line(&mut fonts.system, text, size, family, weight, italic);
+        let glyphs = line.as_ref().map_or(0, |line| line.glyphs.len());
+        // Bound the memory a guest drawing ever new strings can take.
+        if fonts.lines.len() >= 4096 || fonts.line_glyphs + glyphs > MAX_CACHED_GLYPHS {
+            fonts.lines.clear();
+            fonts.line_glyphs = 0;
+        }
+        let key = (text.to_string(), key.1, family.to_string(), weight, italic);
+        if let Some((_, Some(old))) = fonts.lines.insert(hash, (key, line)) {
+            fonts.line_glyphs -= old.glyphs.len();
+        }
+        fonts.line_glyphs += glyphs;
+    }
+    hash
+}
+
+/// [`measure`] for the owner thread (damage tracking): from the painting font system and its
+/// lines, so it never waits for a guest measuring long text, and the line it lays out is the
+/// one painting draws next.
+pub fn measure_painted(text: &str, size: f32, family: &str, weight: u16, italic: bool) -> [f32; 3] {
+    let text = first_line(text);
+    let mut fonts = lock(&PAINTING);
+    let fonts = &mut *fonts;
+    if text.len() + family.len() > MAX_CACHED_TEXT {
+        return metrics(layout_line(
+            &mut fonts.system,
+            text,
+            size,
+            family,
+            weight,
+            italic,
+        ));
+    }
+    let hash = painted_line(fonts, text, size, family, weight, italic);
+    fonts.lines[&hash]
+        .1
+        .as_ref()
+        .map_or([0.0; 3], |l| [l.w, l.max_ascent, l.max_descent])
 }
 
 /// The hash of a [`Key`], borrowed.
@@ -346,6 +385,23 @@ fn is_paragraph_separator(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_owners_measure_is_the_guests() {
+        let long = "w".repeat(2 * MAX_CACHED_TEXT);
+        for (text, size, weight, italic) in [
+            ("Hi", 16.0, 400, false),
+            ("Größe ﷺ 🦀", 31.5, 700, true),
+            (long.as_str(), 9.0, 400, false),
+            ("", 12.0, 400, false),
+        ] {
+            assert_eq!(
+                measure_painted(text, size, "", weight, italic),
+                measure(text, size, "", weight, italic),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn measures_one_line() {

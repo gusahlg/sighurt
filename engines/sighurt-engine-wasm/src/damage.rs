@@ -227,7 +227,7 @@ fn text_bounds(op: &DrawOp, (sx, sy): (f32, f32)) -> Option<[f32; 4]> {
     }
     let (x, y, size, weight, italic, align) = (*x, *y, *size, *weight, *italic, *align);
     let px = size * sy;
-    let [measured, ascent, descent] = text::measure(text, px, family, weight, italic);
+    let [measured, ascent, descent] = text::measure_painted(text, px, family, weight, italic);
     // A missing face measures as nothing. Over-damage rather than leave a glyph undamaged.
     let width = if measured > 0.0 {
         measured
