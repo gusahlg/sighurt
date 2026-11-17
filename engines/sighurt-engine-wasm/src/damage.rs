@@ -123,6 +123,11 @@ fn changed(
             }
             continue;
         }
+        // A clear on one side only (the list's ops moved along it): everything after it
+        // differs, and a clear has no bounds to say so.
+        if matches!(previous, DrawOp::Clear { .. }) || matches!(current, DrawOp::Clear { .. }) {
+            return false;
+        }
         let images = image_changed(previous, current, previous_images, current_images);
         if previous != current || images {
             push_bounds(previous, scale, buffer, rects);
@@ -445,6 +450,15 @@ mod tests {
             Region::Rects(rects) => rects,
             Region::Full => panic!("expected rectangles, got the whole buffer"),
         }
+    }
+
+    #[test]
+    fn a_clear_against_another_op_is_the_whole_buffer() {
+        let clear = DrawOp::Clear { color: 0xff };
+        let before = vec![clear.clone(), rect(1.0, 1.0, 2.0, 2.0)];
+        let after = vec![rect(1.0, 1.0, 2.0, 2.0), clear];
+        let region = diff(Some(&snap(&before, (80, 60))), &snap(&after, (80, 60)));
+        assert_eq!(region, Region::Full);
     }
 
     #[test]

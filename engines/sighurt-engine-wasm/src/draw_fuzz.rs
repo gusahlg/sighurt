@@ -258,16 +258,22 @@ fn fuzz_guest_drawing_paints_without_panicking_and_damage_is_exact() {
         paint(&b, scale, buffer, &mut whole, None);
         let mut partial = vec![0; bytes];
         paint(&a, scale, buffer, &mut partial, None);
-        match damage::diff(
+        let region = damage::diff(
             Some(&snap(&a, scale, buffer, canvas_size)),
             &snap(&b, scale, buffer, canvas_size),
-        ) {
-            Region::Full => paint(&b, scale, buffer, &mut partial, None),
-            Region::Rects(rects) => paint(&b, scale, buffer, &mut partial, Some(&rects)),
-        }
-        assert!(
-            whole == partial,
-            "a repaint of the damage differs from the whole frame"
         );
+        match &region {
+            Region::Full => paint(&b, scale, buffer, &mut partial, None),
+            Region::Rects(rects) => paint(&b, scale, buffer, &mut partial, Some(rects)),
+        }
+        if let Some(i) = (0..whole.len()).find(|&i| whole[i] != partial[i]) {
+            let pixel = i / 4;
+            let at = (pixel as u32 % buffer.0, pixel as u32 / buffer.0);
+            panic!(
+                "a repaint of the damage differs from the whole frame at {at:?}\n\
+                 damage {region:?}\nbefore {:?}\nafter {:?}",
+                a.ops, b.ops
+            );
+        }
     });
 }
