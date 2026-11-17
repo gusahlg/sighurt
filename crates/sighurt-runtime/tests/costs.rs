@@ -31,7 +31,8 @@ fn median_us(mut f: impl FnMut()) -> f64 {
 
 fn env() -> Environment {
     let (keys, interface, notices) = sighurt_runtime::registry::experience();
-    let engines = ["servo", "wpe", "wasm", "demo"].map(|e| (e.to_owned(), EngineCapabilities::default()));
+    let engines =
+        ["servo", "wpe", "wasm", "demo"].map(|e| (e.to_owned(), EngineCapabilities::default()));
     Environment {
         engines: engines.into(),
         web_engines: vec!["servo".into(), "wpe".into()],
@@ -94,7 +95,7 @@ fn session_costs() {
         let mut text = String::from("version = 1\nactive = 0\n");
         for i in 0..tabs {
             text.push_str(&format!(
-                "\n[[tabs]]\ncurrent = 2\nzoom = 1.0\n\n[[tabs.segments]]\nengine = \"servo\"\n\
+                "\n[[tabs]]\ncurrent = 0\nzoom = 1.0\n\n[[tabs.segments]]\nengine = \"servo\"\n\
                  entries = [\"https://site{i}.example.com/a\", \"https://site{i}.example.com/b\", \
                  \"https://site{i}.example.com/c\"]\ncurrent = 2\ntitle = \"A typical page title {i}\"\n"
             ));
@@ -106,6 +107,9 @@ fn session_costs() {
         let write = median_us(|| {
             std::hint::black_box(session.to_text());
         });
-        eprintln!("costs: session of {tabs} tabs ({} bytes): parse {parse:.1} us, to_text {write:.1} us", text.len());
+        eprintln!(
+            "costs: session of {tabs} tabs ({} bytes): parse {parse:.1} us, to_text {write:.1} us",
+            text.len()
+        );
     }
 }

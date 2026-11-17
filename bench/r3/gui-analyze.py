@@ -18,7 +18,7 @@ def f(x, nd=1):
 rows = collections.defaultdict(lambda: collections.defaultdict(list))
 pools = collections.defaultdict(lambda: collections.defaultdict(list))
 for out in sys.argv[1:]:
-    for j in sorted(pathlib.Path(out).glob("*.json")):
+    for j in sorted(pathlib.Path(out).glob("[0-9]*-*.json")):
         name = j.stem
         rep, rest = name.split("-", 1)
         run = json.loads(j.read_text())
