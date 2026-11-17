@@ -55,6 +55,10 @@ const OUTSET: f32 = 2.0;
 const COALESCE_GAP: i32 = 4;
 /// More rectangles than this become their bounding box.
 const MAX_RECTS: usize = 16;
+/// More changed rectangles than this in one diff make it the whole buffer. Coalescing is
+/// quadratic and runs on the owner thread, and a guest may change every one of its ops each
+/// frame; painting that many changes is the whole buffer's work anyway.
+const MAX_DIFF_RECTS: usize = 256;
 /// Per-frame diffs kept. A buffer's age is at most the swapchain's three slots, plus one.
 const HISTORY: usize = 4;
 
@@ -123,6 +127,9 @@ fn changed(
         if previous != current || images {
             push_bounds(previous, scale, buffer, rects);
             push_bounds(current, scale, buffer, rects);
+            if rects.len() > MAX_DIFF_RECTS {
+                return false;
+            }
         }
     }
     true
@@ -438,6 +445,31 @@ mod tests {
             Region::Rects(rects) => rects,
             Region::Full => panic!("expected rectangles, got the whole buffer"),
         }
+    }
+
+    #[test]
+    fn a_hundred_thousand_moved_rects_are_the_whole_buffer_at_once() {
+        // Spread out, so that none merges: coalescing them would take minutes.
+        let grid = |shift: f32| -> Vec<DrawOp> {
+            (0..100_000)
+                .map(|i| {
+                    rect(
+                        (i % 400) as f32 * 10.0 + shift,
+                        (i / 400) as f32 * 10.0,
+                        1.0,
+                        1.0,
+                    )
+                })
+                .collect()
+        };
+        let (before, after) = (grid(0.0), grid(5.0));
+        let start = Instant::now();
+        let region = diff(
+            Some(&snap(&before, (4000, 2500))),
+            &snap(&after, (4000, 2500)),
+        );
+        assert_eq!(region, Region::Full);
+        assert!(start.elapsed().as_secs() < 1, "{:?}", start.elapsed());
     }
 
     #[test]
