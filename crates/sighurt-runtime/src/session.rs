@@ -969,12 +969,9 @@ impl<F: Frontend> Session<F> {
     pub fn view_report(&self, view: ViewId) -> (String, Option<usize>) {
         let engine = self.views[&view].engine.clone();
         let tab_id = self.core.view(view).map(|view| view.tab());
-        let tab = tab_id.and_then(|id| {
-            self.core
-                .tabs()
-                .position(|tab| tab.id == id)
-                .map(|index| index + 1)
-        });
+        let tab = tab_id
+            .and_then(|id| self.core.tab_position(id))
+            .map(|index| index + 1);
         (engine, tab)
     }
 

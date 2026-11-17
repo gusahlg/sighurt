@@ -1,0 +1,1002 @@
+version = 1
+active = 0
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 0"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 1"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 2"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 3"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 4"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 5"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 6"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 7"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 8"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 9"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 10"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 11"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 12"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 13"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 14"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 15"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 16"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 17"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 18"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 19"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 20"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 21"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 22"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 23"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 24"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 25"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 26"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 27"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 28"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 29"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 30"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 31"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 32"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 33"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 34"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 35"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 36"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 37"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 38"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 39"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 40"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 41"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 42"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 43"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 44"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 45"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 46"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 47"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 48"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 49"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 50"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 51"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 52"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 53"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 54"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 55"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 56"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 57"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 58"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 59"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 60"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 61"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 62"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 63"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 64"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 65"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 66"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 67"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 68"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 69"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 70"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 71"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 72"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 73"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 74"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 75"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 76"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 77"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 78"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 79"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 80"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 81"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 82"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 83"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 84"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 85"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 86"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 87"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 88"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 89"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 90"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 91"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 92"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 93"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 94"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 95"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 96"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 97"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 98"
+
+[[tabs]]
+current = 0
+zoom = 1.0
+
+[[tabs.segments]]
+engine = "demo"
+entries = ["demo://pattern"]
+current = 0
+title = "Tab 99"

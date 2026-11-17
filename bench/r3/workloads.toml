@@ -1,0 +1,241 @@
+# Research workloads (research_notes: window frontend and engines latency). Paths relative to
+# bench/workloads.
+
+[long]
+open = ["long.html"]
+script = "scroll-down"
+settle = 3
+steady = 3
+active = 10
+
+[scroll-px]
+open = ["research/long.html"]
+script = "scroll-px"
+settle = 3
+steady = 3
+active = 10
+
+[type-page]
+open = ["research/type.html"]
+script = "type-page"
+settle = 3
+steady = 3
+active = 10
+
+[type-url]
+open = ["research/long.html"]
+script = "type-url-px"
+settle = 3
+steady = 3
+active = 8
+
+[css-animation]
+open = ["css-animation.html"]
+script = "pointer-circle"
+settle = 3
+steady = 5
+active = 10
+
+# WPE WebKit: .htm is routed to wpe by the -wpe build configs.
+[wpe-long]
+open = ["research/long.htm"]
+script = "scroll-down"
+settle = 4
+steady = 3
+active = 10
+
+[wpe-scroll-px]
+open = ["research/long.htm"]
+script = "scroll-px"
+settle = 4
+steady = 3
+active = 10
+
+[wpe-type-page]
+open = ["research/type.htm"]
+script = "type-page"
+settle = 4
+steady = 3
+active = 10
+
+# The demo engine (debug vs release of our own crates).
+[demo-anim]
+open = ["demo://animation"]
+script = "none"
+settle = 2
+steady = 3
+active = 10
+
+[demo-type-url]
+open = ["demo://pattern"]
+script = "type-url-px"
+settle = 2
+steady = 2
+active = 8
+
+# The page's script thread busy 40 ms of every 50 ms (setInterval busy loop).
+[busy-long]
+open = ["research/busy.html"]
+script = "scroll-down"
+settle = 3
+steady = 3
+active = 10
+
+[busy-scroll-px]
+open = ["research/busy.html"]
+script = "scroll-px"
+settle = 3
+steady = 3
+active = 10
+
+[wpe-busy-long]
+open = ["research/busy.htm"]
+script = "scroll-down"
+settle = 4
+steady = 3
+active = 10
+
+[wpe-busy-scroll-px]
+open = ["research/busy.htm"]
+script = "scroll-px"
+settle = 4
+steady = 3
+active = 10
+
+[fast]
+open = ["research/long.html"]
+script = "scroll-fast"
+settle = 4
+steady = 2
+active = 5
+
+[busy-fast]
+open = ["research/busy.html"]
+script = "scroll-fast"
+settle = 4
+steady = 2
+active = 5
+
+[wpe-fast]
+open = ["research/long.htm"]
+script = "scroll-fast"
+settle = 4
+steady = 2
+active = 5
+
+[wpe-busy-fast]
+open = ["research/busy.htm"]
+script = "scroll-fast"
+settle = 4
+steady = 2
+active = 5
+
+[type-small]
+open = ["research/type-small.html"]
+script = "type-page"
+settle = 3
+steady = 2
+active = 10
+
+[type-dom]
+open = ["research/type-dom.html"]
+script = "type-page"
+settle = 3
+steady = 2
+active = 10
+
+[wpe-type-small]
+open = ["research/type-small.htm"]
+script = "type-page"
+settle = 4
+steady = 2
+active = 10
+
+[wpe-type-dom]
+open = ["research/type-dom.htm"]
+script = "type-page"
+settle = 4
+steady = 2
+active = 10
+
+# guispeed lane (15 Nov 2026): real sites, network-dependent; settle longer for the load.
+[real-wiki-fast]
+open = ["https://en.wikipedia.org/wiki/Web_browser"]
+script = "scroll-fast"
+settle = 8
+steady = 3
+active = 5
+
+[real-wiki-scroll-px]
+open = ["https://en.wikipedia.org/wiki/Web_browser"]
+script = "scroll-px"
+settle = 8
+steady = 3
+active = 10
+
+[real-gh-fast]
+open = ["https://github.com/servo/servo"]
+script = "scroll-fast"
+settle = 10
+steady = 3
+active = 5
+
+# The r3 perf lane (17 Nov 2026): a static page and nothing to do, for idle CPU, wakeups and
+# memory (the steady window).
+[idle]
+open = ["research/long.html"]
+script = "none"
+settle = 4
+steady = 10
+active = 1
+
+[wpe-idle]
+open = ["research/long.htm"]
+script = "none"
+settle = 5
+steady = 10
+active = 1
+
+[demo-idle]
+open = ["demo://pattern"]
+script = "none"
+settle = 2
+steady = 10
+active = 1
+
+# bench/workloads.toml's lifecycle and Wasm workloads, for gui-run.sh (demo-* run on the
+# LABEL-light build, the rest in Servo).
+[tab-churn]
+open = ["article.html"]
+script = "tab-churn"
+settle = 3
+steady = 3
+active = 20
+
+[many-tabs]
+open = ["article.html", "article.html", "article.html", "article.html", "article.html", "article.html", "article.html", "article.html"]
+script = "cycle-tabs"
+settle = 5
+steady = 5
+active = 10
+
+[demo-wasm-raf]
+open = ["wasm/raf_demo.wasm"]
+script = "pointer-circle"
+settle = 3
+steady = 5
+active = 10
+
+[demo-wasm-gradient]
+open = ["wasm/gradient_demo.wasm"]
+script = "pointer-circle"
+settle = 3
+steady = 5
+active = 10
+
+[demo-wasm-flood]
+open = ["wasm/flood.wasm"]
+script = "tab-toggle"
+settle = 3
+steady = 5
+active = 10
