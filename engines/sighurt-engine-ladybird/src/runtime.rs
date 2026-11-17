@@ -1221,6 +1221,9 @@ impl<T: CpuTarget> EngineRuntime for LadybirdRuntime<T> {
             EngineCommand::SetMetrics(metrics) => self.set_metrics(id, &metrics),
             EngineCommand::SetVisibility(visible) => {
                 view.visible = visible;
+                // Shown again: the frame Ladybird holds is presented at once (if it is for the
+                // permit's size), not only once Ladybird paints anew, which may take long.
+                view.frame_dirty |= visible;
                 unsafe { ffi::lb_set_visible(lb, c_int::from(visible)) };
             }
             EngineCommand::SetFocus(focused) => self.set_focus(id, focused),
