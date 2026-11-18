@@ -1309,14 +1309,23 @@ fn restore_deadline_child() -> ! {
     if terminal.dropped_frames() == 0 {
         child_fail(3, "pty never filled");
     }
-    terminal.discard_pending();
+    // The kernel moves what the pty holds on to the line discipline behind the writer's back,
+    // and room appears again: the pty is full once a byte stays refused.
+    let mut refused = 0;
     let tail = Instant::now();
-    while tail.elapsed() < Duration::from_millis(800) && terminal.pending_len() == 0 {
+    while refused < 3 && tail.elapsed() < Duration::from_millis(1500) {
+        terminal.discard_pending();
         if terminal.write_frame(b"Q").is_err() {
             child_fail(3, "tail write failed");
         }
+        if terminal.pending_len() == 0 {
+            refused = 0;
+        } else {
+            refused += 1;
+            thread::sleep(Duration::from_millis(20));
+        }
     }
-    if terminal.pending_len() == 0 {
+    if refused < 3 {
         child_fail(3, "the pty still accepted a byte");
     }
     let tid = unsafe { libc::gettid() };
