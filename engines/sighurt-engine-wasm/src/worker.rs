@@ -188,7 +188,8 @@ impl WorkerState {
     /// Forgets the workers whose threads have ended by themselves (a failed fetch or compile, an
     /// error in `start_app`) and left nothing unread, so a guest can't grow the table by spawning
     /// workers that fail. One whose messages the guest has not read yet stays, at most
-    /// [`MAX_ENDED`] of them: past that the oldest ids go, messages and all.
+    /// [`MAX_ENDED`] of them holding at most [`MAX_QUEUED_BYTES`] between them: past that the
+    /// oldest ids go, messages and all.
     fn reap(&mut self) {
         self.workers.retain(|_, worker| {
             !worker.finished.load(Ordering::Acquire)
@@ -200,9 +201,12 @@ impl WorkerState {
             .filter(|(_, worker)| worker.finished.load(Ordering::Acquire))
             .map(|(&id, _)| id)
             .collect();
-        if ended.len() > MAX_ENDED {
-            ended.sort_unstable();
-            for id in &ended[..ended.len() - MAX_ENDED] {
+        // From the newest: what is past the count, or past one mailbox's bytes in all, goes.
+        ended.sort_unstable();
+        let mut bytes = 0;
+        for (kept, id) in ended.iter().rev().enumerate() {
+            bytes += self.workers[id].outbox.lock().unwrap().bytes;
+            if kept >= MAX_ENDED || bytes > MAX_QUEUED_BYTES {
                 self.workers.remove(id);
             }
         }

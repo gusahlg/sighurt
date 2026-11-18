@@ -20,11 +20,6 @@ use crate::engine::Wait;
 /// Most channels (one rodio player each) a guest may open.
 const MAX_CHANNELS: usize = 16;
 
-/// Whether a channel may be used: it exists already, or there is room for one more.
-fn may_open_channel(open: usize, exists: bool) -> bool {
-    exists || open < MAX_CHANNELS
-}
-
 /// Per-channel audio state: a rodio Player plus metadata.
 struct AudioChannel {
     player: rodio::Player,
@@ -48,10 +43,17 @@ impl AudioEngine {
         })
     }
 
-    /// Channel `id`, made on first use; `None` for a new id when [`MAX_CHANNELS`] exist.
+    /// Channel `id`, made on first use. When [`MAX_CHANNELS`] exist, a new id takes the place
+    /// of a channel with nothing left to play (a guest that numbers its sound effects never
+    /// uses an id twice); `None` when every channel still plays.
     fn channel(&mut self, id: u32) -> Option<&mut AudioChannel> {
-        if !may_open_channel(self.channels.len(), self.channels.contains_key(&id)) {
-            return None;
+        if !self.channels.contains_key(&id) && self.channels.len() >= MAX_CHANNELS {
+            let idle = self
+                .channels
+                .iter()
+                .find(|(_, channel)| channel.player.empty())
+                .map(|(&id, _)| id)?;
+            self.channels.remove(&idle);
         }
         let mixer = self.device_sink.mixer();
         Some(self.channels.entry(id).or_insert_with(|| AudioChannel {
@@ -383,17 +385,4 @@ pub fn register_audio_functions(linker: &mut Linker<HostState>) -> Result<()> {
     )?;
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn channels_are_capped_but_existing_ones_keep_working() {
-        assert!(may_open_channel(0, false));
-        assert!(may_open_channel(MAX_CHANNELS - 1, false));
-        assert!(!may_open_channel(MAX_CHANNELS, false));
-        assert!(may_open_channel(MAX_CHANNELS, true));
-    }
 }

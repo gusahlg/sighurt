@@ -210,7 +210,12 @@ impl Grid {
     ) -> u16 {
         // Marks with no base of their own would join the cell before this one on the terminal:
         // a cluster is placed without them.
-        let cluster = trim_what_joins_the_next(cluster.trim_start_matches(joins_the_cell_before));
+        let whole = cluster.trim_start_matches(joins_the_cell_before);
+        let cluster = match trim_what_joins_the_next(whole) {
+            // Nothing of it can stand alone (a lone regional indicator): a blank takes its place.
+            "" if whole.width() > 0 => " ",
+            cluster => cluster,
+        };
         if row >= self.rows || col >= self.cols || cluster.is_empty() {
             return 0;
         }
