@@ -427,8 +427,7 @@ impl Terminal {
         let Ok(ws) = self.session.winsize() else {
             return;
         };
-        self.size.cols = ws.ws_col.max(1);
-        self.size.rows = ws.ws_row.max(1);
+        (self.size.cols, self.size.rows) = cells(&ws);
         self.remember_ioctl(&ws);
         self.apply_cells();
     }
@@ -438,8 +437,7 @@ impl Terminal {
             return;
         };
         let before = self.size;
-        let cols = ws.ws_col.max(1);
-        let rows = ws.ws_row.max(1);
+        let (cols, rows) = cells(&ws);
         let raw = (ws.ws_xpixel, ws.ws_ypixel);
         let derived = cell_from_winsize(&ws);
         let pixels_changed = self.ioctl_pixels.is_some_and(|prev| prev != raw);
@@ -489,6 +487,17 @@ impl AsFd for Terminal {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.fd()
     }
+}
+
+/// The most columns and rows drawn: a larger terminal is drawn in its top left corner. The
+/// kernel takes any size (`stty cols 65535 rows 65535`), and the grid keeps two cells per
+/// position, so an unbounded size would be an allocation the process cannot survive.
+const MAX_COLS: u16 = 2048;
+const MAX_ROWS: u16 = 1024;
+
+/// The columns and rows `ws` gives, at least 1 and at most [`MAX_COLS`] and [`MAX_ROWS`].
+fn cells(ws: &Winsize) -> (u16, u16) {
+    (ws.ws_col.clamp(1, MAX_COLS), ws.ws_row.clamp(1, MAX_ROWS))
 }
 
 fn cell_from_winsize(ws: &Winsize) -> Option<(u16, u16)> {
@@ -613,6 +622,42 @@ mod tests {
             )),
             "{events:?} size {:?}",
             terminal.size()
+        );
+        terminal.restore().expect("restore");
+    }
+
+    #[test]
+    fn a_huge_size_is_bounded() {
+        let (_master, slave) = open_pty().expect("openpty");
+        let huge = Winsize {
+            ws_row: u16::MAX,
+            ws_col: u16::MAX,
+            ws_xpixel: u16::MAX,
+            ws_ypixel: u16::MAX,
+        };
+        tcsetwinsize(&slave, huge).expect("initial size");
+        let mut terminal = Terminal::enter(slave).expect("enter");
+        assert_eq!(
+            (terminal.size().cols, terminal.size().rows),
+            (MAX_COLS, MAX_ROWS)
+        );
+        let fd = terminal.try_clone_fd().expect("dup");
+        tcsetwinsize(
+            &fd,
+            Winsize {
+                ws_row: 0,
+                ws_col: 0,
+                ..huge
+            },
+        )
+        .expect("resize");
+        let events = terminal.read_events().expect("read after resize");
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                TermEvent::Resize(size) if size.cols == 1 && size.rows == 1
+            )),
+            "{events:?}"
         );
         terminal.restore().expect("restore");
     }

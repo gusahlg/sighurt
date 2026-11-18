@@ -114,20 +114,20 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, ExitCode> 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
-                print!("{USAGE}");
+                print_out(format_args!("{USAGE}"));
                 return Err(ExitCode::SUCCESS);
             }
             "-V" | "--version" => {
-                println!(
+                print_out(format_args!(
                     "sig {} (Sighurt, based on Oxide by Nikhil Ranjan)\n\
                      License AGPL-3.0-or-later <https://gnu.org/licenses/agpl.html>; \
-                     Oxide's code is Apache-2.0. There is NO WARRANTY.",
+                     Oxide's code is Apache-2.0. There is NO WARRANTY.\n",
                     env!("CARGO_PKG_VERSION")
-                );
+                ));
                 return Err(ExitCode::SUCCESS);
             }
             "--default-config" => {
-                print!("{DEFAULT_CONFIG}");
+                print_out(format_args!("{DEFAULT_CONFIG}"));
                 return Err(ExitCode::SUCCESS);
             }
             "--diagnostics" => match args.next() {
@@ -195,6 +195,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, ExitCode> 
         None => {}
     }
     Ok(parsed)
+}
+
+/// Writes `text` to stdout. `print!` panics when stdout is a closed pipe
+/// (`sig --default-config | head`); what does not arrive there is the reader's choice.
+fn print_out(text: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let _ = std::io::stdout().lock().write_fmt(text);
 }
 
 fn usage_error(message: &str) -> ExitCode {

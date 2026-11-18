@@ -55,6 +55,10 @@ const OUTSET: f32 = 2.0;
 const COALESCE_GAP: i32 = 4;
 /// More rectangles than this become their bounding box.
 const MAX_RECTS: usize = 16;
+/// More changed rectangles than this in one diff make it the whole buffer. Coalescing is
+/// quadratic and runs on the owner thread, and a guest may change every one of its ops each
+/// frame; painting that many changes is the whole buffer's work anyway.
+const MAX_DIFF_RECTS: usize = 256;
 /// Per-frame diffs kept. A buffer's age is at most the swapchain's three slots, plus one.
 const HISTORY: usize = 4;
 
@@ -119,10 +123,18 @@ fn changed(
             }
             continue;
         }
+        // A clear on one side only (the list's ops moved along it): everything after it
+        // differs, and a clear has no bounds to say so.
+        if matches!(previous, DrawOp::Clear { .. }) || matches!(current, DrawOp::Clear { .. }) {
+            return false;
+        }
         let images = image_changed(previous, current, previous_images, current_images);
         if previous != current || images {
             push_bounds(previous, scale, buffer, rects);
             push_bounds(current, scale, buffer, rects);
+            if rects.len() > MAX_DIFF_RECTS {
+                return false;
+            }
         }
     }
     true
@@ -220,7 +232,7 @@ fn text_bounds(op: &DrawOp, (sx, sy): (f32, f32)) -> Option<[f32; 4]> {
     }
     let (x, y, size, weight, italic, align) = (*x, *y, *size, *weight, *italic, *align);
     let px = size * sy;
-    let [measured, ascent, descent] = text::measure(text, px, family, weight, italic);
+    let [measured, ascent, descent] = text::measure_painted(text, px, family, weight, italic);
     // A missing face measures as nothing. Over-damage rather than leave a glyph undamaged.
     let width = if measured > 0.0 {
         measured
@@ -438,6 +450,40 @@ mod tests {
             Region::Rects(rects) => rects,
             Region::Full => panic!("expected rectangles, got the whole buffer"),
         }
+    }
+
+    #[test]
+    fn a_clear_against_another_op_is_the_whole_buffer() {
+        let clear = DrawOp::Clear { color: 0xff };
+        let before = vec![clear.clone(), rect(1.0, 1.0, 2.0, 2.0)];
+        let after = vec![rect(1.0, 1.0, 2.0, 2.0), clear];
+        let region = diff(Some(&snap(&before, (80, 60))), &snap(&after, (80, 60)));
+        assert_eq!(region, Region::Full);
+    }
+
+    #[test]
+    fn a_hundred_thousand_moved_rects_are_the_whole_buffer_at_once() {
+        // Spread out, so that none merges: coalescing them would take minutes.
+        let grid = |shift: f32| -> Vec<DrawOp> {
+            (0..100_000)
+                .map(|i| {
+                    rect(
+                        (i % 400) as f32 * 10.0 + shift,
+                        (i / 400) as f32 * 10.0,
+                        1.0,
+                        1.0,
+                    )
+                })
+                .collect()
+        };
+        let (before, after) = (grid(0.0), grid(5.0));
+        let start = Instant::now();
+        let region = diff(
+            Some(&snap(&before, (4000, 2500))),
+            &snap(&after, (4000, 2500)),
+        );
+        assert_eq!(region, Region::Full);
+        assert!(start.elapsed().as_secs() < 1, "{:?}", start.elapsed());
     }
 
     #[test]

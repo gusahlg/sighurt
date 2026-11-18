@@ -587,6 +587,9 @@ fn write_polled(
     }
 }
 
+/// The most STUN servers a peer is given; the rest of the guest's list is ignored.
+const MAX_ICE_SERVERS: usize = 8;
+
 /// Register all `api_rtc_*` host functions on the given linker.
 pub fn register_rtc_functions(linker: &mut Linker<HostState>) -> Result<()> {
     // ── Peer Connection ──────────────────────────────────────────
@@ -600,6 +603,7 @@ pub fn register_rtc_functions(linker: &mut Linker<HostState>) -> Result<()> {
                 .split(',')
                 .map(|s| s.trim().to_string())
                 .filter(|_| !stun.is_empty())
+                .take(MAX_ICE_SERVERS)
                 .collect();
             let state = caller.data();
             let created = state.budget.wait(Wait::Host, || {

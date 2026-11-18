@@ -19,6 +19,7 @@ use sighurt_api::ids::RequestId;
 use sighurt_runtime::history::{
     suffix, Completion, History, Ownership, MAX_COMPLETIONS, MAX_FILE, MAX_TITLE, RETENTION,
 };
+use sighurt_runtime::persistence::SessionWriter;
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -222,8 +223,8 @@ fn check_completions(typed: &str, found: &[Completion]) {
 }
 
 fn owner(dir: &Path) -> Ownership {
-    let lock = fs::File::create(dir.join("session.lock")).unwrap();
-    Ownership::Owner(Arc::new(lock))
+    let writer = SessionWriter::new(dir.join("session.toml"), || {}).unwrap();
+    Ownership::Owner(writer.lock())
 }
 
 /// A history file of any content, read by its owner or by another `sig`: whatever it holds,

@@ -164,6 +164,10 @@ impl WasmEngine {
         wasmtime.epoch_interruption(true);
         wasmtime.cranelift_opt_level(OptLevel::Speed);
         wasmtime.wasm_multi_memory(false);
+        // No shared memories or atomics: `memory.atomic.wait` with no timeout parks its thread
+        // where neither fuel nor the epoch can end it, which would take a loader or guest
+        // thread for the rest of the process.
+        wasmtime.wasm_threads(false);
         wasmtime.max_wasm_stack(WASM_STACK);
         let engine = Engine::new(&wasmtime).context("failed to create wasmtime engine")?;
         let ticker = Arc::new(Ticker::default());
@@ -777,7 +781,12 @@ fn store_cached(dir: &Path, hash: &str, module: &Module) -> Result<()> {
         return Ok(());
     }
     let bytes = module.serialize().context("serialize compiled module")?;
-    let tmp = dir.join(format!("{hash}.{}.tmp", std::process::id()));
+    // A name of this store's own: two loaders compiling the same module at once would
+    // otherwise truncate the file the first one already renamed into place, under a reader
+    // that may have it mapped.
+    static STORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let store = STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!("{hash}.{}.{store}.tmp", std::process::id()));
     std::fs::write(&tmp, &bytes).with_context(|| format!("write {}", tmp.display()))?;
     if let Err(e) = std::fs::rename(&tmp, &dest) {
         let _ = std::fs::remove_file(&tmp);
@@ -805,6 +814,18 @@ pub(crate) mod tests {
 
     fn empty_wasm() -> Vec<u8> {
         wat::parse_str("(module)").expect("empty module")
+    }
+
+    #[test]
+    fn shared_memories_and_atomic_waits_do_not_compile() {
+        let engine = engine_with(SandboxPolicy::default());
+        for wat in [
+            "(module (memory 1 1 shared))",
+            "(module (memory 1) (func (drop (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1)))))",
+        ] {
+            let wasm = wat::parse_str(wat).unwrap();
+            assert!(compile_cached_in(engine.engine(), &wasm, None).is_err(), "{wat}");
+        }
     }
 
     fn run_export(engine: &WasmEngine, wat: &str, name: &str) -> anyhow::Error {

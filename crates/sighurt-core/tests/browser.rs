@@ -2159,16 +2159,24 @@ fn pages_open_tabs_only_after_a_click_or_key() {
     b.tick(Duration::from_secs(6));
     b.engine(popup(&b, "https://late.test/"));
     assert_eq!(b.state.tabs().len(), 2);
-    // Never Sighurt's own pages, not even in the page's own tab.
+    // Never Sighurt's own pages, not even in the page's own tab, however the address is
+    // written: a URL parser drops tabs and line breaks anywhere in it, and spaces around it.
     b.click(view, PointerButton::Left, ButtonState::Pressed);
-    for disposition in [OpenDisposition::NewView, OpenDisposition::CurrentView] {
-        let effects = b.engine(EngineEvent::OpenRequested {
-            view,
-            document: b.document(view),
-            url: "sig://home".into(),
-            disposition,
-        });
-        assert_eq!(notices(&effects).len(), 1);
+    for url in [
+        "sig://home",
+        "sig\r://terminal",
+        " s\tig:\n//config ",
+        "SIG:help",
+    ] {
+        for disposition in [OpenDisposition::NewView, OpenDisposition::CurrentView] {
+            let effects = b.engine(EngineEvent::OpenRequested {
+                view,
+                document: b.document(view),
+                url: url.into(),
+                disposition,
+            });
+            assert_eq!(notices(&effects).len(), 1, "{url:?}");
+        }
     }
     assert_eq!(b.state.tabs().len(), 2);
     assert_eq!(b.active().url, Some("https://a.test/"));

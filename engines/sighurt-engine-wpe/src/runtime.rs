@@ -1169,6 +1169,12 @@ impl<T: WpeTarget> WpeRuntime<T> {
         let Some(page) = self.pages.remove(&view) else {
             return false;
         };
+        // A web process stuck in a page's script never reads WebKit's request to close the
+        // page: it would outlive the tab, and sig (louise-pc's race: 14 of 60 quits with such a
+        // page left it running). When WebKit has seen it stop answering, end it.
+        if !page.web_view.property::<bool>("is-web-process-responsive") {
+            unsafe { ffi::webkit_web_view_terminate_web_process(page.web()) };
+        }
         page.view.set_sink(None);
         if let Some((frame, _)) = &page.pending {
             finish_unshown(page.wpe(), frame);
@@ -1886,9 +1892,16 @@ unsafe extern "C" fn script_done(
         let error: glib::Error = unsafe { from_glib_full(error) };
         Err(error.message().to_owned())
     } else {
-        let text: glib::GString = unsafe { from_glib_full(ffi::jsc_value_to_string(value)) };
+        // NULL when converting the value threw: a panic here would cross into C.
+        let text = unsafe { ffi::jsc_value_to_string(value) };
+        let outcome = if text.is_null() {
+            Err("the script's result has no string form".to_owned())
+        } else {
+            let text: glib::GString = unsafe { from_glib_full(text) };
+            Ok(text.to_string())
+        };
         unsafe { glib::gobject_ffi::g_object_unref(value.cast()) };
-        Ok(text.to_string())
+        outcome
     };
     let note = match tag {
         Tag::Test => Note::Script(outcome),
@@ -2340,6 +2353,12 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
         self.shut_down = true;
         let views: Vec<ViewId> = self.pages.keys().copied().collect();
         for view in views {
+            // A web process busy in a page's script (a loop, a huge DOM, a canvas filled each
+            // frame) never reads WebKit's request to end, and outlived sig, its CPU with it.
+            // Nothing of the session is in a web process: end each, as a crash would.
+            if let Some(page) = self.pages.get(&view) {
+                unsafe { ffi::webkit_web_view_terminate_web_process(page.web()) };
+            }
             self.close(view);
         }
         self.in_flight.clear();

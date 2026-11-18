@@ -176,7 +176,8 @@ impl Session {
 impl SessionTab {
     /// Checks that nothing in it is out of bounds or inconsistent.
     fn check(&self) -> Result<(), String> {
-        let current_ok = self.current < self.segments.len() || self.segments.is_empty();
+        let current_ok =
+            self.current < self.segments.len() || (self.segments.is_empty() && self.current == 0);
         if !current_ok || self.segments.len() > MAX_SEGMENTS || !self.zoom.is_finite() {
             return Err("a tab is damaged".into());
         }
@@ -299,6 +300,15 @@ mod tests {
         assert_eq!(
             read.notices,
             ["2 saved tabs were damaged and are left out."]
+        );
+
+        // A tab without history that names a current segment: going back in it would show
+        // a segment it does not have.
+        let mut bad = session();
+        bad.tabs[1].current = 5;
+        assert_eq!(
+            Session::parse(&bad.to_text()).unwrap().tabs,
+            session().tabs[..1]
         );
 
         // An active index past the end selects the last tab kept.

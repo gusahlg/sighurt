@@ -98,6 +98,12 @@ fn watch(fd: libc::c_int, stop_fd: libc::c_int, shared: &Shared, waker: &EngineW
         if shared.stop.load(Ordering::SeqCst) || fds[1].revents != 0 {
             return;
         }
+        // An error or hangup would make `poll` return at once, forever: wake the owner a last
+        // time and stop waiting.
+        if fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            waker.wake();
+            return;
+        }
         if fds[0].revents & libc::POLLIN != 0 {
             let seen = *shared.pumps.lock().expect("not poisoned");
             waker.wake();

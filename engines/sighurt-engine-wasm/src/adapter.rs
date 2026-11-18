@@ -249,8 +249,12 @@ impl<T: CpuTarget> EngineRuntime for WasmRuntime<T> {
             Readiness::NotReady => Ok(PresentOutcome::NotReady),
             Readiness::Unchanged => Ok(PresentOutcome::Unchanged),
             Readiness::Paint => {
+                // Painting runs on the owner thread: a panic in it (a bug drawing what a guest
+                // asked for) fails this frame, not the browser.
                 target
-                    .submit(permit, &mut |frame| state.paint(frame))
+                    .submit(permit, &mut |frame| {
+                        catch(|| state.paint(frame)).and_then(|r| r)
+                    })
                     .map_err(|message| EngineError::View { view, message })?;
                 Ok(PresentOutcome::Submitted)
             }

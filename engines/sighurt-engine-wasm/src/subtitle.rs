@@ -20,7 +20,13 @@ fn parse_timestamp(s: &str) -> Option<u64> {
     let m: u64 = parts[1].parse().ok()?;
     let sec: u64 = parts[2].parse().ok()?;
     let ms: u64 = ms_part.parse().ok()?;
-    Some(((h * 60 + m) * 60 + sec) * 1000 + ms)
+    // Checked: the numbers are the guest's text, of any size.
+    h.checked_mul(60)?
+        .checked_add(m)?
+        .checked_mul(60)?
+        .checked_add(sec)?
+        .checked_mul(1000)?
+        .checked_add(ms)
 }
 
 /// Parse SubRip (`.srt`) text into cues.
@@ -132,4 +138,16 @@ pub fn cue_text_at(cues: &[SubtitleCue], t_ms: u64) -> Option<&str> {
     cues.iter()
         .find(|c| t_ms >= c.start_ms && t_ms <= c.end_ms)
         .map(|c| c.text.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamps_too_large_for_milliseconds_are_refused() {
+        assert_eq!(parse_timestamp("01:02:03,004"), Some(3_723_004));
+        assert_eq!(parse_timestamp("18446744073709551615:00:00,000"), None);
+        assert_eq!(parse_timestamp("00:00:18446744073709551,999"), None);
+    }
 }

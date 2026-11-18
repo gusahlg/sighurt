@@ -805,7 +805,7 @@ impl TextPages {
                 grid.put_cluster(col, row, " ", Color::Default, Color::Default, attrs);
             }
         };
-        let last = area.row + area.rows - 1;
+        let last = area.row.saturating_add(area.rows - 1);
         match prompt {
             Prompt::Edit {
                 editor, password, ..
@@ -824,7 +824,8 @@ impl TextPages {
                 let column = area
                     .col
                     .saturating_add(u16::try_from(cursor_col).unwrap_or(0));
-                Some((column.min(right.saturating_sub(1)), last))
+                // An area reaching past the grid has its prompt off the grid: no cursor there.
+                (last < grid.rows() && area.col < right).then(|| (column.min(right - 1), last))
             }
             Prompt::Notice(text) => {
                 blank(grid, last, Attrs::default());

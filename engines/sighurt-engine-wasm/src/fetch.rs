@@ -166,6 +166,12 @@ impl FetchState {
             return Err(format!("{MAX_REQUESTS} requests open"));
         }
         let url = self.policy.check(&url, HTTP)?;
+        // The body is held until it is sent, against the same budget as what responses hold:
+        // otherwise every open request could hold as much as the guest's memory.
+        let mut upload = Held::new(self.bytes.clone());
+        if !upload.try_add(body.len()) {
+            return Err(format!("a body of {} bytes is over the budget", body.len()));
+        }
         let mut request = self
             .net
             .client(&self.policy)
@@ -185,7 +191,7 @@ impl FetchState {
         let task = self
             .net
             .runtime()
-            .spawn(drive_request(inner.clone(), request));
+            .spawn(drive_request(inner.clone(), request, upload));
         self.handles.insert(id, Request { inner, task });
         Ok(id)
     }
@@ -287,13 +293,15 @@ enum RecvResult {
 }
 
 /// Background task body: run the request and feed chunks into `inner`.
-async fn drive_request(inner: Arc<FetchInner>, request: reqwest::RequestBuilder) {
+async fn drive_request(inner: Arc<FetchInner>, request: reqwest::RequestBuilder, upload: Held) {
     if inner.aborted.load(Ordering::SeqCst) {
         inner.state.store(FETCH_ABORTED, Ordering::SeqCst);
         return;
     }
 
-    let resp = match request.send().await {
+    let sent = request.send().await;
+    drop(upload);
+    let resp = match sent {
         Ok(r) => r,
         Err(e) => {
             inner.set_error(e.to_string());
@@ -583,6 +591,27 @@ mod tests {
         assert!(refused.is_err());
         fetch.remove(1);
         get(&mut fetch, url());
+    }
+
+    /// Request bodies waiting to be sent count against the budget, and are given back once sent.
+    #[test]
+    fn bodies_are_held_against_the_budget_until_sent() {
+        let bytes = NetBytes::with_limit(4 * MIB);
+        let policy = NetPolicy::for_page("file:///app.wasm", None);
+        let mut fetch = FetchState::new(Arc::new(Net::new().unwrap()), policy, bytes.clone());
+        // Nothing listens there: the request fails at once, and its body is given back.
+        let url = || "http://127.0.0.1:1/".to_string();
+        let post = |fetch: &mut FetchState, len| {
+            fetch.begin("POST".into(), url(), String::new(), vec![0; len])
+        };
+        assert!(post(&mut fetch, 5 * MIB).is_err());
+        let id = post(&mut fetch, 3 * MIB).unwrap();
+        let started = Instant::now();
+        while fetch.state(id) == FETCH_PENDING && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fetch.state(id), FETCH_ERROR);
+        assert!(post(&mut fetch, 3 * MIB).is_ok());
     }
 
     /// Several requests together hold no more than the document's budget.

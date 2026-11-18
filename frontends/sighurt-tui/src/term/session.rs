@@ -1527,12 +1527,16 @@ fn push_coalesced(out: &mut Vec<Input>, input: Input) {
     out.push(input);
 }
 
+/// Reads what `fd` (non-blocking) has: `Ok(0)` when nothing waits, an error at its end. A tty
+/// that was hung up (vhangup, or one that is not sig's controlling terminal, so no SIGHUP
+/// comes) reads 0 bytes forever and polls readable: that is the end, not "nothing yet".
 fn read_into<Fd: AsFd>(fd: Fd, buf: &mut [u8]) -> io::Result<usize> {
     if buf.is_empty() {
         return Ok(0);
     }
     loop {
         match rustix::io::read(&fd, &mut *buf) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(n) => return Ok(n),
             Err(Errno::INTR) => continue,
             Err(Errno::AGAIN) => return Ok(0),
@@ -1557,6 +1561,19 @@ fn read_some<Fd: AsFd>(fd: Fd) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_at_the_end_is_an_error_and_nothing_yet_is_zero() {
+        let (read, write) = std::io::pipe().unwrap();
+        rustix::fs::fcntl_setfl(&read, OFlags::NONBLOCK).unwrap();
+        let mut buf = [0u8; 16];
+        assert_eq!(read_into(&read, &mut buf).unwrap(), 0);
+        rustix::io::write(&write, b"ab").unwrap();
+        assert_eq!(read_into(&read, &mut buf).unwrap(), 2);
+        drop(write);
+        let end = read_into(&read, &mut buf).unwrap_err();
+        assert_eq!(end.kind(), io::ErrorKind::UnexpectedEof);
+    }
 
     /// A key typed before the terminal answered the probe is delivered after it.
     #[test]

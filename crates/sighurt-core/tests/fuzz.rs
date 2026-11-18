@@ -12,8 +12,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use fuzz::{iterations, run, Case, Rng};
-use sighurt_api::engine::EngineCapabilities;
-use sighurt_api::ids::SeatId;
+use sighurt_api::engine::{EngineCapabilities, EngineCommand, EngineError};
+use sighurt_api::events::{EngineEvent, HistoryEffect, NavigationError, OpenDisposition};
+use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, SeatId, ViewId};
 use sighurt_api::input::{
     ButtonState, InputEvent, InputKind, Key, KeyCode, KeyEvent, KeyboardFocus, Modifiers,
 };
@@ -21,7 +22,7 @@ use sighurt_core::config::{Config, DEFAULT_CONFIG, RENDERERS};
 use sighurt_core::session::{Session, SessionSegment, SessionTab, MAX_TABS, VERSION};
 use sighurt_core::tabs::{MAX_TEXT, MAX_URL};
 use sighurt_core::{
-    router, update, BrowserEvent, BrowserState, ChromeChecks, Environment, OpenRequest,
+    router, update, BrowserEvent, BrowserState, ChromeChecks, Effect, Environment, OpenRequest,
 };
 
 const LIMIT: Duration = Duration::from_secs(2);
@@ -748,7 +749,14 @@ fn fuzz_routing_of_raw_urls() {
         // A page only for a name of the build's, from a sig: address.
         if let Some(sighurt_core::router::Routed::Page(name)) = &routed {
             assert!(config.internal_pages().contains(name), "{name}");
-            assert!(text
+            // As a URL parser reads it: without the C0 controls and spaces around it, and
+            // without any tab or line break ("sig\r://help" is sig://help, to every check).
+            let read: String = text
+                .trim_matches(|c: char| c <= ' ')
+                .chars()
+                .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+                .collect();
+            assert!(read
                 .get(..4)
                 .is_some_and(|s| s.eq_ignore_ascii_case("sig:")));
         }
@@ -1025,4 +1033,231 @@ fn a_huge_address_is_refused() {
         BrowserEvent::Command(format!("page.open {query}").parse().unwrap()),
     );
     let _ = BTreeMap::<u8, u8>::new();
+}
+
+/// What the core has asked engines for so far: the views it opened (with their engine) and the
+/// navigations it sent them, which answers are made from.
+#[derive(Default)]
+struct Asked {
+    views: Vec<(ViewId, String)>,
+    navigations: Vec<(ViewId, NavigationId)>,
+    documents: Vec<(ViewId, DocumentGeneration)>,
+}
+
+impl Asked {
+    fn note(&mut self, effects: &[Effect]) {
+        for effect in effects {
+            match effect {
+                Effect::OpenView { view, engine, .. } => self.views.push((*view, engine.clone())),
+                Effect::Engine {
+                    view,
+                    command:
+                        EngineCommand::Navigate { navigation, .. }
+                        | EngineCommand::Reload { navigation }
+                        | EngineCommand::Traverse { navigation, .. },
+                } => self.navigations.push((*view, *navigation)),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// An event an engine could report, for a view the core opened (closed by now or not), now and
+/// then for a view it never opened, a navigation or document it never heard of, or from the
+/// wrong engine: what late, stale and misattributed events look like.
+fn engine_event(rng: &mut Rng, asked: &mut Asked) -> BrowserEvent {
+    let (view, engine) = match rng.below(10) {
+        0 => (ViewId::next(), "servo".to_string()),
+        _ if asked.views.is_empty() => (ViewId::next(), "demo".to_string()),
+        _ => asked.views[rng.below(asked.views.len())].clone(),
+    };
+    let engine = if rng.one_in(12) {
+        rng.pick(&["servo", "wpe", "wasm", "demo", "nope"])
+            .to_string()
+    } else {
+        engine
+    };
+    let navigation = match asked.navigations.iter().rfind(|(v, _)| *v == view) {
+        Some((_, navigation)) if !rng.one_in(4) => *navigation,
+        _ => NavigationId::next(),
+    };
+    let document = match asked.documents.iter().rfind(|(v, _)| *v == view) {
+        Some((_, document)) if !rng.one_in(4) => *document,
+        _ => DocumentGeneration::next(),
+    };
+    let url = address(rng);
+    let event = match rng.below(20) {
+        0 => EngineEvent::ViewReady { view },
+        1 => EngineEvent::NavigationStarted {
+            view,
+            navigation,
+            url,
+        },
+        2 | 3 => {
+            let document = DocumentGeneration::next();
+            asked.documents.push((view, document));
+            EngineEvent::NavigationCommitted {
+                view,
+                navigation,
+                url,
+                document,
+                history: *rng.pick(&[
+                    None,
+                    Some(HistoryEffect::Push),
+                    Some(HistoryEffect::Replace),
+                ]),
+            }
+        }
+        4 => EngineEvent::NavigationFailed {
+            view,
+            navigation,
+            error: if rng.one_in(2) {
+                NavigationError::Cancelled
+            } else {
+                NavigationError::Load(rng.string(40))
+            },
+        },
+        5 => EngineEvent::LoadingChanged {
+            view,
+            loading: rng.one_in(2),
+        },
+        6 => {
+            let entries: Vec<String> = (0..rng.below(6)).map(|_| address(rng)).collect();
+            EngineEvent::HistoryChanged {
+                view,
+                current: rng.below(entries.len() + 2),
+                entries,
+            }
+        }
+        7 => EngineEvent::TitleChanged {
+            view,
+            title: rng.one_in(4).then(|| rng.string(200)),
+        },
+        8 => EngineEvent::StatusTextChanged {
+            view,
+            text: rng.one_in(2).then(|| rng.string(80)),
+        },
+        9 => EngineEvent::FrameReady { view },
+        10 => EngineEvent::OpenRequested {
+            view,
+            document,
+            url,
+            disposition: if rng.one_in(2) {
+                OpenDisposition::CurrentView
+            } else {
+                OpenDisposition::NewView
+            },
+        },
+        11 => EngineEvent::CloseRequested { view, document },
+        12 => EngineEvent::ViewClosed { view },
+        13 => EngineEvent::ViewFailed {
+            view,
+            message: rng.string(40),
+        },
+        14 => EngineEvent::NavigationRequested {
+            view,
+            document,
+            request: RequestId::next(),
+            url,
+        },
+        15 => EngineEvent::FullscreenChanged {
+            view,
+            document,
+            fullscreen: rng.one_in(2),
+        },
+        16 => EngineEvent::FindResult {
+            view,
+            document,
+            search: RequestId::next(),
+            found: rng.one_in(2),
+            current: rng.one_in(2).then(|| rng.below(100) as u32),
+            total: rng.one_in(2).then(|| rng.below(100) as u32),
+        },
+        17 if rng.one_in(8) => EngineEvent::RuntimeFailed {
+            message: rng.string(40),
+        },
+        17 => EngineEvent::ServiceCancelled {
+            view,
+            request: RequestId::next(),
+        },
+        _ => {
+            return match rng.below(2) {
+                0 => BrowserEvent::OpenFailed {
+                    view,
+                    error: EngineError::Unsupported("fuzz"),
+                },
+                _ => BrowserEvent::CommandFailed {
+                    view,
+                    command: EngineCommand::Stop,
+                    error: EngineError::UnknownView(view),
+                },
+            }
+        }
+    };
+    BrowserEvent::Engine {
+        engine,
+        event,
+        at: Instant::now(),
+    }
+}
+
+/// The state machine with engines answering: commands, addresses and keys between events for
+/// the views the core opened, in any order, late (after their tab or view closed), for
+/// navigations and documents it never sent, and from the wrong engine. It never panics and its
+/// effects stay finite.
+#[test]
+fn fuzz_state_machine_with_engines_answering() {
+    let env = env();
+    let rich = Config::parse(Some(RICH_CONFIG), &env).unwrap();
+    let mut opened = 0;
+    run(
+        "fuzz_engines_answering",
+        iterations(100) / 2,
+        Duration::from_secs(5),
+        |case: &mut Case| {
+            let mut state = BrowserState::new(rich.clone(), env.clone());
+            let mut asked = Asked::default();
+            let open = (0..case.rng.range(1, 4))
+                .map(|_| OpenRequest {
+                    input: address(&mut case.rng),
+                    engine: None,
+                })
+                .collect();
+            let effects = update(
+                &mut state,
+                BrowserEvent::Start {
+                    session: None,
+                    open,
+                },
+            );
+            asked.note(&effects);
+            for _ in 0..case.rng.range(1, 80) {
+                let event = match case.rng.below(4) {
+                    0 => {
+                        let mut text = case
+                            .rng
+                            .pick(&sighurt_api::commands::Command::NAMES)
+                            .to_string();
+                        if case.rng.one_in(2) {
+                            text.push(' ');
+                            text.push_str(&address(&mut case.rng));
+                        }
+                        match text.parse() {
+                            Ok(command) => BrowserEvent::Command(command),
+                            Err(_) => continue,
+                        }
+                    }
+                    _ => engine_event(&mut case.rng, &mut asked),
+                };
+                case.note(|| format!("{event:?}"));
+                let effects = update(&mut state, event);
+                assert!(effects.len() < 10_000);
+                asked.note(&effects);
+            }
+            opened += asked.views.len();
+        },
+    );
+    // The events went to views the core opened, not only to made-up ones.
+    assert!(opened > 0, "no view was opened");
+    eprintln!("{opened} views opened");
 }

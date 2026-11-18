@@ -919,10 +919,22 @@ fn lock_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{stem}.lock"))
 }
 
-/// Takes the session at `path` for this process: the lock, held as long as the file returned
-/// stays open, and released by the OS when the process ends however it ends. When another
-/// `sig` holds it, records that and fails.
-fn lock_session(path: &Path) -> io::Result<fs::File> {
+/// The session's lock, held while this is. Dropping it unlocks at once: closing alone would
+/// not while a child this process has just forked shares the open file (until it execs, and
+/// every spawn forks first), and another `sig` starting then would find the session owned.
+#[derive(Debug)]
+pub struct SessionLock(pub(crate) fs::File);
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Takes the session at `path` for this process: the lock, held as long as the value returned
+/// lives, and released by the OS when the process ends however it ends. When another `sig`
+/// holds it, records that and fails.
+fn lock_session(path: &Path) -> io::Result<SessionLock> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("no directory"))?;
@@ -937,7 +949,7 @@ fn lock_session(path: &Path) -> io::Result<fs::File> {
         .unwrap_or_else(PoisonError::into_inner);
     elsewhere.retain(|owned| owned != path);
     match lock.try_lock() {
-        Ok(()) => Ok(lock),
+        Ok(()) => Ok(SessionLock(lock)),
         Err(fs::TryLockError::WouldBlock) => {
             elsewhere.push(path.to_owned());
             Err(io::Error::new(
@@ -1371,7 +1383,7 @@ pub fn session_writer(
 pub struct SessionWriter {
     /// The session's lock, which the thread holds too. The history's writer takes a share
     /// ([`SessionWriter::lock`]).
-    lock: Arc<fs::File>,
+    lock: Arc<SessionLock>,
     sender: Option<Sender<String>>,
     thread: Option<JoinHandle<()>>,
     /// A failed write the owner has not taken yet.
@@ -1409,7 +1421,7 @@ impl SessionWriter {
 
     /// A share of the session's lock, for the history's writer, which holds it until it has
     /// written its last snapshot. The lock is released when every share is dropped.
-    pub fn lock(&self) -> Arc<fs::File> {
+    pub fn lock(&self) -> Arc<SessionLock> {
         Arc::clone(&self.lock)
     }
 
@@ -1912,6 +1924,33 @@ mod tests {
         writer.finish();
         let error = load_session(&path).unwrap_err();
         assert!(error.contains("It is kept as"), "{error}");
+    }
+
+    /// A child another thread forks while the session is held shares the lock's open file
+    /// until it execs (its spawn returns only then); the session is still free the moment its
+    /// writer is done.
+    #[cfg(unix)]
+    #[test]
+    fn the_session_is_free_once_finished_while_a_forked_child_has_not_execd() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.toml");
+        let writer = SessionWriter::new(path.clone(), || {}).unwrap();
+        let spawning = std::thread::spawn(|| {
+            let mut child = std::process::Command::new("true");
+            // SAFETY: usleep is async-signal-safe; nothing else runs in the child before exec.
+            unsafe {
+                child.pre_exec(|| {
+                    libc::usleep(800_000);
+                    Ok(())
+                });
+            }
+            child.spawn().unwrap().wait().unwrap();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        writer.finish();
+        SessionWriter::new(path.clone(), || {}).unwrap().finish();
+        spawning.join().unwrap();
     }
 
     #[test]
