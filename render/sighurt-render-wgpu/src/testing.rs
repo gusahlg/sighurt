@@ -30,7 +30,10 @@ impl WgpuBackend {
         backend.gpu = Some(Gpu {
             adapter,
             device: Device::new(device, queue),
-            describe: format!("wgpu 30 on Vulkan: {} ({:?})", info.name, info.device_type),
+            describe: format!(
+                "wgpu 30 on {:?}: {} ({:?})",
+                info.backend, info.name, info.device_type
+            ),
         });
         Ok(backend)
     }

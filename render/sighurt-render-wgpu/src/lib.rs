@@ -169,8 +169,8 @@ impl WgpuBackend {
             fault.get_or_insert_with(|| format!("the device was lost ({reason:?}): {message}"));
         });
         let describe = format!(
-            "wgpu 30 on Vulkan: {} ({:?}), driver {} {}",
-            info.name, info.device_type, info.driver, info.driver_info
+            "wgpu 30 on {:?}: {} ({:?}), driver {} {}",
+            info.backend, info.name, info.device_type, info.driver, info.driver_info
         );
         self.gpu = Some(Gpu {
             adapter,
