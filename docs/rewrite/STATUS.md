@@ -5115,3 +5115,51 @@ Newest last. Each entry says what was decided and why.
     real terminal or display, the user's Rio and tmux, tmux 3.8, Servo or WPE WebKit pages
     in the terminal. Work: Claude Opus 5.5 (lane), GPT-6 Astra (review), Claude Fable 5.2
     (the review's fixes).
+163. **A crash hunt: what a guest, a terminal or a web process can do to `sig` is bounded, and
+    the round is verified whole** (17–18 November 2026, branch `r3-reliab` and the fixes after
+    it on `config-ext`). Found by fuzzing the core with engines that answer late, stale and for
+    the wrong view, the Wasm engine's drawing (any canvas commands painted; damage must repaint
+    exactly), hostile guests, races at quit and storms in a pty, and fixed. *Wasm engine*: a
+    panic while painting fails the frame, not the browser; a guest's pending events hold at
+    most 4 MiB, its event types and STUN lists are bounded, it has at most 16 audio channels
+    (a channel with nothing left to play gives its place to a new id), a request body counts
+    against the network budget until sent, resolved URLs are remembered only when short,
+    ended workers are forgotten once read and their unread messages hold 16 MiB between them;
+    no threads proposal (an atomic wait could not be interrupted); damage measures text with
+    painting's fonts, a clear against another op and more than 256 rectangles are the whole
+    buffer (stale pixels before); each compiled-module cache write has its own temporary
+    file. *Terminal*: the grid is at most 2048 by 1024, a cell never ends in what joins the
+    next cell's cluster (every later cell was drawn a column off; a lone regional indicator
+    is a blank), no field cursor off the grid, reading nothing from a hung-up terminal is its
+    end, `--help` and `--version` into a closed pipe end without a panic, and home keeps its
+    focused link when it is built again (Tab then Enter did nothing when the visits changed
+    between them, 1 run in 20). *Session*: the lock is unlocked when its holders let go, not
+    when the last forked child execs (the lock file is close-on-exec: no program `sig` starts
+    holds it); a tab without history names segment 0; a terminal program's end is recorded
+    before its exit is told (`Ptys::shutdown` could return with one missing, 6 runs in 30).
+    *Engines*: WPE WebKit's shutdown ends its web processes (a busy page's outlived `sig` in
+    14 of 60 quits) and a close ends one that stopped answering; no commit within a document
+    before one committed; Ladybird's waiter stops on a hangup and a view shown again presents
+    the frame Ladybird holds. *Tests*: the restore test waits until the pty stays full (the
+    kernel drains it behind the writer: 19 failures in 30 on louise-pc), the typing test
+    types no lone space, and the soak's and faults' keyboard outlives the run (wtype's sleep
+    wrapped at 1 216 s, so a soak lost keys from its 20th minute; never seen at the default 10
+    minutes). The wgpu renderer's description names the API in use (it said Vulkan on Metal
+    and DX12). *Review*: an independent read found the lock, the caught panic, the damage and
+    the terminal changes sound and four defects: channels never freed under the cap, ended
+    workers' messages unbounded in bytes, the lone indicator dropped (all fixed), and one
+    left: a WPE WebKit tab closed within about 3 s of its page hanging is not yet known to be
+    unresponsive, and its web process can outlive `sig` (ending every web process at a tab's
+    close would skip the page's unload handlers). *Evidence*, louise-pc on the merged tree
+    (160–163): fmt and the clippy lines with and without Servo; the test lines; wgpu and
+    Vulkan against the CPU backend; headless.sh 283 of 283, the chrome's 35, engines.sh 337,
+    faults.sh 109, Rio and kitty with Servo and WPE WebKit 14 of 14; a 30-minute soak, 573
+    checks, none failed; both cross-checks. On the desktop: Rio in tmux with sixel (the
+    user's setup), every image check (pattern, idle, still, flicker, a tab storm), and the
+    three intermittent tests 20 of 20 each after their fixes. *Not there*: after the last
+    fixes (the Wasm engine's bounds, home's focus, the pty's order, test scripts) the
+    all-features lines, headless.sh and faults.sh were not run again (louise-pc was in use);
+    Rio 0.5.28 still loses its Vulkan device on tmux's redraws (133, outside `sig`); the
+    Rio-in-tmux scenario shows nothing on louise-pc, whose tmux or Rio differs. Work: Claude
+    Opus 5.5 (the lane, and the review, GPT-6 Astra being out of usage), Claude Fable 5.2
+    (the merge, the review's fixes, the intermittents, the verification).
