@@ -85,7 +85,9 @@ rm -rf "$out"
 mkdir -p "$out"
 export RUST_LOG=${RUST_LOG:-info}
 
-wtype -s 100000000 ' ' &
+# wtype sleeps in microseconds held in 32 bits: more than 4294 s wraps (100000000 ms was 1216 s,
+# and a soak lost keys from its 20th minute on).
+wtype -s 4200000 ' ' &
 keyboard=$!
 finish() {
   kill "$keyboard" 2>/dev/null
