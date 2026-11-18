@@ -487,13 +487,14 @@ impl Ptys {
             .name("sighurt-pty-watch".into())
             .spawn(move || {
                 let status = watch(child, &exits);
-                // The place is given back before the exit is told: whoever waits for the exit
-                // (`Ptys::shutdown`) then finds it free.
+                // The place is given back and the end recorded before the exit is told: whoever
+                // waits for the exit (`Ptys::shutdown`) then finds the place free and the end
+                // in `ended`.
                 drop(counted);
-                watched.set(status);
                 let mut ended = ended.lock().unwrap_or_else(PoisonError::into_inner);
                 ended.push((request, status.code()));
                 drop(ended);
+                watched.set(status);
                 owner();
             });
         if let Err(err) = watcher {

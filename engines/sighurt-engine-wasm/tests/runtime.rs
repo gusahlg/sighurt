@@ -693,7 +693,9 @@ fn typed_text_comes_from_the_key_events_text() {
     let char = |s: &str| Key::Character(s.into());
     for key in [
         press(char("h"), 35, Some("h"), none),
-        press(char(" "), 57, Some(" "), none),
+        // Not a space: the guest shows what it read in a frame as the address's fragment, and
+        // a frame that read only a space would navigate to an empty one.
+        press(char("b"), 48, Some("b"), none),
         // A dead key types nothing; the key that completes it types "ä".
         press(Key::Dead(Some('¨')), 27, None, none),
         press(char("ä"), 30, Some("ä"), none),
@@ -711,7 +713,7 @@ fn typed_text_comes_from_the_key_events_text() {
         }
         typed.chars().count() >= 4
     });
-    assert_eq!(typed, "h ä!");
+    assert_eq!(typed, "hbä!");
     host.input(view, press(Key::Named("Enter".into()), 28, None, none));
     host.until(5 * SECS, |event| {
         committed_url(event).is_some_and(|url| url.ends_with("#enter"))

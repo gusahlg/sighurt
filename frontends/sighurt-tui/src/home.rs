@@ -83,7 +83,7 @@ impl HomePage {
     }
 
     /// Lays `home` (the session's `generation` of it) out for `cols` by `rows`, keeping the
-    /// focused link when only the size changed.
+    /// focused link while its address is still shown.
     pub fn lay_out(&mut self, home: &Home, generation: u64, cols: u16, rows: u16) {
         let cols = cols.max(1);
         let mut shown = SECTIONS.len();
@@ -95,10 +95,10 @@ impl HomePage {
             }
             shown -= 1;
         };
-        // The same home at another size keeps its focused link, if it is still shown.
-        let focused = self
-            .focused_url()
-            .filter(|_| self.made.is_some_and(|(made, ..)| made == generation));
+        // Home at another size, or built again (the visits or an engine's state changed while
+        // it was shown), keeps its focused link, if that address is still shown: Tab then Enter
+        // follows the link whatever happened between them.
+        let focused = self.focused_url();
         self.view = TextView::new(cols);
         let node = links.iter().find(|(_, url)| Some(url) == focused.as_ref());
         if let Some(item) = node.and_then(|(node, _)| doc.item_index(*node)) {
@@ -499,8 +499,15 @@ mod tests {
             page.key(&press("Enter", false)).1,
             Some("https://a.test/x".into())
         );
-        // A new home starts over.
+        // So does a home built again that still shows it; one that does not starts over.
         page.lay_out(&home(), 2, 70, 40);
+        assert_eq!(
+            page.key(&press("Enter", false)).1,
+            Some("https://a.test/x".into())
+        );
+        let mut without = home();
+        without.recent.clear();
+        page.lay_out(&without, 3, 70, 40);
         assert_eq!(page.key(&press("Enter", false)).1, None);
     }
 
