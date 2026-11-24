@@ -5156,10 +5156,9 @@ Newest last. Each entry says what was decided and why.
     faults.sh 109, Rio and kitty with Servo and WPE WebKit 14 of 14; a 30-minute soak, 573
     checks, none failed; both cross-checks. On the desktop: Rio in tmux with sixel (the
     user's setup), every image check (pattern, idle, still, flicker, a tab storm), and the
-    three intermittent tests 20 of 20 each after their fixes. *Not there*: after the last
-    fixes (the Wasm engine's bounds, home's focus, the pty's order, test scripts) the
-    all-features lines, headless.sh and faults.sh were not run again (louise-pc was in use);
-    Rio 0.5.28 still loses its Vulkan device on tmux's redraws (133, outside `sig`); the
+    three intermittent tests 20 of 20 each after their fixes. On the final tree (2f63344, the
+    desktop, 24 Nov): the all-features clippy and tests (186, none failed), headless.sh 283 of
+    283, faults.sh 109 of 109 (/data/sig-builds/test-out/round-1124). *Not there*: Rio 0.5.28 still loses its Vulkan device on tmux's redraws (133, outside `sig`); the
     Rio-in-tmux scenario shows nothing on louise-pc, whose tmux or Rio differs. Work: Claude
     Opus 5.5 (the lane, and the review, GPT-6 Astra being out of usage), Claude Fable 5.2
     (the merge, the review's fixes, the intermittents, the verification).
