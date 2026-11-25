@@ -7,7 +7,8 @@
 //! Offering: [`Host::clipboard_write`] takes the content in each MIME type and serves every
 //! request for it through a non-blocking pipe inside the event loop. Receiving:
 //! [`Host::clipboard_read`] picks the first requested type the offer has, reads the pipe as data
-//! arrives, and reports [`HostEvent::ClipboardRead`]. Every transfer is bounded: at most
+//! arrives, and reports [`HostEvent::ClipboardRead`]; [`Host::clipboard_offered`] says which
+//! types the selection's offer has, so a paste can choose one. Every transfer is bounded: at most
 //! [`MAX_TRANSFER`] bytes (a larger read fails with [`ServiceError::TooLarge`]), at most
 //! [`TRANSFER_TIMEOUT`] for the other side to finish, and at most [`MAX_WRITES`] transfers out at
 //! once; [`Host::clipboard_cancel`] abandons a read. A stalled source or reader never blocks the
@@ -226,6 +227,27 @@ impl Host {
             wl,
         });
         Ok(())
+    }
+
+    /// The MIME types `selection`'s current offer has, as the offer listed them; none when
+    /// nothing offers it, or there is no seat or device to read it with.
+    pub fn clipboard_offered(&self, selection: Selection) -> Vec<String> {
+        let Some(seat) = self.clipboard_seat().map(|index| &self.seats[index]) else {
+            return Vec::new();
+        };
+        let offered = match selection {
+            Selection::Clipboard => seat
+                .data_device
+                .as_ref()
+                .and_then(|device| device.data().selection_offer())
+                .map(|offer| offer.with_mime_types(|types| types.to_vec())),
+            Selection::Primary => seat
+                .primary
+                .as_ref()
+                .and_then(|device| device.data().selection_offer())
+                .map(|offer| offer.with_mime_types(|types| types.to_vec())),
+        };
+        offered.unwrap_or_default()
     }
 
     /// Reads `selection` in the first of `mime_types` it offers, at most `limit` bytes. The

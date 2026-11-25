@@ -347,6 +347,10 @@ impl Clipboard for Gui {
     fn cancel(&mut self, request: RequestId) {
         self.host.clipboard_cancel(request);
     }
+
+    fn offered(&mut self, selection: Selection) -> Option<Vec<String>> {
+        Some(self.host.clipboard_offered(selection))
+    }
 }
 
 impl Frontend for Gui {

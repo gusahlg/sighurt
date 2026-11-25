@@ -956,6 +956,45 @@ fn the_clipboard_goes_both_ways() {
         _ => None,
     });
     assert_eq!(result.unwrap().unwrap().data, "hej från wl-copy".as_bytes());
+    // What is offered, as the offer lists it: text, then a picture.
+    let offered = h.app.host.clipboard_offered(Selection::Clipboard);
+    assert!(
+        offered.iter().any(|t| t == "text/plain;charset=utf-8"),
+        "{offered:?}"
+    );
+    assert!(
+        !offered.iter().any(|t| t.starts_with("image/")),
+        "{offered:?}"
+    );
+    h.run(
+        "wl-copy",
+        &["--type", "image/png", "--", "not really a png"],
+    );
+    h.pump_for(Duration::from_millis(100));
+    assert_eq!(
+        h.app.host.clipboard_offered(Selection::Clipboard),
+        ["image/png"]
+    );
+    let request = RequestId::next();
+    h.app
+        .host
+        .clipboard_read(request, Selection::Clipboard, &["image/png".into()], 1024);
+    h.wait("the picture's read", |app| {
+        app.events
+            .iter()
+            .any(|e| matches!(e, HostEvent::ClipboardRead { request: r, .. } if *r == request))
+    });
+    let picture = h.app.events.iter().find_map(|e| match e {
+        HostEvent::ClipboardRead { request: r, result } if *r == request => Some(result.clone()),
+        _ => None,
+    });
+    let picture = picture.unwrap().unwrap();
+    assert_eq!(
+        (picture.mime_type.as_str(), &picture.data[..]),
+        ("image/png", &b"not really a png"[..])
+    );
+    h.run("wl-copy", &["--", "hej från wl-copy"]);
+    h.pump_for(Duration::from_millis(100));
     // A read over its limit is refused, not truncated.
     let request = RequestId::next();
     h.app
