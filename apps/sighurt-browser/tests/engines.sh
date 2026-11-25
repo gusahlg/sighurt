@@ -1547,7 +1547,16 @@ CONF
     key -k Escape
     sleep 0.7
     key x
-    check "$engine: the page hears the cancel" "$(sess 10 "url(1).endswith('#file cancelled'), url(1).split('#')[1]")"
+    if [[ $engine == wpe ]]; then
+      check "wpe: the page hears the cancel" "$(sess 10 "url(1).endswith('#file cancelled'), url(1).split('#')[1]")"
+    else
+      # Servo fires no cancel event: what shows the request ended is that file.choose finds
+      # nothing to answer now.
+      open ":file.choose $out/files/second.txt"
+      sleep 1.5
+      check "servo: after Escape and a key in the page, file.choose answers nothing" \
+        "$(sess 3 "url(1).endswith('#file a%2fb.txt 7'), url(1).split('#')[1]")"
+    fi
     step "$engine: Escape, then : and file.choose: the same request is still answered"
     click 60 $((chrome_h + 220))
     sleep 0.7
