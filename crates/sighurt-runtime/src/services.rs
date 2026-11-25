@@ -12,8 +12,10 @@
 //! ([`Clipboard::offered`], the window) it reads the first on offer through the frontend, once;
 //! with one that cannot (the terminal) it asks the system clipboard program on a thread
 //! ([`paste::program_paste`]). A picture answers it as one file; a list of local files is read
-//! on a thread ([`paste::read_files`]); a rich read that fails fails the paste (`TooLarge` with a
-//! notice), and does not read text from a clipboard that may have changed. Otherwise, and for a
+//! on a thread ([`paste::read_files`]); a list that is not local files gives way to the next
+//! rich type on offer; a rich read that fails fails the paste (`TooLarge` and too many files
+//! with a notice), and does not read text from a clipboard that may have changed. Log lines say
+//! what a paste read and how it ended by kind and size, never a name or content. Otherwise, and for a
 //! paste without files, it reads the text through the frontend, starting that read in the pass
 //! that has the frontend ([`Services::paste_steps`]). Cancelling it, closing its view and
 //! shutting down end every phase: a late read is dropped, a thread is told to stop (its program
@@ -134,6 +136,9 @@ struct Paste {
     /// The most bytes of its text, or of its files together.
     limit: usize,
     phase: Phase,
+    /// The rich types on offer after the one being read, in [`paste::RICH`]'s order: a list
+    /// that is not local files gives way to them.
+    rest: Vec<&'static str>,
 }
 
 /// Where a paste is.
@@ -142,8 +147,9 @@ enum Phase {
     Rich { child: RequestId, mime_type: String },
     /// The frontend reads `child` as text.
     Text { child: RequestId },
-    /// The text read starts in the next pass that has the frontend.
-    TextNext,
+    /// The next read starts in the pass that has the frontend: of this rich type, or of the
+    /// text (`None`).
+    Next(Option<&'static str>),
     /// A thread works for it: the clipboard program, or reading files.
     Thread {
         job: u64,
@@ -239,9 +245,12 @@ impl Services {
                     true => self.rich(clipboard, request, selection, limit),
                     false => Ok(None),
                 };
-                let phase = match phase {
-                    Ok(Some(phase)) => phase,
-                    Ok(None) => self.read_text(clipboard, request, selection, limit),
+                let (phase, rest) = match phase {
+                    Ok(Some(found)) => found,
+                    Ok(None) => (
+                        self.read_text(clipboard, request, selection, limit),
+                        Vec::new(),
+                    ),
                     Err(error) => return Some(Err(error)),
                 };
                 let step = match &phase {
@@ -254,6 +263,7 @@ impl Services {
                     selection,
                     limit,
                     phase,
+                    rest,
                 };
                 self.pastes.insert(request, paste);
                 None
@@ -324,12 +334,20 @@ impl Services {
                     let file = paste::picture(mime_type, data);
                     return Some(Ok(ServiceReply::Paste(Pasted::Files(vec![file]))));
                 }
-                let Some(paths) = paste::local_files(&data) else {
-                    // Not a list of local files: the paste is text.
-                    paste.phase = Phase::TextNext;
-                    self.pastes.insert(id, paste);
-                    (self.wake)();
-                    return None;
+                let paths = match paste::local_files(&data) {
+                    paste::UriList::Files(paths) => paths,
+                    paste::UriList::TooMany => {
+                        let error = ServiceError::Failed(paste::TOO_MANY_FILES.into());
+                        return Some(Err(self.rich_failed(error, paste.limit)));
+                    }
+                    paste::UriList::NotFiles => {
+                        // Not a list of local files: the next rich type on offer, or the text.
+                        let next = (!paste.rest.is_empty()).then(|| paste.rest.remove(0));
+                        paste.phase = Phase::Next(next);
+                        self.pastes.insert(id, paste);
+                        (self.wake)();
+                        return None;
+                    }
                 };
                 let limit = paste.limit;
                 let work = move |cancel: &AtomicBool| {
@@ -370,7 +388,7 @@ impl Services {
                 continue;
             };
             if let Phase::Thread { thread, .. } =
-                std::mem::replace(&mut paste.phase, Phase::TextNext)
+                std::mem::replace(&mut paste.phase, Phase::Next(None))
             {
                 let _ = thread.join();
             }
@@ -382,18 +400,23 @@ impl Services {
                 Err(error) => done.push((id, Err(self.rich_failed(error, paste.limit)))),
             }
         }
-        let due: Vec<RequestId> = self
+        let due: Vec<(RequestId, Option<&'static str>)> = self
             .pastes
             .iter()
-            .filter(|(_, paste)| matches!(paste.phase, Phase::TextNext))
-            .map(|(id, _)| *id)
+            .filter_map(|(id, paste)| match paste.phase {
+                Phase::Next(next) => Some((*id, next)),
+                _ => None,
+            })
             .collect();
-        for id in due {
+        for (id, next) in due {
             let (selection, limit) = {
                 let paste = &self.pastes[&id];
                 (paste.selection, paste.limit)
             };
-            let phase = self.read_text(clipboard, id, selection, limit);
+            let phase = match next {
+                Some(mime_type) => self.read_rich(clipboard, id, selection, mime_type, limit),
+                None => self.read_text(clipboard, id, selection, limit),
+            };
             self.pastes.get_mut(&id).expect("due").phase = phase;
         }
         self.stopping.retain(|thread| !thread.is_finished());
@@ -401,24 +424,25 @@ impl Services {
     }
 
     /// Looks for files for paste `request`: the frontend's read of the first rich type on
-    /// offer, or the clipboard program on a thread. `None` when there is none to look for.
+    /// offer (with the rest on offer, to try after it), or the clipboard program on a thread.
+    /// `None` when there is none to look for.
+    #[allow(clippy::type_complexity)]
     fn rich(
         &mut self,
         clipboard: &mut impl Clipboard,
         request: RequestId,
         selection: Selection,
         limit: usize,
-    ) -> Result<Option<Phase>, ServiceError> {
+    ) -> Result<Option<(Phase, Vec<&'static str>)>, ServiceError> {
         match clipboard.offered(selection) {
             Some(types) => {
-                let Some(mime_type) = paste::first_rich(&types) else {
+                let mut rich = paste::rich_offered(&types);
+                if rich.is_empty() {
                     return Ok(None);
-                };
-                let child = RequestId::next();
-                self.children.insert(child, request);
-                clipboard.read(child, selection, &[mime_type.to_owned()], limit);
-                let mime_type = mime_type.to_owned();
-                Ok(Some(Phase::Rich { child, mime_type }))
+                }
+                let first = rich.remove(0);
+                let phase = self.read_rich(clipboard, request, selection, first, limit);
+                Ok(Some((phase, rich)))
             }
             None => {
                 let Some(program) = (self.program)() else {
@@ -427,9 +451,26 @@ impl Services {
                 let work = move |cancel: &AtomicBool| {
                     paste::program_paste(&program, selection, limit, cancel)
                 };
-                self.spawn_paste(request, work).map(Some)
+                self.spawn_paste(request, work)
+                    .map(|phase| Some((phase, Vec::new())))
             }
         }
+    }
+
+    /// Starts paste `request`'s read of `mime_type` through the frontend.
+    fn read_rich(
+        &mut self,
+        clipboard: &mut impl Clipboard,
+        request: RequestId,
+        selection: Selection,
+        mime_type: &'static str,
+        limit: usize,
+    ) -> Phase {
+        let child = RequestId::next();
+        self.children.insert(child, request);
+        clipboard.read(child, selection, &[mime_type.to_owned()], limit);
+        let mime_type = mime_type.to_owned();
+        Phase::Rich { child, mime_type }
     }
 
     /// Starts paste `request`'s text read through the frontend.
@@ -476,8 +517,13 @@ impl Services {
         })
     }
 
-    /// A rich read failed: the paste fails with `error`, and a paste too large says what to do.
+    /// A rich read failed: the paste fails with `error`; a paste too large, or of too many
+    /// files, says so.
     fn rich_failed(&self, error: ServiceError, limit: usize) -> ServiceError {
+        if matches!(&error, ServiceError::Failed(m) if m == paste::TOO_MANY_FILES) {
+            let message = format!("Pasting refused: {}.", paste::TOO_MANY_FILES);
+            self.reporter().send(Completion::Status(message));
+        }
         if error == ServiceError::TooLarge {
             let limit = match limit >> 20 {
                 0 => format!("{limit} bytes"),
@@ -517,7 +563,7 @@ impl Services {
                 cancel.store(true, Ordering::Relaxed);
                 self.stopping.push(thread);
             }
-            Phase::TextNext => {}
+            Phase::Next(_) => {}
         }
     }
 
@@ -696,7 +742,7 @@ pub(crate) fn what(result: &ServiceResult) -> String {
             format!("{}, {} bytes", data.mime_type, data.data.len())
         }
         Ok(_) => "another answer".into(),
-        Err(error) => format!("error: {error}"),
+        Err(error) => format!("error: {}", error.kind()),
     }
 }
 
@@ -1687,6 +1733,74 @@ mod paste_tests {
         assert_eq!(clipboard.reads.len(), 1);
         assert!(services.paste_steps(&mut clipboard).is_empty());
         assert_eq!(clipboard.reads[1].2, text_types());
+        // ... unless a picture is on offer too: that is read next.
+        let mut clipboard = window(&["image/png", "text/uri-list", "text/plain"]);
+        services.perform(&mut clipboard, request, paste(true), None);
+        assert_eq!(clipboard.reads[0].2, ["text/uri-list"]);
+        let child = clipboard.reads[0].0;
+        let web = data("text/uri-list", b"https://a.test/x.png");
+        assert_eq!(services.answer_read(child, web), None);
+        assert!(services.paste_steps(&mut clipboard).is_empty());
+        assert_eq!(clipboard.reads[1].2, ["image/png"]);
+        let child = clipboard.reads[1].0;
+        let got = files(services.answer_read(child, data("image/png", b"png")));
+        assert_eq!(got[0].name, "image.png");
+        // More files than a paste carries fail it, and the user is told why.
+        let mut clipboard = window(&["text/uri-list", "image/png"]);
+        services.perform(&mut clipboard, request, paste(true), None);
+        let child = clipboard.reads[0].0;
+        let many = "file:///f\r\n".repeat(17);
+        let got = services.answer_read(child, data("text/uri-list", many.as_bytes()));
+        assert_eq!(
+            got,
+            Some(Err(ServiceError::Failed(paste::TOO_MANY_FILES.into())))
+        );
+        assert_eq!(clipboard.reads.len(), 1);
+        let told: Vec<String> = services
+            .completions(8)
+            .into_iter()
+            .filter_map(|c| match c {
+                Completion::Status(line) => Some(line),
+                Completion::Finished(_) => None,
+            })
+            .collect();
+        assert!(
+            told.len() == 1 && told[0].contains("at most 16"),
+            "{told:?}"
+        );
+    }
+
+    #[test]
+    fn cancelling_or_quitting_while_files_are_read_drops_them() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.png"), vec![1; 1 << 20]).unwrap();
+        let list = format!("file://{}/a.png\r\n", dir.path().display());
+        for quit in [false, true] {
+            let mut services = services(None);
+            let mut clipboard = window(&["text/uri-list"]);
+            let request = RequestId::next();
+            services.perform(&mut clipboard, request, paste(true), None);
+            let child = clipboard.reads[0].0;
+            let read = services.answer_read(child, data("text/uri-list", list.as_bytes()));
+            assert_eq!(read, None);
+            assert_eq!(services.jobs.len(), 1);
+            if quit {
+                let quitting = Instant::now();
+                services.shutdown();
+                assert!(quitting.elapsed() < CANCEL_GRACE);
+                continue;
+            }
+            services.cancel(&mut clipboard, request);
+            assert!(services.pastes.is_empty() && services.jobs.is_empty());
+            // Whatever the thread found is dropped, and the thread ends.
+            let until = Instant::now() + Duration::from_secs(5);
+            while !services.stopping.is_empty() {
+                assert!(Instant::now() < until);
+                assert!(services.paste_steps(&mut clipboard).is_empty());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(services.paste_steps(&mut clipboard).is_empty());
+        }
     }
 
     #[test]
@@ -1766,7 +1880,9 @@ mod paste_tests {
     #[test]
     fn at_most_two_pastes_run_and_shutdown_stops_them() {
         let dir = tempfile::tempdir().unwrap();
-        let mut services = services(Some(program(dir.path(), "exec sleep 30")));
+        let pids = dir.path().join("pids");
+        let body = format!("echo $$ >> '{}'; exec sleep 30", pids.display());
+        let mut services = services(Some(program(dir.path(), &body)));
         let mut clipboard = Fake::default();
         for _ in 0..MAX_PASTES {
             assert!(services
@@ -1778,6 +1894,13 @@ mod paste_tests {
             matches!(third, Some(Err(ServiceError::Failed(_)))),
             "{third:?}"
         );
+        // Both programs run.
+        let until = Instant::now() + Duration::from_secs(5);
+        let running = || std::fs::read_to_string(&pids).unwrap_or_default();
+        while running().lines().count() < MAX_PASTES {
+            assert!(Instant::now() < until, "the programs did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let quitting = Instant::now();
         services.shutdown();
         assert!(
@@ -1785,6 +1908,13 @@ mod paste_tests {
             "{:?}",
             quitting.elapsed()
         );
+        // Killed and reaped: no process is left, not even a zombie.
+        for pid in running().lines() {
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "{pid} is left"
+            );
+        }
     }
 }
 

@@ -5,18 +5,20 @@
 //! owner loop.
 //!
 //! - A URI list is files only when every entry is a `file:` URI with an empty host or
-//!   `localhost` and no query or fragment, and there are at most [`MAX_PASTED_FILES`]
-//!   ([`local_files`]). Each file is opened without blocking, checked with `fstat` on that
-//!   descriptor (only a regular file is taken: a FIFO, a device or a directory fails the paste),
-//!   and read from that same descriptor with the paste's remaining budget enforced while
-//!   reading ([`read_files`]). Symbolic links are followed: the user copied that name. Each
+//!   `localhost` and no query or fragment ([`local_files`]); more than 16 of them fail the paste
+//!   ([`TOO_MANY_FILES`]), and a list that is not files gives way to the next rich type on
+//!   offer (a picture), then to the text. Each file is looked at first and refused unless it is
+//!   a regular file (a FIFO, a device or a directory fails the paste, and is never opened), then
+//!   opened without blocking, checked with `fstat` to be that same file, and read from that
+//!   descriptor with the paste's remaining budget enforced while reading ([`read_files`]). Symbolic links are followed: the user copied that name. Each
 //!   file is named by its base name, contained ([`safe_name`]), with a type from its extension
 //!   ([`mime_type`]).
 //! - The program is `wl-paste`, found in the absolute directories of `PATH` only, and only while
 //!   `WAYLAND_DISPLAY` is set ([`program`]): `wl-paste --list-types`, then `wl-paste --type
-//!   <type>`, each with `--primary` for the primary selection, each given [`PROGRAM_WAIT`] and
-//!   its output cut past the limit (`TooLarge`), killed and reaped on every way out. No shell
-//!   and no argument from a page.
+//!   <type>` for each rich type it lists in turn, each with `--primary` for the primary
+//!   selection, each given [`PROGRAM_WAIT`] to write its output and exit, its output cut past the
+//!   limit (`TooLarge`); it is reaped when it exits, and killed first only when it runs out of
+//!   time, is cancelled or writes too much. No shell and no argument from a page.
 //!
 //! The files and the program are Linux's and macOS's; elsewhere there are none, and a paste is
 //! text.
@@ -55,13 +57,15 @@ pub const PROGRAM_WAIT: Duration = Duration::from_secs(2);
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const MAX_TYPES: usize = 64 << 10;
 
-/// The first of [`RICH`] that `offered` holds, its case aside.
-pub fn first_rich<S: AsRef<str>>(offered: &[S]) -> Option<&'static str> {
-    RICH.into_iter().find(|rich| {
-        offered
-            .iter()
-            .any(|o| o.as_ref().eq_ignore_ascii_case(rich))
-    })
+/// The types of [`RICH`] that `offered` holds, its case aside, in [`RICH`]'s order.
+pub fn rich_offered<S: AsRef<str>>(offered: &[S]) -> Vec<&'static str> {
+    RICH.into_iter()
+        .filter(|rich| {
+            offered
+                .iter()
+                .any(|o| o.as_ref().eq_ignore_ascii_case(rich))
+        })
+        .collect()
 }
 
 /// Whether `mime_type` is one of [`RICH`]'s pictures.
@@ -128,32 +132,51 @@ pub fn safe_name(name: &str) -> String {
     out
 }
 
-/// The local files a `text/uri-list` (RFC 2483) names, or `None` when it is not a list of local
-/// files: an entry that is not a `file:` URI of this machine, one with a query or a fragment,
-/// an escape that is not two hex digits or decodes to NUL, more than [`MAX_PASTED_FILES`]
-/// entries, none, or text that is not UTF-8. Comments (`#`) and empty lines are skipped.
-/// Touches no file.
+/// What a `text/uri-list` is to a paste ([`local_files`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UriList {
+    /// Local files, 1 to [`MAX_PASTED_FILES`](sighurt_api::services::MAX_PASTED_FILES).
+    Files(Vec<PathBuf>),
+    /// Local files, more than a paste carries: the paste fails with [`TOO_MANY_FILES`].
+    TooMany,
+    /// Not a list of local files: the paste tries the next type.
+    NotFiles,
+}
+
+/// Why a paste of more files than it carries fails; the user is told it too.
+pub const TOO_MANY_FILES: &str = "more than 16 files were copied, and a paste carries at most 16";
+
+/// What a `text/uri-list` (RFC 2483) names: local files, or [`UriList::NotFiles`] when an entry
+/// is not a `file:` URI of this machine, has a query or a fragment, or has an escape that is not
+/// two hex digits or decodes to NUL, or when there is no entry, or the text is not UTF-8.
+/// Comments (`#`) and empty lines are skipped. Touches no file.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn local_files(list: &[u8]) -> Option<Vec<PathBuf>> {
-    let list = std::str::from_utf8(list).ok()?;
+pub fn local_files(list: &[u8]) -> UriList {
+    let Ok(list) = std::str::from_utf8(list) else {
+        return UriList::NotFiles;
+    };
     let mut files = Vec::new();
     for line in list.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if files.len() == MAX_PASTED_FILES {
-            return None;
+        match local_file(line) {
+            Some(file) => files.push(file),
+            None => return UriList::NotFiles,
         }
-        files.push(local_file(line)?);
     }
-    (!files.is_empty()).then_some(files)
+    match files.len() {
+        0 => UriList::NotFiles,
+        n if n > MAX_PASTED_FILES => UriList::TooMany,
+        _ => UriList::Files(files),
+    }
 }
 
 /// No local files elsewhere: a paste there is text.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn local_files(_list: &[u8]) -> Option<Vec<PathBuf>> {
-    None
+pub fn local_files(_list: &[u8]) -> UriList {
+    UriList::NotFiles
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -192,8 +215,11 @@ fn local_file(uri: &str) -> Option<PathBuf> {
 }
 
 /// Reads `paths` as the files of a paste, together at most `limit` bytes. `cancel` stops it
-/// between reads. Fails on the first file that cannot be opened, is not a regular file, or does
-/// not fit; an error names a file by its base name, never its path.
+/// between reads. Each path is looked at first (`stat`, following links) and refused unless it
+/// is a regular file, so no device or FIFO is ever opened; then it is opened without blocking,
+/// and the descriptor must be that same regular file (`fstat`: device and inode). Fails on the
+/// first file that is refused, cannot be read, or does not fit; an error names a file by its
+/// base name, never its path.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn read_files(
     paths: &[PathBuf],
@@ -202,7 +228,7 @@ pub fn read_files(
 ) -> Result<Vec<PastedFile>, ServiceError> {
     use std::fs::OpenOptions;
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
     let mut files = Vec::with_capacity(paths.len());
     let mut total = 0;
@@ -210,16 +236,23 @@ pub fn read_files(
         let name = safe_name(&path.to_string_lossy());
         let failed =
             |why: String| ServiceError::Failed(format!("{name} could not be pasted: {why}"));
-        // Without blocking: opening a FIFO waits for a writer otherwise. No controlling
-        // terminal from a device.
+        let not_regular = || failed("it is not a regular file".into());
+        // Opening a device can do something by itself (a serial line, a watchdog): only a
+        // regular file is opened.
+        let looked = std::fs::metadata(path).map_err(|e| failed(e.to_string()))?;
+        if !looked.is_file() {
+            return Err(not_regular());
+        }
+        // Without blocking, should it have become a FIFO since; no controlling terminal.
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(path)
             .map_err(|e| failed(e.to_string()))?;
         let metadata = file.metadata().map_err(|e| failed(e.to_string()))?;
-        if !metadata.is_file() {
-            return Err(failed("it is not a regular file".into()));
+        let same = metadata.dev() == looked.dev() && metadata.ino() == looked.ino();
+        if !metadata.is_file() || !same {
+            return Err(not_regular());
         }
         let mut data = Vec::new();
         let mut chunk = vec![0; 64 << 10];
@@ -296,28 +329,36 @@ pub fn program_paste(
         args.push("--primary");
     }
     let (listed, types) = run(program, &args, MAX_TYPES, cancel)?;
+    if !listed {
+        return Ok(None);
+    }
     let types = String::from_utf8_lossy(&types);
     let types: Vec<&str> = types.lines().map(str::trim).collect();
-    let Some(chosen) = first_rich(&types).filter(|_| listed) else {
-        return Ok(None);
-    };
-    let mut args = vec!["--no-newline", "--type", chosen];
-    if primary {
-        args.push("--primary");
+    // Each rich type listed, in order, until one answers: a list that is not local files
+    // gives way to a picture.
+    for chosen in rich_offered(&types) {
+        let mut args = vec!["--no-newline", "--type", chosen];
+        if primary {
+            args.push("--primary");
+        }
+        let (read, data) = run(program, &args, limit, cancel)?;
+        if !read {
+            return Err(ServiceError::Failed(
+                "wl-paste could not read the clipboard".into(),
+            ));
+        }
+        if is_picture(chosen) {
+            return Ok(Some(Pasted::Files(vec![picture(chosen, data)])));
+        }
+        match local_files(&data) {
+            UriList::Files(paths) => {
+                return read_files(&paths, limit, cancel).map(|files| Some(Pasted::Files(files)))
+            }
+            UriList::TooMany => return Err(ServiceError::Failed(TOO_MANY_FILES.into())),
+            UriList::NotFiles => {}
+        }
     }
-    let (read, data) = run(program, &args, limit, cancel)?;
-    if !read {
-        return Err(ServiceError::Failed(
-            "wl-paste could not read the clipboard".into(),
-        ));
-    }
-    if is_picture(chosen) {
-        return Ok(Some(Pasted::Files(vec![picture(chosen, data)])));
-    }
-    match local_files(&data) {
-        Some(paths) => read_files(&paths, limit, cancel).map(|files| Some(Pasted::Files(files))),
-        None => Ok(None),
-    }
+    Ok(None)
 }
 
 /// No program elsewhere ([`program`] finds none there): the paste is text.
@@ -358,7 +399,7 @@ fn run(
     let deadline = Instant::now() + PROGRAM_WAIT;
     let mut out = Vec::new();
     let mut chunk = vec![0; 64 << 10];
-    let read = (|| {
+    let read = (|| -> Result<std::process::ExitStatus, ServiceError> {
         rustix::io::ioctl_fionbio(&stdout, true)
             .map_err(|e| ServiceError::Failed(format!("wl-paste: {e}")))?;
         loop {
@@ -380,7 +421,7 @@ fn run(
                 Err(e) => return Err(ServiceError::Failed(format!("wl-paste: {e}"))),
             }
             match stdout.read(&mut chunk) {
-                Ok(0) => return Ok(()),
+                Ok(0) => break,
                 Ok(n) if out.len() + n > limit => return Err(ServiceError::TooLarge),
                 Ok(n) => out.extend_from_slice(&chunk[..n]),
                 Err(e)
@@ -391,13 +432,33 @@ fn run(
                 Err(e) => return Err(ServiceError::Failed(format!("wl-paste: {e}"))),
             }
         }
+        // Its output ended: it exits by itself, within the time it has.
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ServiceError::Cancelled);
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) if Instant::now() >= deadline => {
+                    return Err(ServiceError::Failed(
+                        "wl-paste did not answer in time".into(),
+                    ))
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(e) => return Err(ServiceError::Failed(format!("wl-paste: {e}"))),
+            }
+        }
     })();
     drop(stdout);
-    // It may have exited already: killing a process not yet reaped is harmless.
-    let _ = child.kill();
-    let status = child.wait();
-    read?;
-    Ok((status.is_ok_and(|s| s.success()), out))
+    match read {
+        Ok(status) => Ok((status.success(), out)),
+        // Killed only when it did not end as it should; reaped either way.
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -406,17 +467,17 @@ mod tests {
 
     #[test]
     fn rich_types_come_in_their_order() {
-        assert_eq!(first_rich(&["text/plain", "image/png"]), Some("image/png"));
+        assert_eq!(rich_offered(&["text/plain", "image/png"]), ["image/png"]);
         assert_eq!(
-            first_rich(&["IMAGE/GIF", "text/uri-list", "image/png"]),
-            Some("text/uri-list")
+            rich_offered(&["IMAGE/GIF", "text/uri-list", "image/png"]),
+            ["text/uri-list", "image/png", "image/gif"]
         );
         assert_eq!(
-            first_rich(&["image/jpeg", "image/webp"]),
-            Some("image/jpeg")
+            rich_offered(&["image/webp", "image/jpeg"]),
+            ["image/jpeg", "image/webp"]
         );
-        assert_eq!(first_rich(&["text/plain", "image/bmp"]), None);
-        assert_eq!(first_rich::<&str>(&[]), None);
+        assert!(rich_offered(&["text/plain", "image/bmp"]).is_empty());
+        assert!(rich_offered::<&str>(&[]).is_empty());
         assert_eq!(picture("image/jpeg", vec![1]).name, "image.jpg");
         assert_eq!(picture("IMAGE/PNG", vec![1]).mime_type, "image/png");
         assert!(is_picture("image/webp") && !is_picture("text/uri-list"));

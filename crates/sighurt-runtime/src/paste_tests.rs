@@ -11,7 +11,11 @@ use sighurt_api::services::{Pasted, Selection, ServiceError, MAX_PASTED_FILES};
 use super::*;
 
 fn paths(list: &[u8]) -> Option<Vec<PathBuf>> {
-    local_files(list)
+    match local_files(list) {
+        UriList::Files(paths) => Some(paths),
+        UriList::TooMany => panic!("too many"),
+        UriList::NotFiles => None,
+    }
 }
 
 #[test]
@@ -96,7 +100,14 @@ fn uri_lists_hold_at_most_16_files() {
         paths(line.repeat(MAX_PASTED_FILES).as_bytes()).map(|p| p.len()),
         Some(MAX_PASTED_FILES)
     );
-    assert_eq!(paths(line.repeat(MAX_PASTED_FILES + 1).as_bytes()), None);
+    // More files than a paste carries are not a text paste of their names.
+    assert_eq!(
+        local_files(line.repeat(MAX_PASTED_FILES + 1).as_bytes()),
+        UriList::TooMany
+    );
+    // One entry that is not a local file makes it no list of files, however long.
+    let mixed = format!("{}https://a.test/\r\n", line.repeat(MAX_PASTED_FILES + 1));
+    assert_eq!(local_files(mixed.as_bytes()), UriList::NotFiles);
 }
 
 fn no_cancel() -> AtomicBool {
@@ -300,6 +311,52 @@ esac"#;
         program_paste(&program, Selection::Clipboard, 100, &no_cancel()),
         Ok(None)
     );
+    // ... but a picture listed after it is.
+    let body = r#"case "$*" in
+  *--list-types*) printf 'text/uri-list\nimage/png\n' ;;
+  *uri-list*) printf 'https://example.com/a.png\r\n' ;;
+  *) printf PNG ;;
+esac"#;
+    let (program, _) = fake_program(dir.path(), body);
+    let pasted = program_paste(&program, Selection::Clipboard, 100, &no_cancel()).unwrap();
+    let Some(Pasted::Files(files)) = pasted else {
+        panic!("{pasted:?}")
+    };
+    assert_eq!(
+        (files[0].name.as_str(), &files[0].data[..]),
+        ("image.png", &b"PNG"[..])
+    );
+    // Seventeen files fail the paste, saying why.
+    let body = r#"case "$*" in
+  *--list-types*) printf 'text/uri-list\n' ;;
+  *) for i in $(seq 17); do printf 'file:///f%s\r\n' $i; done ;;
+esac"#;
+    let (program, _) = fake_program(dir.path(), body);
+    assert_eq!(
+        program_paste(&program, Selection::Clipboard, 1000, &no_cancel()),
+        Err(ServiceError::Failed(TOO_MANY_FILES.into()))
+    );
+}
+
+/// A program that closes its output and exits a moment later is waited for, not killed.
+#[test]
+fn a_program_is_reaped_after_its_output_ends_not_killed() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r#"case "$*" in
+  *--list-types*) printf 'image/png\n'; exec 1>&-; sleep 0.3 ;;
+  *) printf PNG; exec 1>&-; sleep 0.3 ;;
+esac"#;
+    let (program, _) = fake_program(dir.path(), body);
+    let pasted = program_paste(&program, Selection::Clipboard, 100, &no_cancel()).unwrap();
+    assert!(matches!(pasted, Some(Pasted::Files(_))), "{pasted:?}");
+    // Its failure is still a failure.
+    let body = r#"case "$*" in
+  *--list-types*) printf 'image/png\n' ;;
+  *) exec 1>&-; sleep 0.2; exit 1 ;;
+esac"#;
+    let (program, _) = fake_program(dir.path(), body);
+    let failed = program_paste(&program, Selection::Clipboard, 100, &no_cancel());
+    assert!(matches!(failed, Err(ServiceError::Failed(_))), "{failed:?}");
 }
 
 #[test]
