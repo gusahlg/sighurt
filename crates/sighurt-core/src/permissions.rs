@@ -26,6 +26,9 @@
 //!   text paste. The core names no key: which key pastes is the engine's. What it granted is
 //!   kept with the request ([`PasteGrant`]) and the answer is checked against it
 //!   ([`check_paste`]) before the engine sees it.
+//! - A page writes only text and HTML to the clipboard ([`page_may_write`]): any other item
+//!   (a `text/uri-list` naming local files, a picture) is dropped, so a page in `sig` can never
+//!   plant what a later paste would read as the user's own copy.
 //! - Camera, microphone, location and screen capture need the user's answer to a prompt.
 //! - Downloads are limited to one per [`DOWNLOAD_INTERVAL`] per tab.
 //! - What only Sighurt's own pages may ask for (`Service::Page`) is granted from the core's own
@@ -242,6 +245,15 @@ pub(crate) fn check_paste(grant: PasteGrant, result: ServiceResult) -> ServiceRe
     }
 }
 
+/// Whether a page may put clipboard content of type `mime_type` on the clipboard: plain text
+/// (`text/plain`, with any parameters, and X11's `UTF8_STRING`, `STRING` and `TEXT`) and HTML.
+pub(crate) fn page_may_write(mime_type: &str) -> bool {
+    let essence = mime_type.split(';').next().unwrap_or_default().trim();
+    essence.eq_ignore_ascii_case("text/plain")
+        || essence.eq_ignore_ascii_case("text/html")
+        || matches!(mime_type, "UTF8_STRING" | "STRING" | "TEXT")
+}
+
 /// What a paste may carry: `files` as asked, kept only if `files_allowed`; a limit of at most
 /// [`MAX_PASTE`].
 pub(crate) fn paste_grant(files: bool, limit: usize, files_allowed: bool) -> PasteGrant {
@@ -388,6 +400,32 @@ mod tests {
             &mut activation,
             click + Duration::from_secs(1)
         ));
+    }
+
+    #[test]
+    fn pages_write_only_text_and_html() {
+        for ok in [
+            "text/plain",
+            "text/plain;charset=utf-8",
+            "TEXT/PLAIN; charset=UTF-8",
+            "text/html",
+            "UTF8_STRING",
+            "STRING",
+            "TEXT",
+        ] {
+            assert!(page_may_write(ok), "{ok}");
+        }
+        for refused in [
+            "text/uri-list",
+            "image/png",
+            "x-special/gnome-copied-files",
+            "application/x-kde-cutselection",
+            "text/plainx",
+            "text/html-foo",
+            "",
+        ] {
+            assert!(!page_may_write(refused), "{refused}");
+        }
     }
 
     #[test]

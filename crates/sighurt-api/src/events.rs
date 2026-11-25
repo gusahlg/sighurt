@@ -170,6 +170,18 @@ pub enum EngineEvent {
     },
     /// The view asks for a privileged service.
     ServiceRequested(ServiceRequest),
+    /// What became of the files a paste handed the engine
+    /// ([`Pasted::Files`](crate::services::Pasted::Files) answering
+    /// [`Service::Paste`](crate::services::Service::Paste) `request`): reported exactly once for
+    /// each such answer. The core tells the user from it. Not replaceable.
+    PasteOutcome {
+        /// The view.
+        view: ViewId,
+        /// The paste.
+        request: RequestId,
+        /// What became of them.
+        outcome: PasteOutcome,
+    },
     /// The view no longer wants the result of a service request, e.g. because the page closed
     /// the dialog that asked. The browser drops it and never answers it.
     ServiceCancelled {
@@ -318,6 +330,7 @@ impl EngineEvent {
             | Self::FrameReady { view }
             | Self::SemanticsChanged { view, .. }
             | Self::ServiceCancelled { view, .. }
+            | Self::PasteOutcome { view, .. }
             | Self::NavigationRequested { view, .. }
             | Self::OpenRequested { view, .. }
             | Self::CloseRequested { view, .. }
@@ -473,6 +486,20 @@ pub enum HistoryEffect {
     /// Another existing entry became the current one: back or forward, the browser's or the
     /// page's own (`history.back()`).
     Traverse,
+}
+
+/// What became of a paste's files ([`EngineEvent::PasteOutcome`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PasteOutcome {
+    /// The page got them and cancelled the paste event: it took them.
+    Claimed,
+    /// The page got them and did not cancel the paste event (it may still have used them).
+    Unclaimed,
+    /// The page did not get them: its document had changed, or the engine had no page.
+    Gone,
+    /// The engine could not tell: the script that gives them could not run, or did not answer
+    /// in time.
+    Failed,
 }
 
 /// Where a page wants a URL opened.

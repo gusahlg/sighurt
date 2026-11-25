@@ -403,6 +403,19 @@ pub enum ServiceError {
     Failed(String),
 }
 
+impl ServiceError {
+    /// Its kind, without its message: for a log line, which may not hold what a message names.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Denied => "denied",
+            Self::Cancelled => "cancelled",
+            Self::Unsupported => "not supported",
+            Self::TooLarge => "too large",
+            Self::Failed(_) => "failed",
+        }
+    }
+}
+
 impl fmt::Display for ServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

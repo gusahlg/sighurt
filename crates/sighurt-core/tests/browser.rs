@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use sighurt_api::engine::{
     EngineCapabilities, EngineCommand, EngineError, FindCommand, ViewOptions,
 };
-use sighurt_api::events::{Cursor, EngineEvent, HistoryEffect, NavigationError, OpenDisposition};
+use sighurt_api::events::{
+    Cursor, EngineEvent, HistoryEffect, NavigationError, OpenDisposition, PasteOutcome,
+};
 use sighurt_api::geometry::{SurfacePoint, SurfaceRect};
 use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, SeatId, TabId, ViewId};
 use sighurt_api::input::{
@@ -2303,7 +2305,14 @@ fn a_pastes_answer_is_checked_against_what_was_granted() {
                 "{answer:?}"
             ),
         }
-        let told = notices(&effects);
+        // The user is told when the engine says what became of the files, not before.
+        assert!(notices(&effects).is_empty());
+        let outcome = b.engine(EngineEvent::PasteOutcome {
+            view,
+            request,
+            outcome: PasteOutcome::Claimed,
+        });
+        let told = notices(&outcome);
         match (&answer, &wanted) {
             (Ok(ServiceReply::Paste(Pasted::Files(_))), Ok(())) => {
                 assert_eq!(told, ["Pasted image.png (50 bytes) into a.test"])
@@ -2311,14 +2320,81 @@ fn a_pastes_answer_is_checked_against_what_was_granted() {
             _ => assert!(told.is_empty(), "{told:?}"),
         }
     }
-    // Several files are counted; a replaced document gets nothing.
+    // Each outcome has its words; several files are counted; an outcome comes once.
+    let several = || files(vec![file("a", 1 << 20), file("b", 1 << 19), file("c", 1)]);
+    for (outcome, said) in [
+        (
+            PasteOutcome::Claimed,
+            "Pasted 3 files (1.5 MiB) into a.test",
+        ),
+        (
+            PasteOutcome::Unclaimed,
+            "Pasted 3 files (1.5 MiB) into a.test (the page did not claim the paste)",
+        ),
+        (
+            PasteOutcome::Gone,
+            "3 files were not pasted: the page had changed",
+        ),
+        (
+            PasteOutcome::Failed,
+            "3 files may not have reached a.test: the page did not answer",
+        ),
+    ] {
+        b.key(press(47, "v", CTRL));
+        let (request, _) = b.request(view, paste(MAX_PASTE));
+        b.update(BrowserEvent::ServiceDone {
+            request,
+            result: several(),
+        });
+        let event = EngineEvent::PasteOutcome {
+            view,
+            request,
+            outcome,
+        };
+        assert_eq!(notices(&b.engine(event.clone())), [said]);
+        assert!(notices(&b.engine(event)).is_empty());
+    }
+    // An outcome for a paste the core does not hold is dropped.
+    let stray = EngineEvent::PasteOutcome {
+        view,
+        request: RequestId::next(),
+        outcome: PasteOutcome::Claimed,
+    };
+    assert!(notices(&b.engine(stray)).is_empty());
+    // Files handed over and the document replaced before an outcome: they did not arrive.
     b.key(press(47, "v", CTRL));
     let (request, _) = b.request(view, paste(MAX_PASTE));
+    b.update(BrowserEvent::ServiceDone {
+        request,
+        result: files(vec![file("image.png", 1)]),
+    });
+    let effects = b.apply(command("page.open https://d.test/"));
+    assert_eq!(
+        notices(&effects),
+        ["image.png was not pasted: the page had changed"]
+    );
+    let late = EngineEvent::PasteOutcome {
+        view,
+        request,
+        outcome: PasteOutcome::Claimed,
+    };
+    assert!(notices(&b.engine(late)).is_empty());
+    // A paste's answer to a request that is no paste is refused.
+    b.key(press(47, "v", CTRL));
+    let read = Service::ClipboardRead {
+        selection: Selection::Clipboard,
+        mime_types: vec!["text/plain".into()],
+        limit: 100,
+    };
+    let (request, _) = b.request(view, read);
     let effects = b.update(BrowserEvent::ServiceDone {
         request,
-        result: files(vec![file("a", 1 << 20), file("b", 1 << 19), file("c", 1)]),
+        result: files(vec![file("image.png", 1)]),
     });
-    assert_eq!(notices(&effects), ["Pasted 3 files (1.5 MiB) into a.test"]);
+    assert!(matches!(
+        answers(&effects, view)[..],
+        [(_, Err(ServiceError::Failed(_)))]
+    ));
     b.key(press(47, "v", CTRL));
     let (request, _) = b.request(view, paste(MAX_PASTE));
     b.apply(command("page.open https://c.test/"));
@@ -2327,6 +2403,56 @@ fn a_pastes_answer_is_checked_against_what_was_granted() {
         result: files(vec![file("image.png", 1)]),
     });
     assert!(answers(&effects, view).is_empty() && notices(&effects).is_empty());
+}
+
+#[test]
+fn pages_write_only_text_and_html_to_the_clipboard() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let item = |mime_type: &str| ClipboardData {
+        mime_type: mime_type.into(),
+        data: b"file:///home/u/.ssh/id_rsa".to_vec(),
+    };
+    let write = |items: Vec<ClipboardData>| Service::ClipboardWrite {
+        selection: Selection::Clipboard,
+        items,
+    };
+    b.click(view, PointerButton::Left, ButtonState::Pressed);
+    // A planted file list and a picture are dropped; the text goes on.
+    let (_, effects) = b.request(
+        view,
+        write(vec![
+            item("text/uri-list"),
+            item("image/png"),
+            item("text/plain;charset=utf-8"),
+            item("text/html"),
+        ]),
+    );
+    let kept: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Service {
+                service: Service::ClipboardWrite { items, .. },
+                ..
+            } => Some(
+                items
+                    .iter()
+                    .map(|i| i.mime_type.as_str())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kept, [["text/plain;charset=utf-8", "text/html"]]);
+    // Nothing left: refused.
+    let (_, effects) = b.request(view, write(vec![item("text/uri-list"), item("image/png")]));
+    assert!(matches!(
+        answers(&effects, view)[..],
+        [(_, Err(ServiceError::Denied))]
+    ));
+    // Emptying the clipboard (Servo's `clear`) is still a write.
+    let (_, effects) = b.request(view, write(Vec::new()));
+    assert!(matches!(effects[..], [Effect::Service { .. }]));
 }
 
 #[test]

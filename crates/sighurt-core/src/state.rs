@@ -70,7 +70,8 @@ use sighurt_api::engine::{
     SiteKey, ViewOptions,
 };
 use sighurt_api::events::{
-    Cursor, EngineEvent, HistoryEffect, NavigationError, OpenDisposition, SiteDataOutcome,
+    Cursor, EngineEvent, HistoryEffect, NavigationError, OpenDisposition, PasteOutcome,
+    SiteDataOutcome,
 };
 use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, SeatId, TabId, ViewId};
 use sighurt_api::input::{
@@ -597,6 +598,9 @@ pub struct BrowserState {
     /// started.
     launched: BTreeMap<String, EngineSettings>,
     requests: Requests,
+    /// Pastes whose files were handed to their engine, until it says what became of them
+    /// (`EngineEvent::PasteOutcome`) or their document goes.
+    handed: BTreeMap<RequestId, Handed>,
     /// Engines whose runtime failed, and why. They open nothing more.
     failed: BTreeMap<String, String>,
     /// `site.forget` requests still waiting for engines to answer. At most
@@ -741,12 +745,16 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
         BrowserEvent::ServiceDone { request, result } => {
             if let Some(pending) = state.requests.remove(request) {
                 if state.is_document(pending.view, pending.document) {
-                    let result = match pending.paste {
-                        Some(grant) => permissions::check_paste(grant, result),
-                        None => result,
+                    let result = match (pending.paste, result) {
+                        (Some(grant), result) => permissions::check_paste(grant, result),
+                        // A paste's answer to a request that is not a paste.
+                        (None, Ok(ServiceReply::Paste(_))) => Err(ServiceError::Failed(
+                            "the paste was refused: not a paste's request".into(),
+                        )),
+                        (None, result) => result,
                     };
                     if let Ok(ServiceReply::Paste(Pasted::Files(files))) = &result {
-                        state.pasted(pending.view, files, &mut fx);
+                        state.handed(request, pending.view, pending.document, files);
                     }
                     fx.push(answer(pending.view, request, result));
                 }
@@ -792,6 +800,49 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
 fn page_origin(url: Option<&str>) -> Option<String> {
     let origin = url::Url::parse(url?).ok()?.origin();
     origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+/// The most pastes whose files were handed over and that wait for their outcome.
+const MAX_HANDED: usize = 64;
+
+/// What a paste handed a page, for the notice its outcome gives.
+#[derive(Clone, Debug)]
+struct Handed {
+    view: ViewId,
+    document: DocumentGeneration,
+    tab: TabId,
+    /// The file's name, or "3 files".
+    what: String,
+    /// How many files.
+    count: usize,
+    size: String,
+    host: String,
+}
+
+impl Handed {
+    /// The notice `outcome` gives.
+    fn notice(&self, outcome: PasteOutcome) -> Effect {
+        let Self {
+            what, size, host, ..
+        } = self;
+        let message = match outcome {
+            PasteOutcome::Claimed => format!("Pasted {what} ({size}) into {host}"),
+            PasteOutcome::Unclaimed => {
+                format!("Pasted {what} ({size}) into {host} (the page did not claim the paste)")
+            }
+            PasteOutcome::Gone => {
+                let verb = if self.count == 1 { "was" } else { "were" };
+                format!("{what} {verb} not pasted: the page had changed")
+            }
+            PasteOutcome::Failed => {
+                format!("{what} may not have reached {host}: the page did not answer")
+            }
+        };
+        Effect::Notice {
+            tab: Some(self.tab),
+            message,
+        }
+    }
 }
 
 /// `bytes` for a person: "512 bytes", "212 KiB", "1.4 MiB".
@@ -1116,6 +1167,7 @@ impl BrowserState {
             focus: KeyboardFocus::Page,
             views: BTreeMap::new(),
             requests: Requests::default(),
+            handed: BTreeMap::new(),
             failed: BTreeMap::new(),
             site_requests: BTreeMap::new(),
             visit_requests: BTreeMap::new(),
@@ -2021,6 +2073,18 @@ impl BrowserState {
             fx.push(Effect::CancelService(request));
             fx.push(answer(view, request, Err(ServiceError::Cancelled)));
         }
+        // Files handed to a document that is gone, of which the engine said nothing: the page
+        // that had them is gone too.
+        let gone: Vec<RequestId> = self
+            .handed
+            .iter()
+            .filter(|(_, h)| h.view == view && Some(h.document) != keep)
+            .map(|(request, _)| *request)
+            .collect();
+        for request in gone {
+            let handed = self.handed.remove(&request).expect("listed");
+            fx.push(handed.notice(PasteOutcome::Gone));
+        }
     }
 
     fn runtime_failed(&mut self, engine: &str, message: String, fx: &mut Fx) {
@@ -2349,6 +2413,9 @@ impl BrowserState {
                 ..
             } => self.page_fullscreen_changed(id, document, fullscreen, at, fx),
             EngineEvent::ServiceRequested(request) => self.service_requested(request, at, fx),
+            EngineEvent::PasteOutcome {
+                request, outcome, ..
+            } => self.paste_outcome(id, request, outcome, fx),
             EngineEvent::ServiceCancelled { request, .. }
                 if self.ptys.get(request).is_some_and(|pty| pty.view == id) =>
             {
@@ -2883,6 +2950,23 @@ impl BrowserState {
                 service,
             });
         }
+        // A page writes text and HTML to the clipboard, never file names or pictures that a
+        // later paste would take for the user's own copy: other items are dropped, and a write
+        // left with none of its items is refused.
+        let service = match service {
+            Service::ClipboardWrite { selection, items } => {
+                let asked = items.len();
+                let items: Vec<_> = items
+                    .into_iter()
+                    .filter(|item| permissions::page_may_write(&item.mime_type))
+                    .collect();
+                if asked > 0 && items.is_empty() {
+                    return fx.push(refuse(ServiceError::Denied));
+                }
+                Service::ClipboardWrite { selection, items }
+            }
+            service => service,
+        };
         // The engine's request goes on as the core granted it.
         let service = match (service, paste) {
             (Service::Paste { selection, .. }, Some(grant)) => Service::Paste {
@@ -2935,13 +3019,20 @@ impl BrowserState {
         }
     }
 
-    /// Files a paste hands `view`'s page: the user is told, since they leave the machine.
-    fn pasted(&self, view: ViewId, files: &[PastedFile], fx: &mut Fx) {
+    /// Files paste `request` hands `view`'s page: what the user is told once the engine says
+    /// what became of them ([`Handed`]), since they leave the machine.
+    fn handed(
+        &mut self,
+        request: RequestId,
+        view: ViewId,
+        document: DocumentGeneration,
+        files: &[PastedFile],
+    ) {
         let v = &self.views[&view];
         let size = size_text(files.iter().map(|f| f.data.len()).sum());
         let what = match files {
-            [file] => format!("{} ({size})", file.name),
-            _ => format!("{} files ({size})", files.len()),
+            [file] => file.name.clone(),
+            _ => format!("{} files", files.len()),
         };
         let host = v
             .url
@@ -2949,10 +3040,34 @@ impl BrowserState {
             .and_then(|url| url::Url::parse(url).ok())
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_else(|| "the page".into());
-        fx.push(Effect::Notice {
-            tab: Some(v.tab),
-            message: format!("Pasted {what} into {host}"),
-        });
+        // Bounded: the oldest goes untold.
+        if self.handed.len() >= MAX_HANDED {
+            self.handed.pop_first();
+        }
+        let handed = Handed {
+            view,
+            document,
+            tab: v.tab,
+            what,
+            count: files.len(),
+            size,
+            host,
+        };
+        self.handed.insert(request, handed);
+    }
+
+    /// The engine says what became of paste `request`'s files in `view`: the user is told.
+    fn paste_outcome(
+        &mut self,
+        view: ViewId,
+        request: RequestId,
+        outcome: PasteOutcome,
+        fx: &mut Fx,
+    ) {
+        if self.handed.get(&request).is_some_and(|h| h.view == view) {
+            let handed = self.handed.remove(&request).expect("checked");
+            fx.push(handed.notice(outcome));
+        }
     }
 
     fn permission_answered(&mut self, request: RequestId, allow: bool, fx: &mut Fx) {
