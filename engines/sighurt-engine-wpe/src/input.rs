@@ -9,6 +9,9 @@
 //! for named keys. The view tracks pressed keys and buttons itself: WebKit needs the button
 //! state on every pointer event, and losing focus releases every key it saw pressed.
 //!
+//! [`pastes`] recognises WebKit's own paste keys, which start the user's paste (the runtime's
+//! `Service::Paste`).
+//!
 //! Must not own: focus policy or shortcuts (the browser consumed those already).
 
 use std::time::Instant;
@@ -231,6 +234,21 @@ impl Input {
     }
 }
 
+/// Whether `event` is a fresh press of one of WebKit's paste keys, as WPE's editor client
+/// matches them (`WebEditorClientWPE.cpp`, whose table compares Shift, Alt, Control and Meta
+/// exactly): Control+V (the key "v" in either case) and Shift+Insert. The locks and AltGr, which
+/// WebKit is not told, aside.
+pub fn pastes(event: &KeyEvent) -> bool {
+    let m = event.modifiers;
+    let fresh = event.state == ButtonState::Pressed && !event.repeat && !m.alt && !m.logo;
+    let ctrl_v = m.control
+        && !m.shift
+        && matches!(&event.key, Key::Character(c) if c.eq_ignore_ascii_case("v"));
+    let shift_insert =
+        m.shift && !m.control && matches!(&event.key, Key::Named(name) if name == "Insert");
+    fresh && (ctrl_v || shift_insert)
+}
+
 fn modifier_bits(modifiers: &Modifiers) -> u32 {
     let mut bits = 0;
     if modifiers.control {
@@ -351,6 +369,53 @@ mod tests {
             consumed: Modifiers::default(),
             text: None,
         }
+    }
+
+    #[test]
+    fn the_paste_keys_are_ctrl_v_and_shift_insert() {
+        let with = |key: KeyEvent, modifiers: Modifiers| KeyEvent { modifiers, ..key };
+        let ctrl = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let v = key(47, Key::Character("v".into()));
+        let insert = key(110, Key::Named("Insert".into()));
+        assert!(pastes(&with(v.clone(), ctrl)));
+        assert!(pastes(&with(key(47, Key::Character("V".into())), ctrl)));
+        assert!(pastes(&with(insert.clone(), shift)));
+        assert!(pastes(&with(
+            v.clone(),
+            Modifiers {
+                num_lock: true,
+                ..ctrl
+            }
+        )));
+        // Ctrl+Shift+V is WebKit's PasteAndMatchStyle, Insert alone OverWrite, Ctrl+Insert Copy.
+        assert!(!pastes(&with(
+            v.clone(),
+            Modifiers {
+                shift: true,
+                ..ctrl
+            }
+        )));
+        assert!(!pastes(&with(insert.clone(), Modifiers::default())));
+        assert!(!pastes(&with(insert.clone(), ctrl)));
+        assert!(!pastes(&with(v.clone(), Modifiers { alt: true, ..ctrl })));
+        assert!(!pastes(&with(v.clone(), Modifiers { logo: true, ..ctrl })));
+        assert!(!pastes(&with(v.clone(), Modifiers::default())));
+        // A repeat or a release starts nothing.
+        assert!(!pastes(&KeyEvent {
+            repeat: true,
+            ..with(v.clone(), ctrl)
+        }));
+        assert!(!pastes(&KeyEvent {
+            state: ButtonState::Released,
+            ..with(v, ctrl)
+        }));
     }
 
     #[test]

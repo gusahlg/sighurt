@@ -1,7 +1,8 @@
 //! One Servo view: its WebView, presentation target and rendering context, with its visibility,
 //! focus, zoom, current metrics, navigations, held keys, the wheel notches still scrolling,
 //! input-method state, pending service
-//! requests, the navigations its pages asked the browser about and the pop-ups it opened.
+//! requests, its paste under way, the navigations its pages asked the browser about and the
+//! pop-ups it opened.
 //!
 //! The WebView is made once the view has room (non-empty metrics, so a GL context can exist)
 //! and its first navigation: Servo loads a WebView's first URL as it builds it, and building
@@ -50,9 +51,58 @@ use crate::target::ServoTarget;
 /// A service request of the view the browser hasn't answered yet, with what Servo waits on.
 pub(crate) enum Pending {
     ClipboardRead(StringRequest),
+    /// The user's paste: the rest is the view's [`View::paste`].
+    Paste,
     ClipboardWrite,
     Permission(PermissionRequest),
     Files(FilePicker),
+}
+
+/// How long text a paste was answered with waits for Servo's own read of it (`get_text`).
+pub(crate) const PASTE_TEXT_WAIT: Duration = Duration::from_secs(1);
+
+/// The view's paste (`Service::Paste`), from its paste key until its text is delivered or its
+/// second passes, or its files' script has answered. Paste keys pressed meanwhile start
+/// nothing. Dropped with its document.
+pub(crate) struct Paste {
+    /// The browser's request, until it is answered.
+    pub request: Option<RequestId>,
+    /// The document it is for.
+    pub document: DocumentGeneration,
+    /// The read Servo's own paste made (`get_text`), held for the answer.
+    pub read: Option<StringRequest>,
+    /// The text it was answered with, until Servo reads it or [`PASTE_TEXT_WAIT`] passes.
+    pub text: Option<(String, Instant)>,
+    /// Its files' script runs.
+    pub script: bool,
+}
+
+impl Paste {
+    pub fn new(request: RequestId, document: DocumentGeneration) -> Self {
+        Self {
+            request: Some(request),
+            document,
+            read: None,
+            text: None,
+            script: false,
+        }
+    }
+
+    /// Servo's own paste reads the clipboard: with the text if it is in, held while the
+    /// browser has not answered, refused when the paste carries files (Servo's paste carries
+    /// nothing then). Whether the paste is over.
+    pub fn read(&mut self, read: StringRequest) -> bool {
+        if let Some((text, _)) = self.text.take() {
+            read.success(text);
+            return true;
+        }
+        if self.request.is_some() && self.read.is_none() {
+            self.read = Some(read);
+        } else {
+            read.failure("the paste carries no text".into());
+        }
+        false
+    }
 }
 
 /// How long a top-level load may go without a sign of life (being asked for, its document
@@ -119,6 +169,8 @@ pub(crate) struct View<T: ServoTarget> {
     /// Servo's input-method request for the focused field, while there is one.
     pub ime: Option<EmbedderControlId>,
     pub requests: Vec<(RequestId, Pending)>,
+    /// The user's paste, while it is under way.
+    pub paste: Option<Paste>,
     /// Navigations the current document asked for, waiting for the browser's answer. Dropped
     /// (with the document, the view or the runtime), they are denied.
     pub asked: Vec<(RequestId, PageNavigation)>,
@@ -176,6 +228,7 @@ impl<T: ServoTarget> View<T> {
             scroll: SmoothScroll::new(smooth_scroll),
             ime: None,
             requests: Vec::new(),
+            paste: None,
             asked: Vec::new(),
             reloading: false,
             popups: Vec::new(),

@@ -131,6 +131,8 @@ pub(crate) enum Tag {
     },
     /// An action that was sent for this document.
     Action(DocumentGeneration),
+    /// A paste's script (`sighurt_semantic::paste`) that was sent for this document.
+    Paste(DocumentGeneration),
     /// A dirty-flag check. `token` is [`Semantics::check_token`] at the start, so a result
     /// from a check that was superseded does not clear the one running now.
     Check(u64),

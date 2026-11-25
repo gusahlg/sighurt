@@ -38,6 +38,9 @@
 //! the page sees their `keydown`/`keyup`, as it would had they been pressed in it, and the
 //! synthetic press is held like a real one (released on blur, or by the real release).
 //!
+//! [`pastes`] recognises Servo's own paste key, which starts the user's paste (the runtime's
+//! `Service::Paste`).
+//!
 //! Must not own: shortcut handling (the core consumes browser shortcuts before the page).
 
 use std::collections::HashMap;
@@ -57,6 +60,21 @@ use sighurt_api::input::{
     ButtonState, Key, KeyEvent, KeyLocation, Modifiers, PointerButton, PointerEvent, ScrollDelta,
     SurroundingText, TextInputEvent, TextInputState, TextPurpose,
 };
+
+/// Whether `event` is a fresh press of Servo's paste key, as Servo's editing matches it
+/// (`editing_action_from_keyboard_event`): the key "v" in either case with, of Shift, Control,
+/// Alt and Logo, Control alone (AltGr and the locks aside). Servo has no Shift+Insert paste.
+pub(crate) fn pastes(event: &sighurt_api::input::InputEvent) -> bool {
+    let sighurt_api::input::InputKind::Key(key) = &event.kind else {
+        return false;
+    };
+    let m = key.modifiers;
+    key.state == ButtonState::Pressed
+        && !key.repeat
+        && matches!(&key.key, Key::Character(c) if c.eq_ignore_ascii_case("v"))
+        && m.control
+        && !(m.shift || m.alt || m.logo)
+}
 
 /// Logical pixels one wheel notch (120 units) scrolls: three lines of 20 pixels, about what
 /// other browsers scroll.
@@ -1287,6 +1305,61 @@ mod tests {
         assert!(scroll.fallback(now + Duration::from_secs(1)).is_none());
         assert!(scroll.finish(Instant::now()).is_none());
         assert!(scroll.deadline().is_none());
+    }
+
+    #[test]
+    fn the_paste_key_is_a_fresh_ctrl_v() {
+        let ctrl = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        let event = |key: &str, state, repeat, modifiers| sighurt_api::input::InputEvent {
+            seat: sighurt_api::ids::SeatId::next(),
+            kind: sighurt_api::input::InputKind::Key(KeyEvent {
+                repeat,
+                ..key_event(47, Key::Character(key.into()), state, modifiers)
+            }),
+        };
+        let pressed = ButtonState::Pressed;
+        assert!(pastes(&event("v", pressed, false, ctrl)));
+        assert!(pastes(&event(
+            "V",
+            pressed,
+            false,
+            Modifiers {
+                caps_lock: true,
+                ..ctrl
+            }
+        )));
+        // A repeat, a release, another key, other modifiers: nothing.
+        assert!(!pastes(&event("v", pressed, true, ctrl)));
+        assert!(!pastes(&event("v", ButtonState::Released, false, ctrl)));
+        assert!(!pastes(&event("c", pressed, false, ctrl)));
+        assert!(!pastes(&event("v", pressed, false, Modifiers::default())));
+        for other in [
+            Modifiers {
+                shift: true,
+                ..ctrl
+            },
+            Modifiers { alt: true, ..ctrl },
+            Modifiers { logo: true, ..ctrl },
+        ] {
+            assert!(!pastes(&event("v", pressed, false, other)), "{other:?}");
+        }
+        // Servo has no Shift+Insert paste.
+        let insert = sighurt_api::input::InputEvent {
+            seat: sighurt_api::ids::SeatId::next(),
+            kind: sighurt_api::input::InputKind::Key(key_event(
+                110,
+                Key::Named("Insert".into()),
+                pressed,
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+            )),
+        };
+        assert!(!pastes(&insert));
     }
 
     fn key_event(code: u32, key: Key, state: ButtonState, modifiers: Modifiers) -> KeyEvent {

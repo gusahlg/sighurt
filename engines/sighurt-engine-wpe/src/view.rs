@@ -150,6 +150,8 @@ pub enum RequestKind {
     Files(glib::Object),
     /// A paste waiting for the clipboard.
     ClipboardRead,
+    /// The user's paste: the rest is the page's [`Page::paste`].
+    Paste,
     /// Nothing to complete: a clipboard write or a download.
     Done,
 }
@@ -252,12 +254,42 @@ impl Drop for PageNavigation {
     }
 }
 
+/// The page's paste (`Service::Paste`), from its paste key until its text is pasted or its
+/// grant passes, or its files' script has answered. Paste keys pressed meanwhile start nothing.
+/// Dropped with its document.
+pub struct Paste {
+    /// The browser's request, until it is answered.
+    pub request: Option<RequestId>,
+    /// The document it is for.
+    pub document: DocumentGeneration,
+    /// WebKit's own paste read the clipboard and found nothing granted (`Wanted`).
+    pub wanted: bool,
+    /// When the text it was answered with stops being readable: WebKit had not read yet.
+    pub granted: Option<Instant>,
+    /// Its files' script runs.
+    pub script: bool,
+}
+
+impl Paste {
+    pub fn new(request: RequestId, document: DocumentGeneration) -> Self {
+        Self {
+            request: Some(request),
+            document,
+            wanted: false,
+            granted: None,
+            script: false,
+        }
+    }
+}
+
 /// What an answer asks of the runtime.
 pub enum Answer {
     /// Nothing more.
     None,
     /// Paste this text.
     Paste(String),
+    /// The user's paste was answered with this.
+    Pasted(ServiceResult),
     /// Withdraw these requests of the same WebKit request.
     Withdraw(Vec<RequestId>),
 }
@@ -296,6 +328,8 @@ pub struct Page<T: WpeTarget> {
     pub navigator: Navigator<glib::Object>,
     pub loading: bool,
     pub requests: Vec<Request>,
+    /// The user's paste, while it is under way.
+    pub paste: Option<Paste>,
     /// Navigations the committed document asked for, waiting for the browser's answer, with
     /// when each was asked.
     pub held: Vec<(RequestId, PageNavigation, Instant)>,
@@ -423,6 +457,10 @@ impl<T: WpeTarget> Page<T> {
                     Ok(text) => Answer::Paste(text),
                     Err(_) => Answer::None,
                 }
+            }
+            (RequestKind::Paste, result) => {
+                self.requests.remove(index);
+                Answer::Pasted(result)
             }
             (RequestKind::ClipboardRead | RequestKind::Done, _) => {
                 self.requests.remove(index);

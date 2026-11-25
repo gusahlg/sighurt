@@ -89,7 +89,10 @@ use sighurt_api::ids::{LayoutEpoch, NavigationId, RequestId, ViewId};
 use sighurt_api::input::{
     ButtonState, FocusEvent, InputKind, PointerEvent, TextInputState, TextPurpose,
 };
-use sighurt_api::services::{DownloadSource, Selection, Service, ServiceRequest};
+use sighurt_api::services::{
+    DownloadSource, Pasted, Selection, Service, ServiceReply, ServiceRequest, ServiceResult,
+    MAX_PASTE,
+};
 use sighurt_wayland::TargetLease;
 
 use crate::clipboard::{self, ClipboardCall};
@@ -695,6 +698,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
                     push(events, cancelled(id, navigation));
                 }
                 page.requests.clear();
+                page.paste = None;
                 page.held.clear();
                 if let Some(left) = page.left_fullscreen() {
                     push(events, left);
@@ -910,12 +914,27 @@ impl<T: WpeTarget> WpeRuntime<T> {
         let Some(page) = self.pages.get_mut(&view) else {
             return;
         };
+        // A paste's script answered: the page's paste is over, if it is still that one.
+        if let Tag::Paste(document) = tag {
+            if page
+                .paste
+                .as_ref()
+                .is_some_and(|p| p.script && p.document == document)
+            {
+                page.paste = None;
+            }
+            let outcome = result
+                .as_deref()
+                .map(sighurt_semantic::paste::Outcome::parse);
+            log::debug!("wpe: a paste's files were handed to the page: {outcome:?}");
+            return;
+        }
         let current = page.navigator.document();
         let on = page.semantics.on;
         let mut deliver = None;
         let mut extract_again = false;
         match tag {
-            Tag::Test => {}
+            Tag::Test | Tag::Paste(_) => {}
             Tag::Action(document) => {
                 if current == Some(document) && on {
                     if result.is_err() {
@@ -1005,6 +1024,15 @@ impl<T: WpeTarget> WpeRuntime<T> {
                     items,
                 };
                 page.ask(vec![service], RequestKind::Done)
+            }
+            // WebKit's own paste found nothing granted while the user's paste is under way:
+            // what that paste is answered with decides (text is pasted again, files go
+            // through the script).
+            ClipboardCall::Wanted if page.paste.is_some() => {
+                if let Some(paste) = page.paste.as_mut() {
+                    paste.wanted = true;
+                }
+                None
             }
             ClipboardCall::Wanted if !page.reading_clipboard() => {
                 let service = Service::ClipboardRead {
@@ -1103,6 +1131,67 @@ impl<T: WpeTarget> WpeRuntime<T> {
         }
     }
 
+    /// The user's paste in `view` was answered with `result`. Text is granted to WebKit and,
+    /// when its paste read already and found nothing, pasted again (a page that cancelled its
+    /// paste event read nothing and gets nothing); otherwise WebKit's read finds it within
+    /// [`clipboard::GRANT`]. Files go to the page through the paste script in the isolated
+    /// world, in the document the paste was for; nothing is granted, and no picture type is ever
+    /// announced to WebKit, which would paste it a second time.
+    fn pasted(&mut self, view: ViewId, request: RequestId, result: ServiceResult) {
+        let Some(page) = self.pages.get_mut(&view) else {
+            return;
+        };
+        let Some(paste) = page.paste.as_mut().filter(|p| p.request == Some(request)) else {
+            return;
+        };
+        paste.request = None;
+        match result {
+            Ok(ServiceReply::Paste(Pasted::Text(text))) => {
+                let Some(clipboard) = self.platform.as_ref().and_then(|p| p.display.clipboard())
+                else {
+                    page.paste = None;
+                    return;
+                };
+                clipboard.grant(text);
+                if paste.wanted {
+                    page.paste = None;
+                    unsafe {
+                        ffi::webkit_web_view_execute_editing_command(page.web(), c"Paste".as_ptr())
+                    };
+                } else {
+                    paste.granted = Some(Instant::now() + clipboard::GRANT);
+                }
+            }
+            Ok(ServiceReply::Paste(Pasted::Files(files))) => {
+                let document = paste.document;
+                // The adapter's own check first; the script checks again, in the page.
+                let url = page.navigator.url().map(str::to_owned);
+                let (Some(url), true) = (url, page.navigator.document() == Some(document)) else {
+                    page.paste = None;
+                    return;
+                };
+                let origin = page.origin();
+                let expect = match &origin {
+                    Some(origin) => sighurt_semantic::paste::Expect::Origin(origin),
+                    None => sighurt_semantic::paste::Expect::Url(&url),
+                };
+                let script = sighurt_semantic::paste::script(expect, &files);
+                drop(files);
+                let world = Some(crate::semantic::WORLD);
+                match run_script(page, &self.inbox, &script, world, Tag::Paste(document)) {
+                    Ok(()) => {
+                        if let Some(paste) = page.paste.as_mut() {
+                            paste.script = true;
+                        }
+                    }
+                    Err(_) => page.paste = None,
+                }
+            }
+            // An error, or no answer a paste takes: WebKit's paste stays empty.
+            _ => page.paste = None,
+        }
+    }
+
     /// `view` has the user's latest input (a click or a key press): the clipboard acts for it,
     /// and text granted to another view's paste is no longer readable.
     fn note_input(&mut self, view: ViewId) {
@@ -1132,6 +1221,22 @@ impl<T: WpeTarget> WpeRuntime<T> {
             self.note_input(view);
         }
         let page = self.pages.get_mut(&view).expect("checked above");
+        // WebKit's paste keys start the user's paste, which may carry files; WebKit's own read
+        // of the clipboard (`Wanted`) is then held against it.
+        if let InputKind::Key(key) = &kind {
+            if page.paste.is_none() && crate::input::pastes(key) {
+                let service = Service::Paste {
+                    selection: Selection::Clipboard,
+                    limit: MAX_PASTE,
+                    files: true,
+                };
+                if let Some(requests) = page.ask(vec![service], RequestKind::Paste) {
+                    let first = &requests[0];
+                    page.paste = Some(view::Paste::new(first.id, first.document));
+                    push_requests(&mut self.events, requests);
+                }
+            }
+        }
         let wpe = page.wpe();
         let events = match kind {
             InputKind::Pointer(event) => {
@@ -1515,6 +1620,7 @@ fn committed<T: WpeTarget>(page: &mut Page<T>, events: &mut Vec<EngineEvent>, co
     let view = page.id;
     if commit.new_document {
         page.requests.clear();
+        page.paste = None;
         page.held.clear();
         // A document that was fullscreen is gone: reported before the new one commits, and
         // WebKit's view is asked to leave if it hasn't.
@@ -2009,6 +2115,7 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                 navigator: Default::default(),
                 loading: false,
                 requests: Vec::new(),
+                paste: None,
                 held: Vec::new(),
                 text_input: None,
                 semantics: Default::default(),
@@ -2152,6 +2259,7 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                             self.push(EngineEvent::ServiceCancelled { view, request });
                         }
                     }
+                    Answer::Pasted(result) => self.pasted(view, request, result),
                 }
             }
             EngineCommand::SetSemantics(on) => {
@@ -2289,6 +2397,14 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
             };
             if let Some(clipboard) = self.platform.as_ref().and_then(|p| p.display.clipboard()) {
                 clipboard.expire();
+            }
+            // A paste whose text WebKit did not read while it was granted is over.
+            for page in self.pages.values_mut() {
+                match page.paste.as_ref().and_then(|p| p.granted) {
+                    Some(until) if until <= now => page.paste = None,
+                    Some(until) => next = Some(next.map_or(until, |n| n.min(until))),
+                    None => {}
+                }
             }
         }
         events.append(&mut self.events);

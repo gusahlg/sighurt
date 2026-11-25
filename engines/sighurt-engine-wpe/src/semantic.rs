@@ -84,6 +84,8 @@ pub enum Tag {
     Extract(DocumentGeneration),
     /// An action that was sent for this document.
     Action(DocumentGeneration),
+    /// A paste's script (`sighurt_semantic::paste`) that was sent for this document.
+    Paste(DocumentGeneration),
 }
 
 /// One view's semantic state.
