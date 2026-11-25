@@ -19,6 +19,13 @@
 //!   with credentials it keeps, is never handed to it.
 //! - A new tab needs activation too, and uses it up, so one click opens one tab. A page never
 //!   opens Sighurt's `sig:` pages, and opens `file:` URLs only if it is a `file:` page itself.
+//! - A paste (`Service::Paste`, which an adapter asks for when its engine's paste key arrives)
+//!   needs what reading the clipboard needs. It may carry files only when the page shown in
+//!   the front tab has the keyboard, the window has it, and the activation it uses up is a key
+//!   press delivered to that document at most [`PASTE_KEYS`] ago; otherwise the core makes it a
+//!   text paste. The core names no key: which key pastes is the engine's. What it granted is
+//!   kept with the request ([`PasteGrant`]) and the answer is checked against it
+//!   ([`check_paste`]) before the engine sees it.
 //! - Camera, microphone, location and screen capture need the user's answer to a prompt.
 //! - Downloads are limited to one per [`DOWNLOAD_INTERVAL`] per tab.
 //! - What only Sighurt's own pages may ask for (`Service::Page`) is granted from the core's own
@@ -47,12 +54,18 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use sighurt_api::ids::{DocumentGeneration, PtySession, RequestId, ViewId};
-use sighurt_api::services::{DownloadSource, PageGrant, Permission, PtyProgram, Service};
+use sighurt_api::services::{
+    DownloadSource, PageGrant, Pasted, PastedFile, Permission, PtyProgram, Service, ServiceError,
+    ServiceReply, ServiceResult, MAX_PASTE, MAX_PASTED_FILES,
+};
 
 use crate::tabs::MAX_URL;
 
 /// How long a click or key press in a page lets it do what pages may not do by themselves.
 pub const ACTIVATION: Duration = Duration::from_secs(5);
+
+/// How recent the key press a paste of files uses up must be.
+pub const PASTE_KEYS: Duration = Duration::from_secs(2);
 
 /// How often pages in one tab may start a download.
 pub const DOWNLOAD_INTERVAL: Duration = Duration::from_secs(1);
@@ -102,7 +115,7 @@ pub(crate) enum Requirement {
 /// What `service` needs.
 pub(crate) fn requirement(service: &Service) -> Requirement {
     match service {
-        Service::ClipboardRead { .. } | Service::PickFiles { .. } => {
+        Service::ClipboardRead { .. } | Service::Paste { .. } | Service::PickFiles { .. } => {
             Requirement::Activation { consume: true }
         }
         Service::ClipboardWrite { .. } => Requirement::Activation { consume: false },
@@ -185,6 +198,57 @@ pub(crate) struct Pending {
     pub origin: Option<String>,
     /// The permission the user is being asked for, if it is a prompt.
     pub prompt: Option<Permission>,
+    /// What a paste was granted, if it is one: its answer must fit it.
+    pub paste: Option<PasteGrant>,
+}
+
+/// What the core let a paste carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PasteGrant {
+    /// Whether files may answer it.
+    pub files: bool,
+    /// The most bytes of its text, or of its files together.
+    pub limit: usize,
+}
+
+/// Whether `result` answers a paste granted `grant`: text within the limit, or, only when
+/// files were granted, 1 to [`MAX_PASTED_FILES`] files with valid names, together within the
+/// limit. An error is passed on as it is. Files that were not granted are `Denied`; any other
+/// answer that does not fit `Failed`.
+pub(crate) fn check_paste(grant: PasteGrant, result: ServiceResult) -> ServiceResult {
+    let bad = |why: &str| {
+        Err(ServiceError::Failed(format!(
+            "the paste was refused: {why}"
+        )))
+    };
+    match &result {
+        Err(_) => result,
+        Ok(ServiceReply::Paste(Pasted::Text(text))) if text.len() <= grant.limit => result,
+        Ok(ServiceReply::Paste(Pasted::Text(_))) => Err(ServiceError::TooLarge),
+        Ok(ServiceReply::Paste(Pasted::Files(_))) if !grant.files => Err(ServiceError::Denied),
+        Ok(ServiceReply::Paste(Pasted::Files(files))) => {
+            let total: usize = files.iter().map(|f| f.data.len()).sum();
+            if files.is_empty() || files.len() > MAX_PASTED_FILES {
+                bad("not 1 to 16 files")
+            } else if total > grant.limit {
+                Err(ServiceError::TooLarge)
+            } else if !files.iter().all(|f| PastedFile::valid_name(&f.name)) {
+                bad("a file's name is not a plain name")
+            } else {
+                result
+            }
+        }
+        Ok(_) => bad("not a paste's answer"),
+    }
+}
+
+/// What a paste may carry: `files` as asked, kept only if `files_allowed`; a limit of at most
+/// [`MAX_PASTE`].
+pub(crate) fn paste_grant(files: bool, limit: usize, files_allowed: bool) -> PasteGrant {
+    PasteGrant {
+        files: files && files_allowed,
+        limit: limit.min(MAX_PASTE),
+    }
 }
 
 /// The requests waiting for an answer, from the executable or the user.

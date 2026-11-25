@@ -17,8 +17,8 @@ use sighurt_api::input::{
 };
 use sighurt_api::semantic::{NodeId, SemanticAction};
 use sighurt_api::services::{
-    ClipboardData, DownloadSource, Permission, Selection, Service, ServiceError, ServiceReply,
-    ServiceRequest,
+    ClipboardData, DownloadSource, Pasted, PastedFile, Permission, Selection, Service,
+    ServiceError, ServiceReply, ServiceRequest, MAX_PASTE,
 };
 use sighurt_core::config::{Config, ConfigError};
 use sighurt_core::navigation::RETAINED_VIEWS;
@@ -2109,6 +2109,223 @@ fn services_need_activation_and_fail_closed() {
         answers(&last, view)[..],
         [(_, Err(ServiceError::Denied))]
     ));
+}
+
+/// What the core let a paste carry, if it let it go on: `(files, limit)`.
+fn paste_granted(effects: &[Effect]) -> Option<(bool, usize)> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Service {
+            service: Service::Paste { files, limit, .. },
+            ..
+        } => Some((*files, *limit)),
+        _ => None,
+    })
+}
+
+fn paste(limit: usize) -> Service {
+    Service::Paste {
+        selection: Selection::Clipboard,
+        limit,
+        files: true,
+    }
+}
+
+#[test]
+fn a_paste_carries_files_only_after_a_fresh_key_in_the_page_in_front() {
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/"]);
+    b.apply(command("tab.select 2"));
+    let view = b.shown();
+    let ctrl_v = || press(47, "v", CTRL);
+    // Nothing without activation.
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert!(matches!(
+        answers(&effects, view)[..],
+        [(_, Err(ServiceError::Denied))]
+    ));
+    // A key press delivered to the page: files, at most `MAX_PASTE` whatever is asked.
+    b.key(ctrl_v());
+    let (_, effects) = b.request(view, paste(usize::MAX));
+    assert_eq!(paste_granted(&effects), Some((true, MAX_PASTE)));
+    // Used up.
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert!(matches!(
+        answers(&effects, view)[..],
+        [(_, Err(ServiceError::Denied))]
+    ));
+    // A click is activation, but not a key: text.
+    b.click(view, PointerButton::Left, ButtonState::Pressed);
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((false, MAX_PASTE)));
+    // A key two seconds old: text.
+    b.key(ctrl_v());
+    b.tick(Duration::from_secs(2));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((false, MAX_PASTE)));
+    b.key(ctrl_v());
+    b.tick(Duration::from_millis(1999));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((true, MAX_PASTE)));
+    // The chrome has the keyboard: text.
+    b.key(ctrl_v());
+    b.apply(command("location.focus"));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((false, MAX_PASTE)));
+    b.click(view, PointerButton::Left, ButtonState::Pressed);
+    // The window lost the keyboard: text.
+    b.key(ctrl_v());
+    b.update(BrowserEvent::Keyboard {
+        event: InputEvent {
+            seat: b.seat,
+            kind: InputKind::Focus(FocusEvent::Deactivated),
+        },
+        at: b.now,
+    });
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((false, MAX_PASTE)));
+    b.update(BrowserEvent::Keyboard {
+        event: InputEvent {
+            seat: b.seat,
+            kind: InputKind::Focus(FocusEvent::Activated),
+        },
+        at: b.now,
+    });
+    // A tab in the background: its current document may ask, but for text only.
+    b.key(ctrl_v());
+    b.apply(command("tab.select 1"));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((false, MAX_PASTE)));
+    // A page-started read stays a read: it never asks for files.
+    b.apply(command("tab.select 2"));
+    b.key(ctrl_v());
+    let read = Service::ClipboardRead {
+        selection: Selection::Clipboard,
+        mime_types: vec!["text/plain".into()],
+        limit: 1 << 20,
+    };
+    let (_, effects) = b.request(view, read);
+    assert!(matches!(
+        &effects[..],
+        [Effect::Service {
+            service: Service::ClipboardRead { .. },
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn a_pastes_answer_is_checked_against_what_was_granted() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let file = |name: &str, size: usize| PastedFile {
+        name: name.into(),
+        mime_type: "image/png".into(),
+        data: vec![7; size],
+    };
+    let files = |list: Vec<PastedFile>| Ok(ServiceReply::Paste(Pasted::Files(list)));
+    let text = |text: &str| Ok(ServiceReply::Paste(Pasted::Text(text.into())));
+    // `files`: whether the request was granted files; what it is answered with; what the
+    // engine gets.
+    let cases: Vec<(
+        bool,
+        Result<ServiceReply, ServiceError>,
+        Result<(), ServiceError>,
+    )> = vec![
+        (true, files(vec![file("image.png", 50)]), Ok(())),
+        (true, text("hej"), Ok(())),
+        (false, text("hej"), Ok(())),
+        (
+            false,
+            files(vec![file("image.png", 1)]),
+            Err(ServiceError::Denied),
+        ),
+        (true, text(&"x".repeat(101)), Err(ServiceError::TooLarge)),
+        (
+            true,
+            files(vec![file("a", 60), file("b", 41)]),
+            Err(ServiceError::TooLarge),
+        ),
+        (
+            true,
+            files(vec![file("a", 1); 17]),
+            Err(ServiceError::Failed(String::new())),
+        ),
+        (
+            true,
+            files(Vec::new()),
+            Err(ServiceError::Failed(String::new())),
+        ),
+        (
+            true,
+            files(vec![file("../x", 1)]),
+            Err(ServiceError::Failed(String::new())),
+        ),
+        (
+            true,
+            files(vec![file("a\nb", 1)]),
+            Err(ServiceError::Failed(String::new())),
+        ),
+        (
+            true,
+            Ok(ServiceReply::Clipboard(ClipboardData {
+                mime_type: "text/plain".into(),
+                data: Vec::new(),
+            })),
+            Err(ServiceError::Failed(String::new())),
+        ),
+        (
+            true,
+            Err(ServiceError::Cancelled),
+            Err(ServiceError::Cancelled),
+        ),
+    ];
+    let limit = 100;
+    for (granted, answer, wanted) in cases {
+        if granted {
+            b.key(press(47, "v", CTRL));
+        } else {
+            b.click(view, PointerButton::Left, ButtonState::Pressed);
+        }
+        let (request, effects) = b.request(view, paste(limit));
+        assert_eq!(paste_granted(&effects), Some((granted, limit)));
+        let effects = b.update(BrowserEvent::ServiceDone {
+            request,
+            result: answer.clone(),
+        });
+        let got = answers(&effects, view);
+        assert_eq!(got.len(), 1, "{answer:?}");
+        match (&got[0].1, &wanted) {
+            (Ok(reply), Ok(())) => assert_eq!(Ok(reply.clone()), answer),
+            (Err(ServiceError::Failed(_)), Err(ServiceError::Failed(_))) => {}
+            (got, wanted) => assert_eq!(
+                got.as_ref().map(|_| ()),
+                wanted.as_ref().copied(),
+                "{answer:?}"
+            ),
+        }
+        let told = notices(&effects);
+        match (&answer, &wanted) {
+            (Ok(ServiceReply::Paste(Pasted::Files(_))), Ok(())) => {
+                assert_eq!(told, ["Pasted image.png (50 bytes) into a.test"])
+            }
+            _ => assert!(told.is_empty(), "{told:?}"),
+        }
+    }
+    // Several files are counted; a replaced document gets nothing.
+    b.key(press(47, "v", CTRL));
+    let (request, _) = b.request(view, paste(MAX_PASTE));
+    let effects = b.update(BrowserEvent::ServiceDone {
+        request,
+        result: files(vec![file("a", 1 << 20), file("b", 1 << 19), file("c", 1)]),
+    });
+    assert_eq!(notices(&effects), ["Pasted 3 files (1.5 MiB) into a.test"]);
+    b.key(press(47, "v", CTRL));
+    let (request, _) = b.request(view, paste(MAX_PASTE));
+    b.apply(command("page.open https://c.test/"));
+    let effects = b.update(BrowserEvent::ServiceDone {
+        request,
+        result: files(vec![file("image.png", 1)]),
+    });
+    assert!(answers(&effects, view).is_empty() && notices(&effects).is_empty());
 }
 
 #[test]

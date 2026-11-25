@@ -80,8 +80,8 @@ use sighurt_api::input::{
 use sighurt_api::keymap::{Browser, KeyBinding, KeyContext, Keys, TabInfo};
 use sighurt_api::semantic::SemanticAction;
 use sighurt_api::services::{
-    PageGrant, PageRequest, Permission, PtyProgram, Service, ServiceError, ServiceReply,
-    ServiceRequest, ServiceResult,
+    PageGrant, PageRequest, Pasted, PastedFile, Permission, PtyProgram, Service, ServiceError,
+    ServiceReply, ServiceRequest, ServiceResult,
 };
 use sighurt_api::settings::Table;
 use sighurt_api::ui::Interface;
@@ -94,7 +94,7 @@ use crate::navigation::{
     NavigationKind, Record, Segment, Switch, SwitchInto, MAX_SEGMENTS, RETAINED_VIEWS,
 };
 use crate::permissions::{
-    self, Pending, Pty, PtyState, Ptys, Requests, Requirement, MAX_PENDING_REQUESTS,
+    self, Pending, Pty, PtyState, Ptys, Requests, Requirement, MAX_PENDING_REQUESTS, PASTE_KEYS,
 };
 use crate::router::{self, Route, PAGE_ENGINE};
 use crate::session::{self, Session, SessionSegment, SessionTab};
@@ -741,6 +741,13 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
         BrowserEvent::ServiceDone { request, result } => {
             if let Some(pending) = state.requests.remove(request) {
                 if state.is_document(pending.view, pending.document) {
+                    let result = match pending.paste {
+                        Some(grant) => permissions::check_paste(grant, result),
+                        None => result,
+                    };
+                    if let Ok(ServiceReply::Paste(Pasted::Files(files))) = &result {
+                        state.pasted(pending.view, files, &mut fx);
+                    }
                     fx.push(answer(pending.view, request, result));
                 }
             }
@@ -785,6 +792,16 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
 fn page_origin(url: Option<&str>) -> Option<String> {
     let origin = url::Url::parse(url?).ok()?.origin();
     origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+/// `bytes` for a person: "512 bytes", "212 KiB", "1.4 MiB".
+fn size_text(bytes: usize) -> String {
+    const KIB: usize = 1024;
+    match bytes {
+        b if b < KIB => format!("{b} bytes"),
+        b if b < KIB * KIB => format!("{} KiB", b.div_ceil(KIB)),
+        b => format!("{:.1} MiB", b as f64 / (KIB * KIB) as f64),
+    }
 }
 
 /// The answer to `request`, for `view`'s engine.
@@ -2425,6 +2442,7 @@ impl BrowserState {
             view.document = Some(document);
             view.answers.clear();
             view.activation = None;
+            view.keyed = None;
             view.launch = None;
             view.link = None;
             view.hovered = None;
@@ -2767,6 +2785,22 @@ impl BrowserState {
             return fx.push(refuse(ServiceError::Denied));
         }
         let origin = origin.and_then(bounded);
+        // A paste carries files only for the page in front, with the keyboard, in a window
+        // that has it, when the activation it uses up is a key press delivered to this
+        // document at most `PASTE_KEYS` ago; otherwise it is a text paste.
+        let paste = match &service {
+            Service::Paste { files, limit, .. } => {
+                let v = &self.views[&view];
+                let keyed = v.keyed == Some(document)
+                    && v.activation
+                        .is_some_and(|key| at.saturating_duration_since(key) < PASTE_KEYS);
+                let front = tab == self.active
+                    && self.focused_view() == Some(view)
+                    && self.window_focused();
+                Some(permissions::paste_grant(*files, *limit, keyed && front))
+            }
+            _ => None,
+        };
         let v = self.views.get_mut(&view).expect("checked above");
         let allowed = match permissions::requirement(&service) {
             Requirement::Refused => false,
@@ -2802,6 +2836,7 @@ impl BrowserState {
                             document,
                             origin,
                             prompt: Some(permission),
+                            paste: None,
                         };
                         self.requests.insert(id, pending);
                     }
@@ -2848,11 +2883,21 @@ impl BrowserState {
                 service,
             });
         }
+        // The engine's request goes on as the core granted it.
+        let service = match (service, paste) {
+            (Service::Paste { selection, .. }, Some(grant)) => Service::Paste {
+                selection,
+                limit: grant.limit,
+                files: grant.files,
+            },
+            (service, _) => service,
+        };
         let pending = Pending {
             view,
             document,
             origin,
             prompt: None,
+            paste,
         };
         self.requests.insert(id, pending);
         fx.push(Effect::Service {
@@ -2888,6 +2933,26 @@ impl BrowserState {
             }
             _ => true,
         }
+    }
+
+    /// Files a paste hands `view`'s page: the user is told, since they leave the machine.
+    fn pasted(&self, view: ViewId, files: &[PastedFile], fx: &mut Fx) {
+        let v = &self.views[&view];
+        let size = size_text(files.iter().map(|f| f.data.len()).sum());
+        let what = match files {
+            [file] => format!("{} ({size})", file.name),
+            _ => format!("{} files ({size})", files.len()),
+        };
+        let host = v
+            .url
+            .as_deref()
+            .and_then(|url| url::Url::parse(url).ok())
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_else(|| "the page".into());
+        fx.push(Effect::Notice {
+            tab: Some(v.tab),
+            message: format!("Pasted {what} into {host}"),
+        });
     }
 
     fn permission_answered(&mut self, request: RequestId, allow: bool, fx: &mut Fx) {
@@ -3065,10 +3130,7 @@ impl BrowserState {
             Some(view) if went.is_some_and(|v| v != Some(view)) => {}
             Some(view) => {
                 if matches!(&event.kind, InputKind::Key(key) if key.state == ButtonState::Pressed) {
-                    self.views
-                        .get_mut(&view)
-                        .expect("shown")
-                        .activated(at, None);
+                    self.views.get_mut(&view).expect("shown").key_activated(at);
                 }
                 // Only a fresh press that came here, and stayed, may start a program.
                 if origin.is_some_and(|o| Some(o) == self.keyboard_document()) {
@@ -3227,10 +3289,7 @@ impl BrowserState {
         at: Instant,
     ) {
         if let (Command::PageSendKey(_), Some(view)) = (command, self.focused_view()) {
-            self.views
-                .get_mut(&view)
-                .expect("shown")
-                .activated(at, None);
+            self.views.get_mut(&view).expect("shown").key_activated(at);
             if origin.is_some_and(|o| Some(o) == self.keyboard_document()) {
                 self.launch_activated(view, at);
             }

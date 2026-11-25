@@ -216,6 +216,9 @@ pub struct View {
     pub(crate) navigations: Navigations,
     /// When the user last clicked or pressed a key in it, unless used up.
     pub(crate) activation: Option<Instant>,
+    /// The document a key press delivered to it was for, when [`Self::activation`] is that key
+    /// press (`None` when it is a click, or none): what lets a paste carry files.
+    pub(crate) keyed: Option<DocumentGeneration>,
     /// When the user last pressed a key afresh in it or clicked it while its document ran no
     /// program, unless used up: what lets an internal page start one (`PtyOpen`). A repeat
     /// never sets it, nor a key that a command of its own took there from another page.
@@ -263,6 +266,7 @@ impl View {
             history: EngineHistory::default(),
             navigations: Navigations::default(),
             activation: None,
+            keyed: None,
             launch: None,
             link: None,
             hovered: None,
@@ -278,7 +282,15 @@ impl View {
     /// `at`.
     pub(crate) fn activated(&mut self, at: Instant, link: Option<String>) {
         self.activation = Some(at);
+        self.keyed = None;
         self.link = link;
+    }
+
+    /// A key press was delivered to its page at `at`: activation, as [`Self::activated`] with
+    /// no link, that a paste of files may use ([`Self::keyed`]).
+    pub(crate) fn key_activated(&mut self, at: Instant) {
+        self.activated(at, None);
+        self.keyed = self.document;
     }
 
     /// When the user last clicked or pressed a key in it, if they did.

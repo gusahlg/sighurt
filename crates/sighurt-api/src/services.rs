@@ -62,6 +62,19 @@ pub enum Service {
         /// transfer is abandoned with [`ServiceError::TooLarge`].
         limit: usize,
     },
+    /// The user pressed the engine's paste key in the page: what the clipboard gives a paste.
+    /// Answered with [`ServiceReply::Paste`]. Only the adapter that saw its engine's paste key
+    /// arrive asks for it (never for a read its engine makes by itself, which is
+    /// [`Service::ClipboardRead`]), and files never answer anything else.
+    Paste {
+        /// Which clipboard.
+        selection: Selection,
+        /// The most bytes of text, or of all files together (at most [`MAX_PASTE`]).
+        limit: usize,
+        /// Whether files may answer. The adapter sets it; the core clears it when its own
+        /// conditions do not hold, and the paste is then text.
+        files: bool,
+    },
     /// Replace the clipboard's contents with `items`, one per MIME type offered. Answered with
     /// [`ServiceReply::Done`], or [`ServiceError::TooLarge`] beyond the host's cap.
     ClipboardWrite {
@@ -272,6 +285,49 @@ pub struct ClipboardData {
     pub data: Vec<u8>,
 }
 
+/// The most bytes one paste carries: its text, or all of its files together.
+pub const MAX_PASTE: usize = 16 << 20;
+
+/// The most files one paste carries.
+pub const MAX_PASTED_FILES: usize = 16;
+
+/// The most bytes of a pasted file's name.
+pub const MAX_PASTED_NAME: usize = 255;
+
+/// What a paste carries: files or text, never both.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Pasted {
+    /// The clipboard's text.
+    Text(String),
+    /// A picture from the clipboard, or the copied files: 1 to [`MAX_PASTED_FILES`].
+    Files(Vec<PastedFile>),
+}
+
+/// One file a paste hands a page. The engine never sees a path and reads no file.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PastedFile {
+    /// A file name, never a path ([`PastedFile::valid_name`]).
+    pub name: String,
+    /// Its type, such as "image/png".
+    pub mime_type: String,
+    /// Its content.
+    pub data: Vec<u8>,
+}
+
+impl PastedFile {
+    /// Whether `name` may name a pasted file: not empty, not `.` or `..`, no path separator
+    /// (`/` or `\`), no control character, at most [`MAX_PASTED_NAME`] bytes.
+    pub fn valid_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= MAX_PASTED_NAME
+            && name != "."
+            && name != ".."
+            && !name
+                .chars()
+                .any(|c| c == '/' || c == '\\' || c.is_control())
+    }
+}
+
 /// What a download saves.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DownloadSource {
@@ -318,6 +374,8 @@ pub enum ServiceReply {
     /// Files or a folder the user picked. The engine decides what its content may see of them:
     /// the Wasm engine hands guests opaque handles, never paths.
     Files(Vec<PathBuf>),
+    /// What a paste carries ([`Service::Paste`]).
+    Paste(Pasted),
     /// Text an internal page asked for ([`PageRequest`]).
     Text(String),
     /// The terminal an internal page started runs ([`PageRequest::PtyOpen`]): its session.
@@ -358,3 +416,40 @@ impl fmt::Display for ServiceError {
 }
 
 impl std::error::Error for ServiceError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_file_names_are_names_never_paths() {
+        for name in [
+            "image.png",
+            "räksmörgås.txt",
+            ".hidden",
+            "...",
+            "a b",
+            &"a".repeat(255),
+        ] {
+            assert!(PastedFile::valid_name(name), "{name:?}");
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "/etc/passwd",
+            "a\\b",
+            "a\nb",
+            "a\u{0}b",
+            "\u{85}",
+            &"a".repeat(256),
+            // 128 two-byte characters are 256 bytes.
+            &"ä".repeat(128),
+        ] {
+            assert!(!PastedFile::valid_name(name), "{name:?}");
+        }
+        assert_eq!(MAX_PASTE, 16 * 1024 * 1024);
+        assert_eq!(MAX_PASTED_FILES, 16);
+    }
+}
