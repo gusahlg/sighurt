@@ -80,15 +80,22 @@ Engines report what pages do as events, and the browser core decides. Everything
 - The clipboard, file pickers and handing a URL to the desktop need a click or key press in the page. Only URLs `sig` doesn't open itself go to the desktop (`mailto:`, an app's own scheme), and never one that makes the desktop mount a share or connect to another machine, perhaps with credentials it keeps (`smb:`, `nfs:`, `sftp:`, `ftp:`, `dav:`, `ssh:`, `telnet:`, `vnc:`, `rdp:`, GVfs's `admin:` and the like). Camera, microphone, location and screen capture need the user's answer. A request acts for one document and is dropped when that document goes. `sig` has no permission prompt yet, so those requests are refused, and anything it doesn't know is refused too. It has no file dialog either: a page's file chooser is answered by the user typing a path (below).
 - Password fields go to the input method marked sensitive and hidden, without their text.
 - A file chooser (`<input type=file>`) is held by the core, not performed: only for the page the
-  front tab shows, in a window with the keyboard, after a click in it (a page in a background tab
-  or in an unfocused window is cancelled and cannot take the address line), and the user types the
+  front tab shows, while the page has the keyboard in a window that has it, after a key press or a
+  click in it within 5 seconds (a page in a background tab, in an unfocused window, or firing
+  while the user types in the line is cancelled and cannot take the address line; the chooser
+  ends the page's element fullscreen), and the user types the
   path (`file.choose <path>`, `~` or absolute) in the line, so the page chooses nothing and never
   sees the path, only what its engine makes of the file. `sig` checks that the path names an
   existing regular file (a folder for a folder request) with a `stat` that opens nothing, then
   gives the engine the path, which opens the file itself: there is no staging copy, so a local
   process that can swap files under the user's directories between the check and the open is
-  outside what `sig` defends against. Escape, doing anything else, a replaced document, a closed
-  view or a tab leaving the front cancels the request; a refused path leaves it pending.
+  outside what `sig` defends against. Paths with control characters or that are not UTF-8 are
+  refused, since engines read paths as text. The `stat` runs on the owner thread, so a path on a
+  mount that does not answer blocks `sig` meanwhile. Escape leaves the line, and the request ends
+  with the next key or click delivered to the page or the next command that is not
+  `file.choose` (until then `file.choose` still answers it); a click in the page, a replaced
+  document, a closed view or a tab leaving the front cancels it at once; a refused path leaves it
+  pending. The notice names the page's host: Servo does not tell which frame's field asked.
 - A paste may hand a page files (a picture on the clipboard, or copied files, which `sig` reads
   itself): only when the engine's own paste key was pressed in the page in front, with the
   keyboard, in a focused window, at most 2 seconds before, and the user is told what was pasted

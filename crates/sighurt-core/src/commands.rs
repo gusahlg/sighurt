@@ -115,7 +115,10 @@ impl BrowserState {
         if self.tabs.is_empty() {
             return;
         }
-        if !matches!(command, Command::FileChoose(_) | Command::Custom(_)) {
+        if !matches!(
+            command,
+            Command::FileChoose(_) | Command::Custom(_) | Command::LocationFocus(_)
+        ) {
             self.dismiss_choice(fx);
         }
         match command {

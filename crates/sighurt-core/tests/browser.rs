@@ -5222,3 +5222,116 @@ fn a_page_with_a_chooser_open_stays_focused_in_its_engine_while_the_line_has_the
     let effects = b.apply(command("tab.next"));
     assert!(blurs(&effects, view), "{effects:?}");
 }
+
+/// A request for a file from `origin`, after a click in `view`.
+fn asks_for_a_file_as(
+    b: &mut Harness,
+    view: ViewId,
+    origin: Option<&str>,
+) -> (RequestId, Vec<Effect>) {
+    b.click(view, PointerButton::Left, ButtonState::Pressed);
+    let id = RequestId::next();
+    let request = ServiceRequest {
+        id,
+        view,
+        document: b.document(view),
+        origin: origin.map(str::to_owned),
+        service: pick(PickMode::OpenFile),
+    };
+    (id, b.engine(EngineEvent::ServiceRequested(request)))
+}
+
+#[test]
+fn a_request_while_the_line_has_the_keyboard_is_cancelled_and_leaves_its_text() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    b.click(view, PointerButton::Left, ButtonState::Pressed);
+    // The user is typing an address: a page's timer opens the chooser.
+    b.apply(command("location.focus"));
+    let (request, effects) = b.request(view, pick(PickMode::OpenFile));
+    assert!(cancelled(&effects, view, request), "{effects:?}");
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::LineText(_))),
+        "{effects:?}"
+    );
+    assert!(notices(&effects).is_empty());
+    assert_eq!(b.state.focus(), KeyboardFocus::Chrome);
+}
+
+#[test]
+fn a_key_press_in_the_page_activates_the_chooser_too() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    // A keyboard user presses Enter on the file button.
+    b.key(press(28, "Enter", Modifiers::default()));
+    let (_, effects) = b.request(view, pick(PickMode::OpenFile));
+    assert!(
+        effects.iter().any(|e| matches!(e, Effect::LineText(_))),
+        "{effects:?}"
+    );
+    assert_eq!(b.state.focus(), KeyboardFocus::Chrome);
+}
+
+#[test]
+fn the_notice_names_the_asking_frames_origin_when_there_is_one() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let (_, effects) = asks_for_a_file_as(&mut b, view, Some("https://ads.example:8443"));
+    assert_eq!(
+        notices(&effects),
+        ["ads.example asks for a file: type its path, Enter"]
+    );
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let (_, effects) = asks_for_a_file_as(&mut b, view, None);
+    assert_eq!(
+        notices(&effects),
+        ["a.test asks for a file: type its path, Enter"]
+    );
+}
+
+#[test]
+fn the_keyboard_going_to_the_chrome_opens_a_closed_choice_again() {
+    // Escape, then `location.focus :`, then `file.choose` answers.
+    let (mut b, _, request) = choosing();
+    focus_page(&mut b);
+    let effects = b.update(command("location.focus :"));
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::CancelService(_))),
+        "{effects:?}"
+    );
+    focus_page(&mut b);
+    let effects = b.update(command("file.choose /tmp/x"));
+    assert_eq!(chosen(&effects), [(request, PickMode::OpenFile, "/tmp/x")]);
+    // Escape, a click on the address bar (the chrome's own Focus), an address typed and
+    // submitted: that is another command, and it cancels at its submit.
+    let (mut b, view, request) = choosing();
+    focus_page(&mut b);
+    let effects = b.update(BrowserEvent::Focus(KeyboardFocus::Chrome));
+    assert!(answers(&effects, view).is_empty(), "{effects:?}");
+    focus_page(&mut b);
+    let effects = b.update(command("page.open https://c.test/"));
+    assert!(cancelled(&effects, view, request), "{effects:?}");
+}
+
+#[test]
+fn a_request_withdrawn_while_the_line_is_open_says_so_and_closes_the_line() {
+    let (mut b, view, request) = choosing();
+    let effects = b.engine(EngineEvent::ServiceCancelled { view, request });
+    assert_eq!(notices(&effects), ["a.test no longer asks for a file"]);
+    assert!(
+        effects.contains(&Effect::Focus(KeyboardFocus::Page)),
+        "{effects:?}"
+    );
+    assert_eq!(b.state.focus(), KeyboardFocus::Page);
+    // Closed (after Escape): forgotten without a word.
+    let (mut b, view, request) = choosing();
+    focus_page(&mut b);
+    let effects = b.engine(EngineEvent::ServiceCancelled { view, request });
+    assert!(notices(&effects).is_empty(), "{effects:?}");
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Focus(_))));
+    let effects = b.update(command("file.choose /tmp/x"));
+    assert!(chosen(&effects).is_empty());
+}

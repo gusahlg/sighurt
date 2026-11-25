@@ -816,10 +816,18 @@ window and in the terminal. Click the field: `sig` opens the address line holdin
 (`~` is your home directory, as in `~/Pictures/shot.png`; anything else must be absolute) and
 press Enter: the page gets that file, or, if it asked for a folder, that folder. A path that
 does not exist, is a folder where a file is wanted (or the other way round), is a pipe or device,
-or is relative is refused with a notice, and the line opens again holding what you typed. Escape,
-a click or a key in the page, or any other command cancels the request, and so do switching
-tabs, the page navigating and closing it. Only the page in front, in a window with the keyboard,
-can open the line, and only after your click in it.
+or is relative, has control characters or is not valid UTF-8 is refused with a notice, and the
+line opens again holding what you typed.
+
+Escape leaves the line, but the page's request ends only with the next thing you do in the page
+(a key or a click delivered to it) or the next command that is not `file.choose`; until then
+`:file.choose <path>` still answers it, and pressing `:` or Ctrl+L (or clicking the address bar)
+opens the line for it again. A click in the page cancels it at once, and so do switching tabs,
+the page navigating and closing it. A page that withdraws its request while you type the path
+is told with a notice and the line closes. Only the page in front, with the keyboard, in a
+window with the keyboard, can open the line, and only after a key press or a click in it
+(within 5 seconds; a keyboard user opens a file button with Enter), so a page's timer can't take
+the line from you. A page in element fullscreen leaves it when its chooser opens.
 
 `file.choose <path>` is an ordinary command, so a key or an alias can run it (`:file.choose` with
 the path is what the line does). With no chooser open it is a notice. Known limits:
@@ -831,7 +839,13 @@ the path is what the line does). With no chooser open it is a notice. Known limi
 - The page's accepted types (`accept=`) are not checked by `sig`; the engine is given the path
   as typed and opens it itself.
 - A path is the line's text trimmed, so a name that begins or ends with a space can't be chosen.
-- CEF, Ladybird, NetSurf and Wasm pages ask the same way, with what their engines support.
+- Ladybird and NetSurf pages ask the same way. CEF cancels its own dialogs and Wasm pages have
+  their own picker: neither sends a file chooser.
+- The notice names the page's host, or the asking frame's origin where the engine gives one
+  (WPE WebKit and Servo do not for a chooser), so a file field in a frame of another site is
+  named as the page's site.
+- `sig` checks the path with a `stat` on its main thread: a path on a mount that does not
+  answer blocks `sig` while it is checked, as it would a shell.
 
 ### The terminal page
 

@@ -720,8 +720,12 @@ const MAX_CHOSEN_PATH: usize = 4096;
 /// nothing, so a named pipe or a device is refused without blocking. The engine opens the path
 /// itself; nothing is copied. `Err` says why not, for the user.
 pub fn choose_path(mode: PickMode, typed: &str, home: Option<&Path>) -> Result<PathBuf, String> {
-    if typed.len() > MAX_CHOSEN_PATH || typed.contains('\0') {
-        return Err("That is not a usable path.".into());
+    if typed.len() > MAX_CHOSEN_PATH {
+        return Err("That path is too long.".into());
+    }
+    // A newline can come through a `[commands]` alias; engines join paths with one.
+    if typed.chars().any(char::is_control) {
+        return Err("A path can't hold control characters.".into());
     }
     let path = match typed.strip_prefix('~') {
         Some("") => home.map(Path::to_path_buf),
@@ -736,6 +740,11 @@ pub fn choose_path(mode: PickMode, typed: &str, home: Option<&Path>) -> Result<P
         return Err(format!(
             "{typed} is not an absolute path (start it with / or ~/)."
         ));
+    }
+    // Engines take paths as text (WebKit and Ladybird through UTF-8): never one they would
+    // read as another file.
+    if path.to_str().is_none() {
+        return Err("That path is not valid UTF-8.".into());
     }
     let meta = std::fs::metadata(&path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => format!("{typed} does not exist."),
@@ -1870,6 +1879,17 @@ mod paste_tests {
         // Silly input is refused, not passed on.
         assert!(file_mode(&"a".repeat(5000)).is_err());
         assert!(file_mode("/tmp/a\0b").is_err());
+        assert!(file_mode("/tmp/a\nb").unwrap_err().contains("control"));
+        assert!(file_mode("/tmp/a\tb").unwrap_err().contains("control"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_that_is_not_utf8_gives_no_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let home = Path::new(std::ffi::OsStr::from_bytes(b"/home/\xffu"));
+        let error = choose_path(PickMode::OpenFile, "~/x", Some(home)).unwrap_err();
+        assert!(error.contains("UTF-8"), "{error}");
     }
 
     #[cfg(unix)]

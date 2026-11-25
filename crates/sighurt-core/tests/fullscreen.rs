@@ -813,3 +813,31 @@ fn an_escape_that_passes_after_its_commands_still_leaves_a_pages_fullscreen() {
         assert!(delivered(&h.key(release), view), "{keymap}");
     }
 }
+
+#[test]
+fn a_file_chooser_ends_the_pages_fullscreen_first() {
+    use sighurt_api::ids::RequestId;
+    use sighurt_api::services::{PickMode, Service, ServiceRequest};
+    let mut h = Harness::window(&["https://a.test/"]);
+    let view = h.shown();
+    h.enter_page_fullscreen();
+    // The click that entered fullscreen is still an activation (fullscreen used it up, so click).
+    h.click();
+    let request = ServiceRequest {
+        id: RequestId::next(),
+        view,
+        document: h.document(view),
+        origin: None,
+        service: Service::PickFiles {
+            mode: PickMode::OpenFile,
+            filters: Vec::new(),
+        },
+    };
+    let effects = h.engine(EngineEvent::ServiceRequested(request));
+    assert!(
+        effects.iter().any(|e| matches!(e, Effect::LineText(_))),
+        "{effects:?}"
+    );
+    assert_eq!(exits(&effects, view), 1, "{effects:?}");
+    assert!(h.fullscreen().page.is_none());
+}
