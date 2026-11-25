@@ -2225,11 +2225,12 @@ fn a_pastes_answer_is_checked_against_what_was_granted() {
     let text = |text: &str| Ok(ServiceReply::Paste(Pasted::Text(text.into())));
     // `files`: whether the request was granted files; what it is answered with; what the
     // engine gets.
-    let cases: Vec<(
+    type Case = (
         bool,
         Result<ServiceReply, ServiceError>,
         Result<(), ServiceError>,
-    )> = vec![
+    );
+    let cases: Vec<Case> = vec![
         (true, files(vec![file("image.png", 50)]), Ok(())),
         (true, text("hej"), Ok(())),
         (false, text("hej"), Ok(())),
