@@ -39,6 +39,8 @@ use sighurt_api::events::EngineEvent;
 use sighurt_api::geometry::Metrics;
 use sighurt_api::ids::{DocumentGeneration, LayoutEpoch, NavigationId, RequestId, ViewId};
 use sighurt_api::input::InputEvent;
+use sighurt_api::services::PastedFile;
+use sighurt_semantic::paste::Expect;
 use url::Url;
 
 use crate::delegate::{Delegate, PageNavigation};
@@ -62,30 +64,50 @@ pub(crate) enum Pending {
 pub(crate) const PASTE_TEXT_WAIT: Duration = Duration::from_secs(1);
 
 /// The view's paste (`Service::Paste`), from its paste key until its text is delivered or its
-/// second passes, or its files' script has answered. Paste keys pressed meanwhile start
-/// nothing. Dropped with its document.
+/// second passes, or its files' script has answered or run out of time
+/// ([`sighurt_semantic::paste::SCRIPT_WAIT`]). Paste keys pressed meanwhile start nothing.
+/// Dropped with its document.
 pub(crate) struct Paste {
-    /// The browser's request, until it is answered.
-    pub request: Option<RequestId>,
+    /// The browser's request.
+    pub request: RequestId,
+    /// The browser answered it.
+    pub answered: bool,
     /// The document it is for.
     pub document: DocumentGeneration,
+    /// The document the files may go to, as it was when the key started the paste: the origin
+    /// the request carried, or the URL of an opaque one. Never what the view shows later.
+    pub expect: Expect,
     /// The read Servo's own paste made (`get_text`), held for the answer.
     pub read: Option<StringRequest>,
     /// The text it was answered with, until Servo reads it or [`PASTE_TEXT_WAIT`] passes.
     pub text: Option<(String, Instant)>,
-    /// Its files' script runs.
-    pub script: bool,
+    /// Its files' script runs, until this time.
+    pub script: Option<Instant>,
 }
 
 impl Paste {
-    pub fn new(request: RequestId, document: DocumentGeneration) -> Self {
+    pub fn new(request: RequestId, document: DocumentGeneration, expect: Expect) -> Self {
         Self {
-            request: Some(request),
+            request,
+            answered: false,
             document,
+            expect,
             read: None,
             text: None,
-            script: false,
+            script: None,
         }
+    }
+
+    /// The script that gives `files` to the page, when `current`, the view's document now, is
+    /// still the one the paste was for; `None` (the files are dropped) otherwise. Whatever the
+    /// view's address says now, the script expects the document of the key.
+    pub fn files_script(
+        &self,
+        current: Option<DocumentGeneration>,
+        files: &[PastedFile],
+    ) -> Option<String> {
+        (current == Some(self.document))
+            .then(|| sighurt_semantic::paste::script(&self.expect, files))
     }
 
     /// Servo's own paste reads the clipboard: with the text if it is in, held while the
@@ -96,7 +118,7 @@ impl Paste {
             read.success(text);
             return true;
         }
-        if self.request.is_some() && self.read.is_none() {
+        if !self.answered && self.read.is_none() {
             self.read = Some(read);
         } else {
             read.failure("the paste carries no text".into());
@@ -517,5 +539,37 @@ impl<T: ServoTarget> View<T> {
             "file" => self.navigator.url().is_some_and(|u| u.starts_with("file:")),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The address the view shows changes between the key and the answer (a page's own
+    /// navigation whose `Started` Servo has not reported keeps the document): the files still
+    /// go only to the document of the key, which the script checks in the page.
+    #[test]
+    fn a_pastes_files_expect_the_document_of_its_key() {
+        let document = DocumentGeneration::next();
+        let expect = Expect::of(Some("https://a.test".into()), Some("https://a.test/chat"));
+        let paste = Paste::new(RequestId::next(), document, expect.unwrap());
+        let files = [PastedFile {
+            name: "image.png".into(),
+            mime_type: "image/png".into(),
+            data: b"png".to_vec(),
+        }];
+        let script = paste.files_script(Some(document), &files).unwrap();
+        assert!(
+            script.contains("location.origin !== \"https://a.test\")"),
+            "{script}"
+        );
+        assert!(!script.contains("b.test"));
+        // Another document gets nothing.
+        assert_eq!(
+            paste.files_script(Some(DocumentGeneration::next()), &files),
+            None
+        );
+        assert_eq!(paste.files_script(None, &files), None);
     }
 }

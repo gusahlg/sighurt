@@ -83,7 +83,7 @@ use sighurt_api::engine::{
     EngineCapabilities, EngineCommand, EngineError, EngineRuntime, EngineWaker, FindCommand,
     PresentOutcome, PumpStatus, ViewOptions,
 };
-use sighurt_api::events::{Cursor, EngineEvent, NavigationError, OpenDisposition};
+use sighurt_api::events::{Cursor, EngineEvent, NavigationError, OpenDisposition, PasteOutcome};
 use sighurt_api::geometry::{Metrics, SurfaceRect};
 use sighurt_api::ids::{LayoutEpoch, NavigationId, RequestId, ViewId};
 use sighurt_api::input::{
@@ -914,19 +914,23 @@ impl<T: WpeTarget> WpeRuntime<T> {
         let Some(page) = self.pages.get_mut(&view) else {
             return;
         };
-        // A paste's script answered: the page's paste is over, if it is still that one.
+        // A paste's script answered: the page's paste is over, if it is still that one, and the
+        // browser is told what became of the files. A late answer is dropped.
         if let Tag::Paste(document) = tag {
-            if page
+            let ours = page
                 .paste
                 .as_ref()
-                .is_some_and(|p| p.script && p.document == document)
-            {
+                .filter(|p| p.script.is_some() && p.document == document);
+            if let Some(request) = ours.map(|p| p.request) {
                 page.paste = None;
+                let outcome = sighurt_semantic::paste::outcome(result.as_deref());
+                log::debug!("wpe: paste {request:?}: {outcome:?}");
+                self.push(EngineEvent::PasteOutcome {
+                    view,
+                    request,
+                    outcome,
+                });
             }
-            let outcome = result
-                .as_deref()
-                .map(sighurt_semantic::paste::Outcome::parse);
-            log::debug!("wpe: a paste's files were handed to the page: {outcome:?}");
             return;
         }
         let current = page.navigator.document();
@@ -1035,14 +1039,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
                 None
             }
             ClipboardCall::Wanted if !page.reading_clipboard() => {
-                let service = Service::ClipboardRead {
-                    selection: Selection::Clipboard,
-                    mime_types: clipboard::TEXT
-                        .iter()
-                        .map(|t| t.to_string_lossy().into_owned())
-                        .collect(),
-                    limit: CLIPBOARD_LIMIT,
-                };
+                let service = page_read(false).expect("no paste in flight");
                 page.ask(vec![service], RequestKind::ClipboardRead)
             }
             ClipboardCall::Wanted => None,
@@ -1141,10 +1138,14 @@ impl<T: WpeTarget> WpeRuntime<T> {
         let Some(page) = self.pages.get_mut(&view) else {
             return;
         };
-        let Some(paste) = page.paste.as_mut().filter(|p| p.request == Some(request)) else {
+        let Some(paste) = page
+            .paste
+            .as_mut()
+            .filter(|p| p.request == request && !p.answered)
+        else {
             return;
         };
-        paste.request = None;
+        paste.answered = true;
         let wanted = paste.wanted;
         match &result {
             Ok(ServiceReply::Paste(Pasted::Files(files))) => {
@@ -1154,7 +1155,12 @@ impl<T: WpeTarget> WpeRuntime<T> {
                 )
             }
             Ok(_) => log::debug!("wpe: paste {request:?}: text (wanted: {wanted})"),
-            Err(error) => log::debug!("wpe: paste {request:?}: {error} (wanted: {wanted})"),
+            Err(error) => {
+                log::debug!(
+                    "wpe: paste {request:?}: {} (wanted: {wanted})",
+                    error.kind()
+                )
+            }
         }
         match result {
             Ok(ServiceReply::Paste(Pasted::Text(text))) => {
@@ -1175,27 +1181,35 @@ impl<T: WpeTarget> WpeRuntime<T> {
             }
             Ok(ServiceReply::Paste(Pasted::Files(files))) => {
                 let document = paste.document;
-                // The adapter's own check first; the script checks again, in the page.
-                let url = page.navigator.url().map(str::to_owned);
-                let (Some(url), true) = (url, page.navigator.document() == Some(document)) else {
-                    page.paste = None;
-                    return;
-                };
-                let origin = page.origin();
-                let expect = match &origin {
-                    Some(origin) => sighurt_semantic::paste::Expect::Origin(origin),
-                    None => sighurt_semantic::paste::Expect::Url(&url),
-                };
-                let script = sighurt_semantic::paste::script(expect, &files);
+                // The adapter's own check first; the script checks again, in the page, against
+                // the document of the key.
+                let script = paste.files_script(page.navigator.document(), &files);
                 drop(files);
                 let world = Some(crate::semantic::WORLD);
-                match run_script(page, &self.inbox, &script, world, Tag::Paste(document)) {
-                    Ok(()) => {
-                        if let Some(paste) = page.paste.as_mut() {
-                            paste.script = true;
+                let outcome = match script {
+                    None => Some(PasteOutcome::Gone),
+                    Some(script) => {
+                        match run_script(page, &self.inbox, &script, world, Tag::Paste(document)) {
+                            Ok(()) => None,
+                            Err(_) => Some(PasteOutcome::Failed),
                         }
                     }
-                    Err(_) => page.paste = None,
+                };
+                match outcome {
+                    None => {
+                        if let Some(paste) = page.paste.as_mut() {
+                            let until = Instant::now() + sighurt_semantic::paste::SCRIPT_WAIT;
+                            paste.script = Some(until);
+                        }
+                    }
+                    Some(outcome) => {
+                        page.paste = None;
+                        self.push(EngineEvent::PasteOutcome {
+                            view,
+                            request,
+                            outcome,
+                        });
+                    }
                 }
             }
             // An error, or no answer a paste takes: WebKit's paste stays empty.
@@ -1241,10 +1255,16 @@ impl<T: WpeTarget> WpeRuntime<T> {
                     limit: MAX_PASTE,
                     files: true,
                 };
-                if let Some(requests) = page.ask(vec![service], RequestKind::Paste) {
+                // The document the files may go to, as the request names it now.
+                let expect =
+                    sighurt_semantic::paste::Expect::of(page.origin(), page.navigator.url());
+                let requests = expect.and_then(|expect| {
+                    Some((expect, page.ask(vec![service], RequestKind::Paste)?))
+                });
+                if let Some((expect, requests)) = requests {
                     let first = &requests[0];
                     log::debug!("wpe: the paste key asks for paste {:?}", first.id);
-                    page.paste = Some(view::Paste::new(first.id, first.document));
+                    page.paste = Some(view::Paste::new(first.id, first.document, expect));
                     push_requests(&mut self.events, requests);
                 }
             }
@@ -1969,6 +1989,20 @@ fn cursor(name: &str) -> Cursor {
         .unwrap_or_default()
 }
 
+/// What WebKit's read of the clipboard (`Wanted`) asks the browser: with no paste in flight, a
+/// clipboard read of text, as it always was; with one, nothing (the read is held against the
+/// paste). A read is never a paste, so it never gets files.
+fn page_read(paste_in_flight: bool) -> Option<Service> {
+    (!paste_in_flight).then(|| Service::ClipboardRead {
+        selection: Selection::Clipboard,
+        mime_types: clipboard::TEXT
+            .iter()
+            .map(|t| t.to_string_lossy().into_owned())
+            .collect(),
+        limit: CLIPBOARD_LIMIT,
+    })
+}
+
 /// Evaluates `script` in `page`'s main frame, in the isolated `world` if one is named (the main
 /// world otherwise). The result comes back as a note tagged `tag`; nothing waits for it.
 fn run_script<T: WpeTarget>(
@@ -2410,11 +2444,30 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
             if let Some(clipboard) = self.platform.as_ref().and_then(|p| p.display.clipboard()) {
                 clipboard.expire();
             }
-            // A paste whose text WebKit did not read while it was granted is over.
+            // A paste whose text WebKit did not read while it was granted is over; one whose
+            // script did not answer in time too, and its files may not have arrived.
             for page in self.pages.values_mut() {
-                match page.paste.as_ref().and_then(|p| p.granted) {
-                    Some(until) if until <= now => page.paste = None,
-                    Some(until) => next = Some(next.map_or(until, |n| n.min(until))),
+                let due = page
+                    .paste
+                    .as_ref()
+                    .and_then(|p| match (p.granted, p.script) {
+                        (Some(until), _) => Some((until, None)),
+                        (None, Some(until)) => Some((until, Some(p.request))),
+                        (None, None) => None,
+                    });
+                match due {
+                    Some((until, request)) if until <= now => {
+                        page.paste = None;
+                        if let Some(request) = request {
+                            log::debug!("wpe: paste {request:?}: the script did not answer");
+                            self.events.push(EngineEvent::PasteOutcome {
+                                view: page.id,
+                                request,
+                                outcome: PasteOutcome::Failed,
+                            });
+                        }
+                    }
+                    Some((until, _)) => next = Some(next.map_or(until, |n| n.min(until))),
                     None => {}
                 }
             }
@@ -2522,6 +2575,19 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WebKit's read with no paste in flight is a clipboard read of text, never a paste; with
+    /// one in flight it asks nothing (it is held against the paste).
+    #[test]
+    fn a_read_is_never_a_paste() {
+        match page_read(false) {
+            Some(Service::ClipboardRead { mime_types, .. }) => {
+                assert_eq!(mime_types, ["text/plain;charset=utf-8", "text/plain"])
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(page_read(true), None);
+    }
 
     #[test]
     fn css_cursor_names_map_onto_the_apis() {

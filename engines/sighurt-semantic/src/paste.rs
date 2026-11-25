@@ -8,22 +8,55 @@
 //! and dispatches a `paste` `ClipboardEvent` (bubbling, cancelable, composed) holding it at the
 //! document's active element, through open shadow roots, or `document.body`. It returns
 //! [`Outcome::Claimed`] when the page cancelled the event, [`Outcome::Unclaimed`] otherwise. The
-//! event is a script's: `isTrusted` is false.
+//! event is a script's: `isTrusted` is false. [`outcome`] turns the script's result into what the
+//! adapter reports (`EngineEvent::PasteOutcome`); a script that has not answered within
+//! [`SCRIPT_WAIT`] is reported as failed.
+//!
+//! The expected document is taken when the paste key starts the paste: the origin the request
+//! carried, or, for an opaque origin, the URL (compared with `location.href`, since WebKit and
+//! Servo do not write an opaque origin alike).
 //!
 //! Owns: the script and its result's words. Must not own: running it, or deciding what a paste
 //! carries.
 
+use std::time::Duration;
+
+use sighurt_api::events::PasteOutcome;
 use sighurt_api::services::PastedFile;
 
 use crate::world::js_string_literal;
 
+/// How long an adapter waits for the script's answer before it reports the paste failed and
+/// lets the view paste again.
+pub const SCRIPT_WAIT: Duration = Duration::from_secs(10);
+
 /// The document a paste's script must find itself in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Expect<'a> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expect {
     /// A document of this origin, as `location.origin` writes it (`https://a.test`).
-    Origin(&'a str),
+    Origin(String),
     /// A document whose origin is opaque, at this URL (`location.href`).
-    Url(&'a str),
+    Url(String),
+}
+
+impl Expect {
+    /// The document of `origin` (a tuple origin, serialized), or, when it has none, of `url`.
+    pub fn of(origin: Option<String>, url: Option<&str>) -> Option<Self> {
+        origin
+            .map(Self::Origin)
+            .or_else(|| url.map(|url| Self::Url(url.to_owned())))
+    }
+}
+
+/// What the script's `result` says became of the files: its word, or [`PasteOutcome::Failed`]
+/// for an error or another value.
+pub fn outcome(result: Result<&str, &str>) -> PasteOutcome {
+    match result.ok().and_then(Outcome::parse) {
+        Some(Outcome::Claimed) => PasteOutcome::Claimed,
+        Some(Outcome::Unclaimed) => PasteOutcome::Unclaimed,
+        Some(Outcome::Gone) => PasteOutcome::Gone,
+        None => PasteOutcome::Failed,
+    }
 }
 
 /// What the script saw.
@@ -57,7 +90,7 @@ impl Outcome {
 
 /// The script that pastes `files` into the page, if it runs in the `expect`ed document. Its size
 /// is about four thirds of the files' bytes.
-pub fn script(expect: Expect<'_>, files: &[PastedFile]) -> String {
+pub fn script(expect: &Expect, files: &[PastedFile]) -> String {
     let bytes: usize = files.iter().map(|f| f.data.len()).sum();
     let mut script = String::with_capacity(bytes / 3 * 4 + 1024);
     script.push_str("(function () {\n");
@@ -169,7 +202,10 @@ mod tests {
 
     #[test]
     fn the_origin_is_checked_before_the_bytes() {
-        let source = super::script(Expect::Origin("https://a.test"), &[file("a.png", b"foo")]);
+        let source = super::script(
+            &Expect::Origin("https://a.test".into()),
+            &[file("a.png", b"foo")],
+        );
         let check = source
             .find("location.origin !== \"https://a.test\") return \"gone\"")
             .unwrap();
@@ -181,14 +217,14 @@ mod tests {
         );
         assert!(source.trim_end().ends_with("})()"));
         // An opaque origin: the URL is the document.
-        let source = super::script(Expect::Url("data:text/html,x"), &[]);
+        let source = super::script(&Expect::Url("data:text/html,x".into()), &[]);
         assert!(source.contains("if (location.href !== \"data:text/html,x\") return \"gone\""));
     }
 
     #[test]
     fn names_and_origins_cannot_break_out_of_their_strings() {
         let hostile = "\"); alert(1); (\"\u{2028}</script>\\";
-        let source = super::script(Expect::Origin(hostile), &[file(hostile, b"x")]);
+        let source = super::script(&Expect::Origin(hostile.into()), &[file(hostile, b"x")]);
         // Every quote of it is escaped.
         assert_eq!(
             source.matches("\"); alert(1)").count(),
@@ -203,10 +239,28 @@ mod tests {
     }
 
     #[test]
+    fn the_results_are_outcomes() {
+        assert_eq!(outcome(Ok("claimed")), PasteOutcome::Claimed);
+        assert_eq!(outcome(Ok("unclaimed")), PasteOutcome::Unclaimed);
+        assert_eq!(outcome(Ok("gone")), PasteOutcome::Gone);
+        assert_eq!(outcome(Ok("true")), PasteOutcome::Failed);
+        assert_eq!(outcome(Err("TypeError")), PasteOutcome::Failed);
+        assert_eq!(
+            Expect::of(Some("https://a.test".into()), Some("https://a.test/x")),
+            Some(Expect::Origin("https://a.test".into()))
+        );
+        assert_eq!(
+            Expect::of(None, Some("data:text/html,x")),
+            Some(Expect::Url("data:text/html,x".into()))
+        );
+        assert_eq!(Expect::of(None, None), None);
+    }
+
+    #[test]
     fn the_results_are_three_words() {
         for outcome in [Outcome::Gone, Outcome::Claimed, Outcome::Unclaimed] {
             assert_eq!(Outcome::parse(outcome.word()), Some(outcome));
-            let source = super::script(Expect::Origin("https://a.test"), &[]);
+            let source = super::script(&Expect::Origin("https://a.test".into()), &[]);
             assert!(source.contains(&format!("\"{}\"", outcome.word())));
         }
         assert_eq!(Outcome::parse("true"), None);

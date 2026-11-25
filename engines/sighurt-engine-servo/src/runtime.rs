@@ -29,8 +29,15 @@
 //! in flight asks the browser for `Service::Paste { files: true }`; the `get_text` Servo's own
 //! paste then makes is held against it ([`crate::view::Paste`]). Text answers that read (or one
 //! that comes within [`PASTE_TEXT_WAIT`]); files fail it (Servo's own paste carries only text)
-//! and reach the page through `sighurt_semantic::paste`'s script, in the document the paste was
-//! for. Any other read (a page's `readText`) is `ClipboardRead`: text.
+//! and reach the page through `sighurt_semantic::paste`'s script, in the document of the key (its
+//! origin, or its URL for an opaque origin, taken when the key started the paste). The view tells
+//! the browser what became of the files (`EngineEvent::PasteOutcome`): the script's answer,
+//! `Gone` when the document had changed, `Failed` when the script did not answer within
+//! `SCRIPT_WAIT`. A read with no paste in flight (a page's `readText`) is `ClipboardRead`: text.
+//! While a paste is in flight, the first read Servo makes is taken as its own paste's: a page's
+//! `readText` that comes before it (from a key listener or a timer) takes the paste's text, and
+//! Servo's own paste then gets none; text answered before any read waits 1 s for one. The user
+//! pressed the paste key in that page, so the text is what they pasted there.
 //!
 //! `Stop` cancels a navigation still queued or still waiting for the view's WebView (see
 //! [`crate::view`]), gives up on a top-level load that has shown no sign of life for
@@ -106,12 +113,15 @@ use sighurt_api::engine::{
     EngineCapabilities, EngineCommand, EngineError, EngineRuntime, EngineWaker, PresentOutcome,
     PumpStatus, ViewOptions,
 };
-use sighurt_api::events::{EngineEvent, HistoryEffect, NavigationError, OpenDisposition};
+use sighurt_api::events::{
+    EngineEvent, HistoryEffect, NavigationError, OpenDisposition, PasteOutcome,
+};
 use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, ViewId};
 use sighurt_api::services::{
     ClipboardData, Pasted, Permission, PickMode, Selection, Service, ServiceReply, ServiceRequest,
     ServiceResult, MAX_PASTE,
 };
+use sighurt_semantic::paste::Expect;
 use sighurt_wayland::TargetLease;
 use url::Url;
 
@@ -1118,21 +1128,13 @@ impl<T: ServoTarget> ServoRuntime<T> {
             }
             // The read of Servo's own paste, while the user's paste is under way, is held
             // against it. Any other read (a page's `readText`) is a clipboard read: text.
-            Note::ClipboardRead(request) => match view.paste.as_mut() {
-                Some(paste) => {
-                    if paste.read(request) {
+            Note::ClipboardRead(request) => match page_read(view.paste.is_some()) {
+                None => {
+                    if view.paste.as_mut().is_some_and(|paste| paste.read(request)) {
                         view.paste = None;
                     }
                 }
-                None => self.request(
-                    id,
-                    Service::ClipboardRead {
-                        selection: Selection::Clipboard,
-                        mime_types: vec![TEXT_PLAIN.into()],
-                        limit: CLIPBOARD_LIMIT,
-                    },
-                    Pending::ClipboardRead(request),
-                ),
+                Some(service) => self.request(id, service, Pending::ClipboardRead(request)),
             },
             Note::ClipboardWrite(text) => {
                 let items = text
@@ -1172,21 +1174,30 @@ impl<T: ServoTarget> ServoRuntime<T> {
     /// view that has since closed, or after semantics was turned off, is dropped. The action's
     /// script is not logged.
     fn semantic_done(&mut self, id: ViewId, tag: Tag, result: Result<String, String>) {
-        // A paste's script answered: the view's paste is over, if it is still that one.
+        // A paste's script answered: the view's paste is over, if it is still that one, and
+        // the browser is told what became of the files. A late answer (the paste ran out of
+        // time, or its document went) is dropped: that was reported already, or the core knows.
         if let Tag::Paste(document) = tag {
-            if let Some(view) = self.views.get_mut(&id) {
-                if view
-                    .paste
-                    .as_ref()
-                    .is_some_and(|p| p.script && p.document == document)
-                {
-                    view.paste = None;
-                }
+            let Some(view) = self.views.get_mut(&id) else {
+                return;
+            };
+            let ours = view
+                .paste
+                .as_ref()
+                .filter(|p| p.script.is_some() && p.document == document);
+            if let Some(request) = ours.map(|p| p.request) {
+                view.paste = None;
+                let outcome = sighurt_semantic::paste::outcome(result.as_deref());
+                log::debug!("servo: paste {request:?}: {outcome:?}");
+                push(
+                    &mut self.events,
+                    EngineEvent::PasteOutcome {
+                        view: id,
+                        request,
+                        outcome,
+                    },
+                );
             }
-            let outcome = result
-                .as_deref()
-                .map(sighurt_semantic::paste::Outcome::parse);
-            log::debug!("servo: a paste's files were handed to the page: {outcome:?}");
             return;
         }
         let delegate = Rc::clone(&self.delegate);
@@ -1605,11 +1616,16 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                         limit: MAX_PASTE,
                         files: true,
                     };
-                    if let Some((request, document)) =
-                        ask(view, &mut self.events, service, Pending::Paste)
-                    {
-                        log::debug!("servo: the paste key asks for paste {request:?}");
-                        view.paste = Some(Paste::new(request, document));
+                    // The document the files may go to, as the request names it now.
+                    let expect = Expect::of(view.origin(), view.navigator.url());
+                    let asked = expect.and_then(|expect| {
+                        let (request, document) =
+                            ask(view, &mut self.events, service, Pending::Paste)?;
+                        Some(Paste::new(request, document, expect))
+                    });
+                    if let Some(paste) = asked {
+                        log::debug!("servo: the paste key asks for paste {:?}", paste.request);
+                        view.paste = Some(paste);
                     }
                 }
                 let events = view.translate(&event);
@@ -1622,7 +1638,9 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                 let index = view.requests.iter().position(|(r, _)| *r == request);
                 if let Some(index) = index {
                     match view.requests.remove(index) {
-                        (_, Pending::Paste) => pasted(view, &delegate, request, result),
+                        (_, Pending::Paste) => {
+                            pasted(view, &mut self.events, &delegate, request, result)
+                        }
                         (_, pending) => resolve(pending, result),
                     }
                 }
@@ -1713,10 +1731,31 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                 }
             }
             for view in self.views.values_mut() {
-                // Text Servo's own paste did not read in time.
-                match view.paste.as_ref().and_then(|p| p.text.as_ref()) {
-                    Some((_, until)) if *until <= now => view.paste = None,
-                    Some((_, until)) => deadline = Some(deadline.map_or(*until, |d| d.min(*until))),
+                // Text Servo's own paste did not read in time; a script that did not answer in
+                // time: the paste is over, and its files may not have arrived.
+                let due = view.paste.as_ref().and_then(|p| match (&p.text, p.script) {
+                    (Some((_, until)), _) => Some((*until, None)),
+                    (None, Some(until)) => Some((until, Some(p.request))),
+                    (None, None) => None,
+                });
+                match due {
+                    Some((until, request)) if until <= now => {
+                        view.paste = None;
+                        if let Some(request) = request {
+                            log::debug!("servo: paste {request:?}: the script did not answer");
+                            let outcome = PasteOutcome::Failed;
+                            let view = view.id;
+                            push(
+                                &mut self.events,
+                                EngineEvent::PasteOutcome {
+                                    view,
+                                    request,
+                                    outcome,
+                                },
+                            );
+                        }
+                    }
+                    Some((until, _)) => deadline = Some(deadline.map_or(until, |d| d.min(until))),
                     None => {}
                 }
                 if let Some(given_up) = view.send_queued(now) {
@@ -2098,20 +2137,38 @@ fn ask<T: ServoTarget>(
     Some((request, document))
 }
 
+/// What a clipboard read Servo makes asks the browser: with no paste in flight, a clipboard read
+/// of text, as it always was; with one, nothing (the read is held against the paste). A read is
+/// never a paste, so it never gets files.
+fn page_read(paste_in_flight: bool) -> Option<Service> {
+    (!paste_in_flight).then(|| Service::ClipboardRead {
+        selection: Selection::Clipboard,
+        mime_types: vec![TEXT_PLAIN.into()],
+        limit: CLIPBOARD_LIMIT,
+    })
+}
+
 /// The user's paste in `view` was answered with `result`: text for Servo's own read (now, or
 /// when it comes within [`PASTE_TEXT_WAIT`]), or files through the paste script, in the
 /// document the paste was for. Servo's own read gets nothing then: its paste carries only
 /// text.
 fn pasted<T: ServoTarget>(
     view: &mut View<T>,
+    events: &mut Events,
     delegate: &Rc<Delegate>,
     request: RequestId,
     result: ServiceResult,
 ) {
-    let Some(paste) = view.paste.as_mut().filter(|p| p.request == Some(request)) else {
+    // The view's document now, for the adapter's own check of the files' document.
+    let current = view.document().filter(|_| !view.crashed);
+    let Some(paste) = view
+        .paste
+        .as_mut()
+        .filter(|p| p.request == request && !p.answered)
+    else {
         return;
     };
-    paste.request = None;
+    paste.answered = true;
     let held = paste.read.is_some();
     match &result {
         Ok(ServiceReply::Paste(Pasted::Files(files))) => {
@@ -2121,7 +2178,10 @@ fn pasted<T: ServoTarget>(
             )
         }
         Ok(_) => log::debug!("servo: paste {request:?}: text (read held: {held})"),
-        Err(error) => log::debug!("servo: paste {request:?}: {error} (read held: {held})"),
+        Err(error) => log::debug!(
+            "servo: paste {request:?}: {} (read held: {held})",
+            error.kind()
+        ),
     }
     match result {
         Ok(ServiceReply::Paste(Pasted::Text(text))) => match paste.read.take() {
@@ -2136,36 +2196,37 @@ fn pasted<T: ServoTarget>(
                 read.failure("the paste carries files".into());
             }
             let document = paste.document;
-            // The adapter's own check first; the script checks again, in the page's realm.
-            let url = view.navigator.url().map(str::to_owned);
-            let current = view.document() == Some(document) && !view.crashed;
-            let (Some(webview), Some(url), true) = (view.webview.as_ref(), url, current) else {
+            // The adapter's own check first; the script checks again, in the page's realm,
+            // against the document of the key.
+            let script = paste.files_script(current, &files);
+            drop(files);
+            let (Some(webview), Some(script)) = (view.webview.as_ref(), script) else {
                 view.paste = None;
+                let outcome = PasteOutcome::Gone;
+                let view = view.id;
+                push(
+                    events,
+                    EngineEvent::PasteOutcome {
+                        view,
+                        request,
+                        outcome,
+                    },
+                );
                 return;
             };
-            let origin = Url::parse(&url).ok().map(|u| u.origin());
-            let origin = origin
-                .filter(|o| o.is_tuple())
-                .map(|o| o.ascii_serialization());
-            let expect = match &origin {
-                Some(origin) => sighurt_semantic::paste::Expect::Origin(origin),
-                None => sighurt_semantic::paste::Expect::Url(&url),
-            };
-            let script = sighurt_semantic::paste::script(expect, &files);
-            drop(files);
             let delegate = Rc::clone(delegate);
             let webview_id = webview.id();
             webview.evaluate_javascript(&script, move |result| {
                 delegate.script_finished(webview_id, Tag::Paste(document), js_outcome(result));
             });
             if let Some(paste) = view.paste.as_mut() {
-                paste.script = true;
+                paste.script = Some(Instant::now() + sighurt_semantic::paste::SCRIPT_WAIT);
             }
         }
         result => {
             if let Some(read) = paste.read.take() {
-                let error = result.err().map_or("not a paste".into(), |e| e.to_string());
-                read.failure(error);
+                let error = result.err().map_or("not a paste", |e| e.kind());
+                read.failure(error.into());
             }
             view.paste = None;
         }
@@ -2379,6 +2440,19 @@ impl EventLoopWaker for Waker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read Servo makes with no paste in flight is a clipboard read of text, never a paste;
+    /// with one in flight it asks nothing (it is held against the paste).
+    #[test]
+    fn a_read_is_never_a_paste() {
+        match page_read(false) {
+            Some(Service::ClipboardRead { mime_types, .. }) => {
+                assert_eq!(mime_types, [TEXT_PLAIN])
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(page_read(true), None);
+    }
 
     #[test]
     fn user_agent_is_firefox() {

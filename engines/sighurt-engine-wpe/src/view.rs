@@ -259,27 +259,50 @@ impl Drop for PageNavigation {
 /// grant passes, or its files' script has answered. Paste keys pressed meanwhile start nothing.
 /// Dropped with its document.
 pub struct Paste {
-    /// The browser's request, until it is answered.
-    pub request: Option<RequestId>,
+    /// The browser's request.
+    pub request: RequestId,
+    /// The browser answered it.
+    pub answered: bool,
     /// The document it is for.
     pub document: DocumentGeneration,
+    /// The document the files may go to, as it was when the key started the paste: the origin
+    /// the request carried, or the URL of an opaque one. Never what the view shows later.
+    pub expect: sighurt_semantic::paste::Expect,
     /// WebKit's own paste read the clipboard and found nothing granted (`Wanted`).
     pub wanted: bool,
     /// When the text it was answered with stops being readable: WebKit had not read yet.
     pub granted: Option<Instant>,
-    /// Its files' script runs.
-    pub script: bool,
+    /// Its files' script runs, until this time.
+    pub script: Option<Instant>,
 }
 
 impl Paste {
-    pub fn new(request: RequestId, document: DocumentGeneration) -> Self {
+    pub fn new(
+        request: RequestId,
+        document: DocumentGeneration,
+        expect: sighurt_semantic::paste::Expect,
+    ) -> Self {
         Self {
-            request: Some(request),
+            request,
+            answered: false,
             document,
+            expect,
             wanted: false,
             granted: None,
-            script: false,
+            script: None,
         }
+    }
+
+    /// The script that gives `files` to the page, when `current`, the view's document now, is
+    /// still the one the paste was for; `None` (the files are dropped) otherwise. Whatever the
+    /// view's address says now, the script expects the document of the key.
+    pub fn files_script(
+        &self,
+        current: Option<DocumentGeneration>,
+        files: &[sighurt_api::services::PastedFile],
+    ) -> Option<String> {
+        (current == Some(self.document))
+            .then(|| sighurt_semantic::paste::script(&self.expect, files))
     }
 }
 
@@ -887,6 +910,38 @@ fn permissions(request: &glib::Object) -> Vec<Permission> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The address the view shows changes between the key and the answer: the files still go
+    /// only to the document of the key, which the script checks in the page.
+    #[test]
+    fn a_pastes_files_expect_the_document_of_its_key() {
+        use sighurt_semantic::paste::Expect;
+        let document = DocumentGeneration::next();
+        let expect = Expect::of(Some("https://a.test".into()), Some("https://a.test/chat"));
+        let paste = Paste::new(RequestId::next(), document, expect.unwrap());
+        let files = [sighurt_api::services::PastedFile {
+            name: "image.png".into(),
+            mime_type: "image/png".into(),
+            data: b"png".to_vec(),
+        }];
+        let script = paste.files_script(Some(document), &files).unwrap();
+        assert!(
+            script.contains("location.origin !== \"https://a.test\")"),
+            "{script}"
+        );
+        assert_eq!(
+            paste.files_script(Some(DocumentGeneration::next()), &files),
+            None
+        );
+        // An opaque origin: the URL of the key.
+        let expect = Expect::of(None, Some("data:text/html,x")).unwrap();
+        let paste = Paste::new(RequestId::next(), document, expect);
+        let script = paste.files_script(Some(document), &files).unwrap();
+        assert!(
+            script.contains("location.href !== \"data:text/html,x\")"),
+            "{script}"
+        );
+    }
 
     #[test]
     fn find_answers_are_stamped_in_turn_and_dropped_when_stale() {
