@@ -1187,7 +1187,7 @@ impl<T: ServoTarget> ServoRuntime<T> {
                 .filter(|p| p.script.is_some() && p.document == document);
             if let Some(request) = ours.map(|p| p.request) {
                 view.paste = None;
-                let outcome = sighurt_semantic::paste::outcome(result.as_deref());
+                let outcome = sighurt_semantic::paste::outcome(&result);
                 log::debug!("servo: paste {request:?}: {outcome:?}");
                 push(
                     &mut self.events,

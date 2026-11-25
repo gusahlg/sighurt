@@ -923,7 +923,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
                 .filter(|p| p.script.is_some() && p.document == document);
             if let Some(request) = ours.map(|p| p.request) {
                 page.paste = None;
-                let outcome = sighurt_semantic::paste::outcome(result.as_deref());
+                let outcome = sighurt_semantic::paste::outcome(&result);
                 log::debug!("wpe: paste {request:?}: {outcome:?}");
                 self.push(EngineEvent::PasteOutcome {
                     view,

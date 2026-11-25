@@ -50,8 +50,8 @@ impl Expect {
 
 /// What the script's `result` says became of the files: its word, or [`PasteOutcome::Failed`]
 /// for an error or another value.
-pub fn outcome(result: Result<&str, &str>) -> PasteOutcome {
-    match result.ok().and_then(Outcome::parse) {
+pub fn outcome(result: &Result<String, String>) -> PasteOutcome {
+    match result.as_deref().ok().and_then(Outcome::parse) {
         Some(Outcome::Claimed) => PasteOutcome::Claimed,
         Some(Outcome::Unclaimed) => PasteOutcome::Unclaimed,
         Some(Outcome::Gone) => PasteOutcome::Gone,
@@ -240,11 +240,11 @@ mod tests {
 
     #[test]
     fn the_results_are_outcomes() {
-        assert_eq!(outcome(Ok("claimed")), PasteOutcome::Claimed);
-        assert_eq!(outcome(Ok("unclaimed")), PasteOutcome::Unclaimed);
-        assert_eq!(outcome(Ok("gone")), PasteOutcome::Gone);
-        assert_eq!(outcome(Ok("true")), PasteOutcome::Failed);
-        assert_eq!(outcome(Err("TypeError")), PasteOutcome::Failed);
+        assert_eq!(outcome(&Ok("claimed".into())), PasteOutcome::Claimed);
+        assert_eq!(outcome(&Ok("unclaimed".into())), PasteOutcome::Unclaimed);
+        assert_eq!(outcome(&Ok("gone".into())), PasteOutcome::Gone);
+        assert_eq!(outcome(&Ok("true".into())), PasteOutcome::Failed);
+        assert_eq!(outcome(&Err("TypeError".into())), PasteOutcome::Failed);
         assert_eq!(
             Expect::of(Some("https://a.test".into()), Some("https://a.test/x")),
             Some(Expect::Origin("https://a.test".into()))
