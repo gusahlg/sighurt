@@ -65,7 +65,9 @@ pub enum Service {
     /// The user pressed the engine's paste key in the page: what the clipboard gives a paste.
     /// Answered with [`ServiceReply::Paste`]. Only the adapter that saw its engine's paste key
     /// arrive asks for it (never for a read its engine makes by itself, which is
-    /// [`Service::ClipboardRead`]), and files never answer anything else.
+    /// [`Service::ClipboardRead`]), and files never answer anything else. For a
+    /// [`Pasted::Files`] answer the adapter reports exactly one
+    /// [`EngineEvent::PasteOutcome`](crate::events::EngineEvent::PasteOutcome).
     Paste {
         /// Which clipboard.
         selection: Selection,
@@ -75,7 +77,8 @@ pub enum Service {
         /// conditions do not hold, and the paste is then text.
         files: bool,
     },
-    /// Replace the clipboard's contents with `items`, one per MIME type offered. Answered with
+    /// Replace the clipboard's contents with `items`, one per MIME type offered. A page's write
+    /// keeps only text and HTML items (the core drops the rest). Answered with
     /// [`ServiceReply::Done`], or [`ServiceError::TooLarge`] beyond the host's cap.
     ClipboardWrite {
         /// Which clipboard.

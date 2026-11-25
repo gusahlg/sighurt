@@ -806,6 +806,12 @@ Known limits:
   session (`WAYLAND_DISPLAY`); elsewhere (macOS, Windows, X11) a paste is text. In text mode the
   page gets no key, so a paste there is text.
 - CEF, Ladybird, NetSurf and Wasm pages paste text only.
+- The paste key is recognised by the key it types: on a layout where the key in V's place types
+  another letter, Ctrl with it pastes text only (as the engine's own paste may).
+- The notice says what was seen: `(the page did not claim the paste)` when the page did not
+  cancel the paste event (it may still have used the files), `was not pasted` when the page had
+  changed, `may not have reached` when it did not answer within 10 seconds.
+- Pages write only text and HTML to the clipboard: a page's copy of anything else is dropped.
 
 ### The terminal page
 

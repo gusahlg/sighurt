@@ -788,8 +788,10 @@ when dropped, which also happens when a new document commits):
   document the paste was for. WebKit's own paste can't carry a `File` outside Cocoa
   (`DataTransfer::allowsFileAccess`), and no picture type is ever announced to WebKit, which would
   paste it a second time as an `<img>`. A page whose listener cancels every paste reads nothing,
-  and still gets the files. One paste per view until its text is pasted, its grant passes or its
-  script answers.
+  and still gets the files. The document the script expects is taken when the key starts the
+  paste. One paste per view until its text is pasted, its grant passes, or its script answers
+  or runs out of its 10 s; the adapter then reports `EngineEvent::PasteOutcome` (`Gone` when the
+  document had changed, `Failed` when the script could not run or did not answer).
 - `window.open` and `target=_blank` make no WebKit view: `OpenRequested(NewView)` (WebKit's
   popup blocker already requires a user gesture; the core requires activation). A navigation to a
   scheme WebKit doesn't load (`mailto:`, `sig:`, a custom one) is `OpenRequested(CurrentView)`

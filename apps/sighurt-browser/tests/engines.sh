@@ -1430,7 +1430,9 @@ print(f"{sys.argv[1]}|{sys.argv[2]}|{len(d)}|{s}")' "$1" "$2" "$3"
   paste_checks() {
     local engine=$1 url=$2
     step "$engine: paste.html"
-    start_sig "$url"
+    # The adapters and the runtime say, by kind only, what a paste asked and was handed.
+    RUST_LOG=warn,sighurt_engine_servo=debug,sighurt_engine_wpe=debug,sighurt_runtime=debug \
+      start_sig "$url"
     check "$engine: paste.html opens in $engine" "$(sess 30 "url(1).startswith('$url#') and seg(1)['engine']=='$engine', (seg(1)['engine'], url(1))")"
     sleep 1
     step "$engine: a picture on the clipboard, ctrl-v in the page's field"
@@ -1477,8 +1479,15 @@ print(f"{sys.argv[1]}|{sys.argv[2]}|{len(d)}|{s}")' "$1" "$2" "$3"
     wl-copy -t image/png < "$out/files/shot.png"
     sleep 0.3
     click 600 $((chrome_h + 400))
+    asked=$(grep -c "$engine: the paste key asks" "$out/sig.log")
+    handed=$(grep -c "$engine: paste .*: [0-9]* files" "$out/sig.log")
     key r
     sleep 2
+    asked_now=$(grep -c "$engine: the paste key asks" "$out/sig.log")
+    handed_now=$(grep -c "$engine: paste .*: [0-9]* files" "$out/sig.log")
+    check "$engine: the read after a key asked for no paste and was handed no file" \
+      "$(answer "$([[ $asked -gt 0 && $asked_now == "$asked" && $handed_now == "$handed" ]]; echo $?)" \
+        "pastes asked $asked then $asked_now, files handed $handed then $handed_now")"
     check "$engine: a page's readText after a key gets no file" \
       "$(sess 5 "'#read' in url(1) and '#files' not in url(1), url(1).split('#')[1]")"
     key -M ctrl q -m ctrl
