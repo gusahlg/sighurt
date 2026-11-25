@@ -5461,3 +5461,16 @@ fn a_request_withdrawn_while_the_line_is_open_says_so_and_closes_the_line() {
     let effects = b.update(command("file.choose /tmp/x"));
     assert!(chosen(&effects).is_empty());
 }
+
+/// While a page's file chooser holds the line, the page stays focused in its engine but the
+/// chrome has the keyboard: a paste the page asks for then carries no files.
+#[test]
+fn a_paste_while_a_file_choice_holds_the_line_carries_no_files() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    b.key(press(47, "v", CTRL));
+    b.request(view, pick(PickMode::OpenFile));
+    assert_eq!(b.state.focus(), KeyboardFocus::Chrome);
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_ne!(paste_granted(&effects).map(|(files, _)| files), Some(true));
+}
