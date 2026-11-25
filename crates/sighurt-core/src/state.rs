@@ -33,8 +33,30 @@
 //!   [`crate::fullscreen`]);
 //! - what its own calls and services produced: [`BrowserEvent::OpenFailed`],
 //!   [`BrowserEvent::CommandFailed`], [`BrowserEvent::FindResult`], [`BrowserEvent::ServiceDone`],
-//!   [`BrowserEvent::PermissionAnswered`], [`BrowserEvent::ConfigReloaded`],
+//!   [`BrowserEvent::ChoiceRejected`], [`BrowserEvent::PermissionAnswered`],
+//!   [`BrowserEvent::ConfigReloaded`],
 //!   [`BrowserEvent::VisitsForgotten`].
+//!
+//! # File choosers
+//!
+//! A page's file field asks with `Service::PickFiles`. The core does not pass it on: an allowed
+//! request (it used a key press's or a click's activation up) becomes the one *pending choice*,
+//! if its view is the one the front tab shows, the page has the keyboard and the window has it
+//! (otherwise it is answered `Cancelled`, so a background page, or a timer while the user types
+//! in the line, never takes the line); it replaces any other, and ends the page's element
+//! fullscreen. The notice names the request's origin when it has one. The keyboard
+//! goes to the chrome and the line holds `:file.choose ` ([`Effect::Focus`], [`Effect::LineText`]:
+//! no chrome knows about choosers). `file.choose <path>` becomes [`Effect::ChooseFiles`]; a good
+//! path is [`BrowserEvent::ServiceDone`], a bad one [`BrowserEvent::ChoiceRejected`], which keeps
+//! the choice, tells the user and opens the line again. The choice is *open* while the line is,
+//! and *closed* once the keyboard is back in the page: every chrome's Enter and Escape do that
+//! before anything else, so a closed choice still answers `file.choose`, and ends at the next
+//! thing the user does (a key or text for the page, a click in it, any other command but
+//! `location.focus`, which, like a click on the address bar, opens it again). A click
+//! in the page ends it in either state. A replaced document, a failed or closed view and a tab
+//! that leaves the front end it in any state; when that is the page's doing while the line is
+//! open, the user is told and the line closes. The page stays focused in its engine while the line
+//! has the keyboard: Servo cancels a chooser when its input is blurred.
 //!
 //! # Visited pages
 //!
@@ -81,8 +103,8 @@ use sighurt_api::input::{
 use sighurt_api::keymap::{Browser, KeyBinding, KeyContext, Keys, TabInfo};
 use sighurt_api::semantic::SemanticAction;
 use sighurt_api::services::{
-    PageGrant, PageRequest, Pasted, PastedFile, Permission, PtyProgram, Service, ServiceError,
-    ServiceReply, ServiceRequest, ServiceResult,
+    PageGrant, PageRequest, Pasted, PastedFile, Permission, PickMode, PtyProgram, Service,
+    ServiceError, ServiceReply, ServiceRequest, ServiceResult,
 };
 use sighurt_api::settings::Table;
 use sighurt_api::ui::Interface;
@@ -346,6 +368,18 @@ pub enum BrowserEvent {
         /// The answer for the page.
         result: ServiceResult,
     },
+    /// A path the user typed for the file chooser ([`Effect::ChooseFiles`]) is no good: the
+    /// choice stays pending, the user is told `reason`, and the line opens again holding
+    /// `:file.choose <path>`. Dropped unless `request` is the choice still pending in the view
+    /// shown. A good path is [`BrowserEvent::ServiceDone`], which uses the request up.
+    ChoiceRejected {
+        /// The request the path was for.
+        request: RequestId,
+        /// The path as the user typed it.
+        path: String,
+        /// Why it is no good, for the user.
+        reason: String,
+    },
     /// The user answered a permission prompt ([`Effect::Prompt`]).
     PermissionAnswered {
         /// The request the prompt was for.
@@ -462,6 +496,21 @@ pub enum Effect {
         view: ViewId,
         /// What it asked for; allowed.
         service: Service,
+    },
+    /// The user chose `path` for the file chooser `request` of `view` (`file.choose <path>`).
+    /// The runtime resolves it (`~` is the home directory, anything else must be absolute),
+    /// checks it against `mode` and answers the request with [`ServiceReply::Files`] as
+    /// [`BrowserEvent::ServiceDone`], or reports [`BrowserEvent::ChoiceRejected`], which leaves
+    /// the choice pending.
+    ChooseFiles {
+        /// The request to answer.
+        request: RequestId,
+        /// The view that asked.
+        view: ViewId,
+        /// What the page asked for.
+        mode: PickMode,
+        /// What the user typed, as typed.
+        path: String,
     },
     /// Stop working on `request` and don't report it: its page withdrew it or is gone. Dismiss
     /// its prompt if one shows.
@@ -632,6 +681,8 @@ pub struct BrowserState {
     pressed: HashMap<(SeatId, KeyCode), Option<ViewId>>,
     /// The terminals internal pages started.
     ptys: Ptys,
+    /// The file chooser the page shown has open, if any ([`Choice`]).
+    choice: Option<Choice>,
     /// The views that may be visible or focused (a superset; [`Self::settle_engines`] keeps it):
     /// only these can need hiding or blurring, so settling does not visit every view of every
     /// background tab.
@@ -703,6 +754,7 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
         BrowserEvent::ChromePagePress => {}
         BrowserEvent::Focus(focus) => {
             state.focus = focus;
+            state.line_moved();
             fx.chrome = true;
         }
         BrowserEvent::PageTyping(on) => state.page_typing = on,
@@ -743,6 +795,9 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
             state.pty_answered(request, result, &mut fx)
         }
         BrowserEvent::ServiceDone { request, result } => {
+            if state.choice.as_ref().is_some_and(|c| c.request == request) {
+                state.choice = None;
+            }
             if let Some(pending) = state.requests.remove(request) {
                 if state.is_document(pending.view, pending.document) {
                     let result = match (pending.paste, result) {
@@ -760,6 +815,11 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
                 }
             }
         }
+        BrowserEvent::ChoiceRejected {
+            request,
+            path,
+            reason,
+        } => state.choice_rejected(request, &path, reason, &mut fx),
         BrowserEvent::PermissionAnswered { request, allow } => {
             state.permission_answered(request, allow, &mut fx)
         }
@@ -885,6 +945,25 @@ fn visit_url(url: &str) -> Option<String> {
     url.set_fragment(None);
     let url = String::from(url);
     (url.len() <= MAX_VISIT_URL).then_some(url)
+}
+
+/// The file chooser a page opened (`Service::PickFiles`), waiting for `file.choose <path>`.
+/// At most one at a time: it is allowed only for the view the front tab shows, and ends when
+/// that stops being so. Its request stays in [`BrowserState::requests`], so a replaced document,
+/// a failed or closed view answers it `Cancelled` like any request.
+#[derive(Clone, Debug)]
+struct Choice {
+    view: ViewId,
+    /// The tab of `view`, for the focus its end gives back.
+    tab: TabId,
+    /// Who asks, for the notice that says it no longer does.
+    host: String,
+    request: RequestId,
+    mode: PickMode,
+    /// The line was opened for it and has not been left: the user is typing the path. Once the
+    /// keyboard is back in the page (Enter gives it back before `file.choose` runs, Escape too)
+    /// it is closed, and the next thing the user does but `file.choose` cancels it.
+    open: bool,
 }
 
 /// A `site.forget` the core has sent and not heard the end of.
@@ -1180,6 +1259,7 @@ impl BrowserState {
             held: None,
             pressed: HashMap::new(),
             ptys: Ptys::default(),
+            choice: None,
             engaged: BTreeSet::new(),
         }
     }
@@ -1537,6 +1617,7 @@ impl BrowserState {
     /// Moves the keyboard focus and tells the chrome.
     pub(crate) fn move_focus(&mut self, focus: KeyboardFocus, fx: &mut Fx) {
         self.focus = focus;
+        self.line_moved();
         fx.push(Effect::Focus(focus));
         fx.chrome = true;
     }
@@ -2933,6 +3014,9 @@ impl BrowserState {
         if !allowed {
             return fx.push(refuse(ServiceError::Denied));
         }
+        if let Service::PickFiles { mode, .. } = service {
+            return self.choose_requested((id, view, document, origin), tab, mode, fx);
+        }
         if let Service::Page(PageRequest::PtyOpen { program, .. }) = service {
             let state = PtyState::Opening;
             self.ptys.insert(
@@ -2989,6 +3073,160 @@ impl BrowserState {
             view,
             service,
         });
+    }
+
+    /// A page's file chooser, allowed by the service policy (it used a key press's or a click's
+    /// activation up): the view's pending choice, in place of any other, if its tab is the front
+    /// tab, the page has the keyboard and its window has it; otherwise `Cancelled`, so a page in
+    /// a background tab, a window the user has left, or a timer firing while the user types in
+    /// the line, never takes the address line. The keyboard
+    /// moves to the chrome and the line holds `:file.choose `, as `location.focus` with that
+    /// text would leave it, and a notice says who asks.
+    fn choose_requested(
+        &mut self,
+        (request, view, document, origin): (RequestId, ViewId, DocumentGeneration, Option<String>),
+        tab: usize,
+        mode: PickMode,
+        fx: &mut Fx,
+    ) {
+        // The page must have the keyboard, as a user's click or key in it leaves it: a script
+        // that opens the chooser from a timer must not take the line from someone typing in it.
+        let front =
+            tab == self.active && self.focused_view() == Some(view) && self.window_focused();
+        if !front {
+            return fx.push(answer(view, request, Err(ServiceError::Cancelled)));
+        }
+        self.cancel_choice(fx);
+        // The asking frame's origin when the engine gave one, else the page's host.
+        let host_of = |address: &str| {
+            Url::parse(address)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+        };
+        let v = &self.views[&view];
+        let host = origin
+            .as_deref()
+            .map(|origin| host_of(origin).unwrap_or_else(|| origin.to_owned()))
+            .or_else(|| v.url.as_deref().and_then(host_of))
+            .unwrap_or_else(|| "A page".into());
+        let tab_id = v.tab;
+        let pending = Pending {
+            view,
+            document,
+            origin,
+            prompt: None,
+            paste: None,
+        };
+        self.requests.insert(request, pending);
+        // A dialog ends the page's element fullscreen, whose chrome is hidden.
+        self.end_page_fullscreen(fx);
+        let what = match mode {
+            PickMode::OpenFolder => "a folder",
+            PickMode::OpenFile | PickMode::OpenFiles => "a file",
+        };
+        fx.push(Effect::Notice {
+            tab: Some(tab_id),
+            message: clamp(format!("{host} asks for {what}: type its path, Enter")),
+        });
+        self.move_focus(KeyboardFocus::Chrome, fx);
+        fx.push(Effect::LineText(":file.choose ".into()));
+        self.choice = Some(Choice {
+            view,
+            tab: tab_id,
+            host,
+            request,
+            mode,
+            open: true,
+        });
+    }
+
+    /// The choice pending in the view shown, if its request is still waiting.
+    fn pending_choice(&self) -> Option<Choice> {
+        let choice = self.choice.clone()?;
+        let waiting = self.requests.get(choice.request).is_some();
+        (waiting && self.shown_view() == Some(choice.view)).then_some(choice)
+    }
+
+    /// `file.choose <path>`: hand the path to the executable, which checks it. The choice stays
+    /// pending until it is answered, so a path that is no good can be typed again.
+    pub(crate) fn file_choose(&mut self, path: String, fx: &mut Fx) {
+        let Some(choice) = self.pending_choice() else {
+            return notice("No page is asking for a file.".into(), fx);
+        };
+        fx.push(Effect::ChooseFiles {
+            request: choice.request,
+            view: choice.view,
+            mode: choice.mode,
+            path,
+        });
+    }
+
+    /// The executable did not take `path` for `request`: tell the user why, and open the line
+    /// again holding what they typed.
+    fn choice_rejected(&mut self, request: RequestId, path: &str, reason: String, fx: &mut Fx) {
+        if self.pending_choice().is_none_or(|c| c.request != request) {
+            return;
+        }
+        notice(reason, fx);
+        self.move_focus(KeyboardFocus::Chrome, fx);
+        fx.push(Effect::LineText(format!(":file.choose {path}")));
+        if let Some(choice) = &mut self.choice {
+            choice.open = true;
+        }
+    }
+
+    /// The keyboard moved: into the page, a chooser whose line was open is closed now; to the
+    /// chrome (`location.focus`, a click on the address bar), a closed one is open again, so
+    /// `file.choose` can be typed for it after Escape.
+    fn line_moved(&mut self) {
+        if let Some(choice) = &mut self.choice {
+            choice.open = self.focus == KeyboardFocus::Chrome;
+        }
+    }
+
+    /// The user did something that dismisses a closed chooser: a command but `file.choose`, a
+    /// key or text delivered to the page, a click in it. An open one stays while the line is.
+    pub(crate) fn dismiss_choice(&mut self, fx: &mut Fx) {
+        if self.choice.as_ref().is_some_and(|c| !c.open) {
+            self.cancel_choice(fx);
+        }
+    }
+
+    /// Answers the pending chooser `Cancelled` and forgets it.
+    fn cancel_choice(&mut self, fx: &mut Fx) {
+        let Some(choice) = self.choice.take() else {
+            return;
+        };
+        if self.requests.remove(choice.request).is_some() {
+            fx.push(Effect::CancelService(choice.request));
+            fx.push(answer(
+                choice.view,
+                choice.request,
+                Err(ServiceError::Cancelled),
+            ));
+        }
+    }
+
+    /// A chooser whose request ended (its document was replaced, its view failed or closed:
+    /// those answered it) is forgotten; one whose view is no longer the one shown is cancelled.
+    fn settle_choice(&mut self, fx: &mut Fx) {
+        let Some(choice) = self.choice.clone() else {
+            return;
+        };
+        let ended = self.requests.get(choice.request).is_none();
+        if !ended && self.shown_view() == Some(choice.view) {
+            return;
+        }
+        self.cancel_choice(fx);
+        // The page withdrew while the user was typing the path (or its tab left the front):
+        // say so, and close the line if it is still the page's tab that has it.
+        if choice.open {
+            notice(format!("{} no longer asks for a file", choice.host), fx);
+            let there = self.tabs.get(self.active).map(|tab| tab.id) == Some(choice.tab);
+            if ended && there && self.focus == KeyboardFocus::Chrome {
+                self.move_focus(KeyboardFocus::Page, fx);
+            }
+        }
     }
 
     /// Whether `document` of `view`, whose recorded internal page is `page`, may have an
@@ -3247,6 +3485,9 @@ impl BrowserState {
                 if matches!(&event.kind, InputKind::Key(key) if key.state == ButtonState::Pressed) {
                     self.views.get_mut(&view).expect("shown").key_activated(at);
                 }
+                if is_typing(&event.kind) {
+                    self.dismiss_choice(fx);
+                }
                 // Only a fresh press that came here, and stayed, may start a program.
                 if origin.is_some_and(|o| Some(o) == self.keyboard_document()) {
                     self.launch_activated(view, at);
@@ -3485,6 +3726,8 @@ impl BrowserState {
             return;
         }
         if action.is_activation() {
+            self.cancel_choice(fx);
+            let v = self.views.get_mut(&view).expect("shown");
             let link = link
                 .filter(|l| matches!(action, SemanticAction::Activate(_)) && l.len() <= MAX_URL);
             v.activated(at, link);
@@ -3546,6 +3789,7 @@ impl BrowserState {
                 ..
             }) => {
                 self.release_input();
+                self.cancel_choice(fx);
                 let v = self.views.get_mut(&view).expect("shown");
                 v.activated(at, v.status.clone());
                 self.launch_activated(view, at);
@@ -3582,7 +3826,11 @@ impl BrowserState {
             self.activate(self.active, current, fx);
         }
         let shown = self.shown_view();
-        let focused = self.focused_view();
+        // A page with a file chooser open keeps its focus while the line takes the keyboard:
+        // Servo hides the chooser (and so cancels the request) when its input is blurred.
+        let focused = self
+            .focused_view()
+            .or_else(|| self.pending_choice().map(|choice| choice.view));
         // Blur and hide first, so two views never have the keyboard at once.
         let views = &mut self.views;
         self.engaged.retain(|id| {
@@ -3629,6 +3877,7 @@ impl BrowserState {
     /// tab, its view and document: an unfinished sequence ends when that changes); a changed
     /// keymap indicator redraws the chrome.
     fn settle(&mut self, fx: &mut Fx) {
+        self.settle_choice(fx);
         self.settle_fullscreen(fx);
         self.settle_ptys(fx);
         self.settle_engines(fx);

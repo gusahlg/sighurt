@@ -14,6 +14,8 @@
 //! `target=_blank` make no WebKit view (the browser opens a tab), that HTTP authentication and
 //! context menus are refused, that a page asking to stay when it is left (`beforeunload`) is
 //! left, and that a failed load shows no WebKit error page (the browser shows the failure).
+//! The paths of a file chooser's answer are escaped for WebKit, which percent-decodes them
+//! (`escape_percent`).
 //!
 //! Must not own: browser policy (the core decides about every request) or presentation timing
 //! (the host's permits).
@@ -456,7 +458,10 @@ impl<T: WpeTarget> Page<T> {
             (RequestKind::Files(object), Ok(ServiceReply::Files(paths))) => {
                 let paths: Vec<std::ffi::CString> = paths
                     .iter()
-                    .filter_map(|p| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).ok())
+                    .filter_map(|p| {
+                        std::ffi::CString::new(escape_percent(p.as_os_str().as_encoded_bytes()))
+                            .ok()
+                    })
                     .collect();
                 let mut pointers: Vec<*const std::ffi::c_char> =
                     paths.iter().map(|p| p.as_ptr()).collect();
@@ -907,8 +912,36 @@ fn permissions(request: &glib::Object) -> Vec<Permission> {
     }
 }
 
+/// `path` as `webkit_file_chooser_request_select_files` must be given it: that call
+/// percent-decodes its paths, so a literal `%` is written `%25` or a file named `a%2fb.txt`
+/// would select `a/b.txt`.
+fn escape_percent(path: &[u8]) -> Vec<u8> {
+    let mut escaped = Vec::with_capacity(path.len());
+    for &byte in path {
+        match byte {
+            b'%' => escaped.extend_from_slice(b"%25"),
+            byte => escaped.push(byte),
+        }
+    }
+    escaped
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_chosen_paths_percent_signs_are_escaped_for_webkit() {
+        use super::escape_percent;
+        // WebKit percent-decodes what `select_files` is given: `%` must arrive as `%25`.
+        assert_eq!(escape_percent(b"/home/u/a%2fb.txt"), b"/home/u/a%252fb.txt");
+        assert_eq!(escape_percent(b"100%"), b"100%25");
+        assert_eq!(escape_percent(b"%%"), b"%25%25");
+        assert_eq!(
+            escape_percent(b"/plain path/\xff.txt"),
+            b"/plain path/\xff.txt"
+        );
+        assert_eq!(escape_percent(b""), b"");
+    }
+
     use super::*;
 
     /// The address the view shows changes between the key and the answer: the files still go

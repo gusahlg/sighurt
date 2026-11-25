@@ -73,6 +73,13 @@
 #           text; WPE's Shift+Insert pastes too, and a page whose listener cancels every paste at
 #           once still gets the files; a page's own clipboard read (readText after a key) gets
 #           no file
+#   choose  choosing files for a page's file field, in Servo and in WPE: a click on the field
+#           opens the address line holding :file.choose, the path typed there (a name with a
+#           space and a percent sign; in WPE one named a%2fb.txt next to a/b.txt, which WebKit
+#           would decode to) reaches the page's change listener as that file with its size; a
+#           relative path is refused and the line opens again holding it; Escape then a key in the
+#           page cancels (the page hears it); Escape then the line again (ctrl-l) and file.choose
+#           still picks the file
 #   fullscreen  a page's element fullscreen in Servo and in WPE: a click on the page's button
 #           makes the page and the window fullscreen (the page fills the output, the chrome
 #           hides); Escape (unbound: the core's own) leaves both and the page sees it; a click
@@ -92,7 +99,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: engines.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo wasm cross settings links wpe showcase labels switch find fullscreen paste)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo wasm cross settings links wpe showcase labels switch find fullscreen paste choose)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (the demo engine's tests build it with other
   # features); this link keeps the binary these runs use. It is made under the same hold of the
@@ -1497,6 +1504,74 @@ print(f"{sys.argv[1]}|{sys.argv[2]}|{len(d)}|{s}")' "$1" "$2" "$3"
   }
   paste_checks servo "$base/paste.html"
   paste_checks wpe "$lh/paste.html"
+  ;;
+
+choose)
+  lh=http://localhost:$(cat "$out/port")
+  cat >> "$out/config/sighurt/config.toml" <<CONF
+[routing.wpe]
+hosts = ["localhost"]
+CONF
+  # Files to choose: a name with a space and a percent sign; one named like a percent-encoded
+  # path, with the file the decoded name would be beside it.
+  mkdir -p "$out/files/a"
+  printf 'räksmörgås\n' > "$out/files/chosen 100%.txt"
+  printf 'literal' > "$out/files/a%2fb.txt"
+  printf 'decoded, and longer' > "$out/files/a/b.txt"
+  printf 'second' > "$out/files/second.txt"
+  chosen_size=$(stat -c %s "$out/files/chosen 100%.txt")
+  # choose_checks ENGINE URL: the checks in one engine's page.
+  choose_checks() {
+    local engine=$1 url=$2
+    step "$engine: choose.html"
+    start_sig "$url"
+    check "$engine: choose.html opens in $engine" "$(sess 30 "url(1).startswith('$url#') and seg(1)['engine']=='$engine', (seg(1)['engine'], url(1))")"
+    sleep 1
+    step "$engine: a click on the file field, the path typed in the line"
+    click 60 $((chrome_h + 220))
+    sleep 0.7
+    shot "$engine-01-line-open"
+    key "$out/files/chosen 100%.txt"
+    key -k Return
+    check "$engine: the typed path is the file the page gets, with its size" \
+      "$(sess 10 "url(1).endswith('#file chosen 100%.txt $chosen_size'), url(1).split('#')[1]")"
+    step "$engine: a relative path is refused and the line opens again holding it"
+    click 60 $((chrome_h + 220))
+    sleep 0.7
+    key "second.txt"
+    key -k Return
+    sleep 1
+    check "$engine: a relative path gives the page nothing" \
+      "$(sess 3 "url(1).endswith('#file chosen 100%.txt $chosen_size'), url(1).split('#')[1]")"
+    # Only an open line takes this: select all and type over what it holds.
+    key -M ctrl a -m ctrl
+    name="a%2fb.txt" size=7
+    key ":file.choose $out/files/$name"
+    key -k Return
+    check "$engine: the choice was still pending: the corrected path is chosen ($name)" \
+      "$(sess 10 "url(1).endswith('#file $name $size'), url(1).split('#')[1]")"
+    step "$engine: Escape, then a key in the page: the request is cancelled"
+    click 60 $((chrome_h + 220))
+    sleep 0.7
+    key -k Escape
+    sleep 0.7
+    key x
+    check "$engine: the page hears the cancel" "$(sess 10 "url(1).endswith('#file cancelled'), url(1).split('#')[1]")"
+    step "$engine: Escape, then : and file.choose: the same request is still answered"
+    click 60 $((chrome_h + 220))
+    sleep 0.7
+    key -k Escape
+    sleep 0.7
+    open ":file.choose $out/files/second.txt"
+    check "$engine: after Escape, ctrl-l and file.choose pick the file" \
+      "$(sess 10 "url(1).endswith('#file second.txt 6'), url(1).split('#')[1]")"
+    key -M ctrl q -m ctrl
+    wait_sig; code=$?
+    check "$engine: ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
+    rm -f "$session"
+  }
+  choose_checks servo "$base/choose.html"
+  choose_checks wpe "$lh/choose.html"
   ;;
 
 switch)

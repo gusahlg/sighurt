@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>choose</title>
+<!-- A file field. What it is given, it says in its address (history.replaceState), which sig
+     saves in its session, so engines.sh reads it from there: "file NAME SIZE" for the file
+     chosen, "file cancelled" when the request was cancelled (WebKit fires `cancel`; Servo does
+     not). -->
+<style>
+  body { font: 20px sans-serif; margin: 0; background: #f8fdfd; }
+  #file { position: fixed; left: 20px; top: 200px; width: 360px; height: 40px; font-size: 20px; }
+  #said { position: fixed; left: 20px; top: 260px; }
+</style>
+<input id="file" type="file">
+<p id="said">nothing yet</p>
+<script>
+  const say = (message) => {
+    document.title = message;
+    said.textContent = message;
+    history.replaceState(null, "", location.pathname + location.search + "#" + encodeURIComponent(message));
+  };
+  file.addEventListener("change", () => {
+    const f = file.files[0];
+    if (f) say(`file ${f.name} ${f.size}`);
+  });
+  file.addEventListener("cancel", () => say("file cancelled"));
+  addEventListener("load", () => say("load"));
+</script>

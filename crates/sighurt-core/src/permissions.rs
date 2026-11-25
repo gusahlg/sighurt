@@ -17,6 +17,9 @@
 //!   files and opening a URL elsewhere use it up. A URL whose scheme makes the desktop mount a
 //!   share or connect to a remote machine (`smb:`, `sftp:`, `ssh:`, `vnc:` and the like), maybe
 //!   with credentials it keeps, is never handed to it.
+//! - A file chooser (`Service::PickFiles`) is allowed by that rule and then held by the core as
+//!   the view's pending choice, for the user to answer with `file.choose <path>`
+//!   (`crate::state`): only for the view the front tab shows, with the window focused.
 //! - A new tab needs activation too, and uses it up, so one click opens one tab. A page never
 //!   opens Sighurt's `sig:` pages, and opens `file:` URLs only if it is a `file:` page itself.
 //! - A paste (`Service::Paste`, which an adapter asks for when its engine's paste key arrives)

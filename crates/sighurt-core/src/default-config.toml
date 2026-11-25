@@ -296,8 +296,8 @@ forward = "page.forward"
 # page.open-in <engine> [url], page.switch-engine, page.reload, page.stop, page.back,
 # page.forward, page.zoom-in, page.zoom-out, page.zoom-reset, page.send-key <key>,
 # page.find [text], page.find-next, page.find-previous, page.find-stop,
-# page.exit-fullscreen, clipboard.copy <text>, location.focus [text], input.mode <name>,
-# history.clear,
+# page.exit-fullscreen, clipboard.copy <text>, file.choose <path>, location.focus [text],
+# input.mode <name>, history.clear,
 # browser.home, browser.fullscreen, browser.quit, site.forget [host], the chrome's own,
 # chrome.<action>, and the ones [commands] below defines, such as help. Tabs count from 1.
 #
@@ -337,6 +337,16 @@ forward = "page.forward"
 #
 # clipboard.copy <text> puts the text on the clipboard. The runtime refuses text over its
 # limit and says so, rather than cutting it.
+#
+# file.choose <path> answers the file chooser a page opened (a click, or Enter, on its file
+# button):
+# the line opens holding ":file.choose " and you type the path, "~" being your home directory,
+# and press Enter. The whole argument is one path, an existing file (a folder if the page asked
+# for one); a path that is no good is told and the line opens again. Escape leaves the line, and
+# the request ends with the next key or click delivered to the page, or the next command that is
+# not file.choose; until then file.choose still answers it, and location.focus opens the line for
+# it again. A click in the page cancels it at once. It is a command so a key or an alias can run
+# it too; with no chooser open it is a notice.
 #
 # site.forget [host] forgets one site's cookies and stored data in every engine that keeps
 # any. With no argument it is the page shown; an argument is that host, and there are no

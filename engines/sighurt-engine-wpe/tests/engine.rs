@@ -938,6 +938,20 @@ fn wpe_views_navigate_present_ask_and_fail_distinctly() {
     );
     let picks = asked(&d.state, a, |s| matches!(s, Service::PickFiles { .. }));
     assert_eq!(picks.len(), 1);
+    // WebKit percent-decodes the paths it is given: a file whose name holds `%2f` is still that
+    // file, not `a/b.txt`, which exists next to it.
+    let dir = std::env::temp_dir().join(format!("sig-wpe-percent-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    std::fs::write(dir.join("a%2fb.txt"), b"literal").unwrap();
+    std::fs::write(dir.join("a").join("b.txt"), b"decoded, and longer").unwrap();
+    d.state.files = vec![dir.join("a%2fb.txt")];
+    click(&mut d.state, a, 20.0, 80.0);
+    assert!(
+        d.run_until(WAIT, |s| titled(s, a, "files a%2fb.txt")),
+        "the file named a%2fb.txt is the one chosen: {:?}",
+        d.state.title(a)
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
     // Without a click, nothing: the page can't open the picker itself. (Not with `eval`: WebKit
     // runs the browser's scripts as a user's gesture.)
     let fragment = d.state.navigate(a, &format!("{}#pick", page("links.html")));
@@ -946,7 +960,7 @@ fn wpe_views_navigate_present_ask_and_fail_distinctly() {
     d.run_for(Duration::from_millis(500));
     assert_eq!(
         asked(&d.state, a, |s| matches!(s, Service::PickFiles { .. })).len(),
-        1
+        2
     );
     let answered: Vec<_> = d
         .state
