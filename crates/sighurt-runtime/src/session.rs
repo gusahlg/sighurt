@@ -648,7 +648,11 @@ impl<F: Frontend> Session<F> {
         request: RequestId,
         result: Result<ClipboardData, ServiceError>,
     ) {
-        if let Some(result) = self.services().clipboard_read(request, result) {
+        if let Some((request, result)) = self.services().clipboard_read(request, result) {
+            log::debug!(
+                "clipboard read {request:?} done: {}",
+                crate::services::what(&result)
+            );
             self.queue
                 .push_back(BrowserEvent::ServiceDone { request, result });
         }
@@ -693,6 +697,7 @@ impl<F: Frontend> Session<F> {
         let pasted = self.services().paste_steps(frontend);
         if !pasted.is_empty() {
             for (request, result) in pasted {
+                log::debug!("paste {request:?} done: {}", crate::services::what(&result));
                 self.queue
                     .push_back(BrowserEvent::ServiceDone { request, result });
             }

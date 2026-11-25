@@ -1608,6 +1608,7 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                     if let Some((request, document)) =
                         ask(view, &mut self.events, service, Pending::Paste)
                     {
+                        log::debug!("servo: the paste key asks for paste {request:?}");
                         view.paste = Some(Paste::new(request, document));
                     }
                 }
@@ -2111,6 +2112,17 @@ fn pasted<T: ServoTarget>(
         return;
     };
     paste.request = None;
+    let held = paste.read.is_some();
+    match &result {
+        Ok(ServiceReply::Paste(Pasted::Files(files))) => {
+            log::debug!(
+                "servo: paste {request:?}: {} files (read held: {held})",
+                files.len()
+            )
+        }
+        Ok(_) => log::debug!("servo: paste {request:?}: text (read held: {held})"),
+        Err(error) => log::debug!("servo: paste {request:?}: {error} (read held: {held})"),
+    }
     match result {
         Ok(ServiceReply::Paste(Pasted::Text(text))) => match paste.read.take() {
             Some(read) => {

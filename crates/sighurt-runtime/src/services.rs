@@ -244,6 +244,12 @@ impl Services {
                     Ok(None) => self.read_text(clipboard, request, selection, limit),
                     Err(error) => return Some(Err(error)),
                 };
+                let step = match &phase {
+                    Phase::Rich { mime_type, .. } => mime_type.as_str(),
+                    Phase::Text { .. } => "text",
+                    _ => "the clipboard program",
+                };
+                log::debug!("paste {request:?} (files: {files}): reads {step}");
                 let paste = Paste {
                     selection,
                     limit,
@@ -272,10 +278,25 @@ impl Services {
         }
     }
 
-    /// The frontend finished a clipboard read: the answer for the page, if the read was a page's
-    /// (`Some`, for its request), or a paste's last step. A paste's read that leads on, and one
+    /// The frontend finished a clipboard read: the answer for the page, with the request it
+    /// answers, if the read was a page's or a paste's last step (then the paste's request). A paste's read that leads on, and one
     /// of a paste that has ended, give `None`.
     pub fn clipboard_read(
+        &mut self,
+        request: RequestId,
+        result: Result<ClipboardData, ServiceError>,
+    ) -> Option<(RequestId, ServiceResult)> {
+        // A paste's read answers the paste, not itself.
+        let answers = match self.children.get(&request) {
+            Some(paste) => *paste,
+            None => request,
+        };
+        self.answer_read(request, result)
+            .map(|result| (answers, result))
+    }
+
+    /// [`Self::clipboard_read`]'s answer, without the request it answers.
+    fn answer_read(
         &mut self,
         request: RequestId,
         result: Result<ClipboardData, ServiceError>,
@@ -659,6 +680,23 @@ impl Reporter {
         }
         *last = Some(now);
         true
+    }
+}
+
+/// What `result` is, for a debug line: its kind and size, never its content.
+pub(crate) fn what(result: &ServiceResult) -> String {
+    match result {
+        Ok(ServiceReply::Paste(Pasted::Files(files))) => format!(
+            "{} files, {} bytes",
+            files.len(),
+            files.iter().map(|f| f.data.len()).sum::<usize>()
+        ),
+        Ok(ServiceReply::Paste(Pasted::Text(text))) => format!("text, {} bytes", text.len()),
+        Ok(ServiceReply::Clipboard(data)) => {
+            format!("{}, {} bytes", data.mime_type, data.data.len())
+        }
+        Ok(_) => "another answer".into(),
+        Err(error) => format!("error: {error}"),
     }
 }
 
@@ -1532,7 +1570,12 @@ mod paste_tests {
             panic!("{:?}", clipboard.reads)
         };
         assert_eq!(types, &["image/png"]);
-        let got = files(services.clipboard_read(*child, data("image/png", b"png")));
+        let (answers, got) = services
+            .clipboard_read(*child, data("image/png", b"png"))
+            .unwrap();
+        // The paste's request is answered, not its read.
+        assert_eq!(answers, request);
+        let got = files(Some(got));
         assert_eq!(
             (got[0].name.as_str(), &got[0].data[..]),
             ("image.png", &b"png"[..])
@@ -1556,7 +1599,7 @@ mod paste_tests {
                 panic!("{:?}", clipboard.reads)
             };
             assert_eq!(types, &text_types());
-            let got = services.clipboard_read(*child, data("text/plain", "hej".as_bytes()));
+            let got = services.answer_read(*child, data("text/plain", "hej".as_bytes()));
             assert_eq!(
                 got,
                 Some(Ok(ServiceReply::Paste(Pasted::Text("hej".into()))))
@@ -1567,7 +1610,7 @@ mod paste_tests {
         let mut clipboard = window(&[]);
         services.perform(&mut clipboard, RequestId::next(), paste(true), None);
         let child = clipboard.reads[0].0;
-        let got = services.clipboard_read(child, data("text/plain", b"\xff"));
+        let got = services.answer_read(child, data("text/plain", b"\xff"));
         assert!(matches!(got, Some(Err(ServiceError::Failed(_)))), "{got:?}");
     }
 
@@ -1622,7 +1665,7 @@ mod paste_tests {
         let child = clipboard.reads[0].0;
         assert_eq!(clipboard.reads[0].2, ["text/uri-list"]);
         assert_eq!(
-            services.clipboard_read(child, data("text/uri-list", list.as_bytes())),
+            services.answer_read(child, data("text/uri-list", list.as_bytes())),
             None
         );
         let done = steps(&mut services, &mut clipboard);
@@ -1640,7 +1683,7 @@ mod paste_tests {
         services.perform(&mut clipboard, request, paste(true), None);
         let child = clipboard.reads[0].0;
         let web = data("text/uri-list", b"https://a.test/x.png");
-        assert_eq!(services.clipboard_read(child, web), None);
+        assert_eq!(services.answer_read(child, web), None);
         assert_eq!(clipboard.reads.len(), 1);
         assert!(services.paste_steps(&mut clipboard).is_empty());
         assert_eq!(clipboard.reads[1].2, text_types());
@@ -1652,7 +1695,7 @@ mod paste_tests {
         let mut clipboard = window(&["image/png", "text/plain"]);
         services.perform(&mut clipboard, RequestId::next(), paste(true), None);
         let child = clipboard.reads[0].0;
-        let got = services.clipboard_read(child, Err(ServiceError::TooLarge));
+        let got = services.answer_read(child, Err(ServiceError::TooLarge));
         assert_eq!(got, Some(Err(ServiceError::TooLarge)));
         // No text read after it; the user is told what to do.
         assert_eq!(clipboard.reads.len(), 1);
@@ -1674,7 +1717,7 @@ mod paste_tests {
         services.perform(&mut clipboard, RequestId::next(), paste(true), None);
         let child = clipboard.reads[1].0;
         assert_eq!(
-            services.clipboard_read(child, failed.clone()),
+            services.answer_read(child, failed.clone()),
             Some(failed.map(|_| unreachable!()))
         );
         assert_eq!(clipboard.reads.len(), 2);
@@ -1693,17 +1736,14 @@ mod paste_tests {
             services.cancel(&mut clipboard, request);
             assert_eq!(clipboard.cancelled.last(), Some(&child));
             // A late answer is dropped.
-            assert_eq!(
-                services.clipboard_read(child, data("image/png", b"x")),
-                None
-            );
+            assert_eq!(services.answer_read(child, data("image/png", b"x")), None);
         }
         // Waiting for the next pass.
         let mut clipboard = window(&["text/uri-list"]);
         let request = RequestId::next();
         services.perform(&mut clipboard, request, paste(true), None);
         let child = clipboard.reads[0].0;
-        services.clipboard_read(child, data("text/uri-list", b"https://a.test/"));
+        services.answer_read(child, data("text/uri-list", b"https://a.test/"));
         services.cancel(&mut clipboard, request);
         assert!(services.paste_steps(&mut clipboard).is_empty());
         assert_eq!(clipboard.reads.len(), 1);

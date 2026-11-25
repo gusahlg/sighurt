@@ -1145,6 +1145,17 @@ impl<T: WpeTarget> WpeRuntime<T> {
             return;
         };
         paste.request = None;
+        let wanted = paste.wanted;
+        match &result {
+            Ok(ServiceReply::Paste(Pasted::Files(files))) => {
+                log::debug!(
+                    "wpe: paste {request:?}: {} files (wanted: {wanted})",
+                    files.len()
+                )
+            }
+            Ok(_) => log::debug!("wpe: paste {request:?}: text (wanted: {wanted})"),
+            Err(error) => log::debug!("wpe: paste {request:?}: {error} (wanted: {wanted})"),
+        }
         match result {
             Ok(ServiceReply::Paste(Pasted::Text(text))) => {
                 let Some(clipboard) = self.platform.as_ref().and_then(|p| p.display.clipboard())
@@ -1232,6 +1243,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
                 };
                 if let Some(requests) = page.ask(vec![service], RequestKind::Paste) {
                     let first = &requests[0];
+                    log::debug!("wpe: the paste key asks for paste {:?}", first.id);
                     page.paste = Some(view::Paste::new(first.id, first.document));
                     push_requests(&mut self.events, requests);
                 }
