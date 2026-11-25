@@ -5162,3 +5162,104 @@ Newest last. Each entry says what was decided and why.
     Rio-in-tmux scenario shows nothing on louise-pc, whose tmux or Rio differs. Work: Claude
     Opus 5.5 (the lane, and the review, GPT-6 Astra being out of usage), Claude Fable 5.2
     (the merge, the review's fixes, the intermittents, the verification).
+
+164. **A paste carries pictures and files into pages** (25 November 2026, branch `paste`;
+    Part A of `docs/rewrite/paste-2026-11-25.md`, with the rulings on two reviews at its end).
+    The user: "add in the necessary support for this browser so that it can paste pictures and
+    files into chatgpt or any other website." Neither Servo 0.7 nor WPE WebKit 2.52.6 can give
+    a page a `File` through its own paste (read in the pinned sources), and a script can, so:
+    *The service*: `Service::Paste { selection, limit, files }`, answered with
+    `ServiceReply::Paste(Pasted::Text | Pasted::Files)`, at most 16 MiB and 16 files, names
+    checked by `PastedFile::valid_name`; the engine never sees a path. *Who asks*: the Servo
+    and WPE WebKit adapters, when their engine's own paste key arrives as a fresh press with no
+    paste in flight (Servo Ctrl+V; WPE Ctrl+V and Shift+Insert, by key value with each
+    engine's modifiers). The engine's own read during the paste is held against it; any other
+    read stays `ClipboardRead`, and files never answer a read (Servo's `get_text` also serves
+    a page's own read, and WPE reads nothing when the page cancels its paste event). *The
+    core* names no key: it keeps `files` only for the front tab's view with the keyboard, in a
+    focused window, after a key press delivered to that document at most 2 s ago, stores what
+    it granted and checks the answer against it. A page's clipboard write keeps only text and
+    HTML, so no page in `sig` can plant file names or pictures for a later paste; what other
+    programs copy is trusted, as in every browser. *The runtime*: `Clipboard::offered` (the
+    window's offer); in a terminal `wl-paste` from `PATH`'s absolute directories under
+    `WAYLAND_DISPLAY`. Copied local regular files first (`stat`, a non-blocking open, `fstat`
+    showing the same file, the budget held while reading, on a thread), then a picture, then
+    text; a list that is not files gives way to the next type, more than 16 files fail with a
+    notice, a rich read that fails fails the paste, at most 2 pastes at once, every phase ends
+    on cancel, close and shutdown, logs carry kinds and sizes only. *The page* gets the files
+    through `sighurt_semantic::paste::script`: it expects the document of the key (its origin,
+    or its URL when the origin is opaque) before it touches the bytes, then dispatches a
+    `paste` `ClipboardEvent` with a `DataTransfer` of `File`s (a script's event: `isTrusted`
+    is false); WPE runs it in the isolated world and no picture type is announced to WebKit.
+    *The outcome*: the adapter reports one `EngineEvent::PasteOutcome` (claimed, unclaimed,
+    gone, failed after 10 s) and the core words the notice from it, so the user is told what
+    happened, not what was attempted. *Reviews*: GPT-6 Astra on the design (16 findings, all
+    adopted: the first draft upgraded the engine's read by a "paste chord" the core had seen
+    pass, which proved neither delivery nor that the read was the paste); an independent Opus
+    read of the code (four defects fixed: a page could plant a URI list, the expected origin
+    was taken at the answer, the notice could claim a paste that never happened, `wl-paste`
+    was killed before it was reaped). *Known limits*: a frame inside the page that holds the
+    focus does not get the event; the page sees the engine's own empty paste first; the paste
+    key is matched by key value; in the terminal's text mode a paste is text; CEF, Ladybird,
+    NetSurf and the Wasm engine paste text only. *Evidence*: the core's
+    `a_paste_carries_files_only_after_a_fresh_key_in_the_page_in_front`,
+    `a_pastes_answer_is_checked_against_what_was_granted`,
+    `pages_write_only_text_and_html_to_the_clipboard` and
+    `a_paste_while_a_file_choice_holds_the_line_carries_no_files`; the runtime's `paste::*`
+    and `services::paste_tests::*` (a temporary directory, a FIFO, a fake `wl-paste`);
+    `sighurt-semantic`'s `paste::tests`; the adapters' paste-key, `a_read_is_never_a_paste`
+    and `a_pastes_files_expect_the_document_of_its_key` tests; `sighurt-wayland`'s
+    `the_clipboard_goes_both_ways` with `clipboard_offered`. On louise-pc, the merged tree
+    (c03ba53): clippy of the Servo and WPE adapters and of `sig`, their library tests (67 and
+    28), `engines.sh paste`, 20 of 20 in Servo and WPE WebKit (a picture, copied files with
+    their names, types, sizes and checksums, text, WPE's Shift+Insert, a listener that
+    cancels every paste, no paste and no file for a page's own read);
+    `real-terminals.sh kitty-paste-wpe kitty-paste-servo`, 8 of 8, through the real
+    `wl-paste` (for a text paste kitty must be told to allow clipboard reads, or it asks).
+    chatgpt.com itself, not logged in, in the private compositor: in Servo and in WPE WebKit
+    the pasted picture appears as an attachment in the message box, and the notice is
+    `Pasted image.png (178 bytes) into chatgpt.com`: the page claimed the event. (That run's
+    script also typed a command into the message box by mistake and sent it, an anonymous
+    message holding the test square.) Work: Claude Fable 5.2 (the design, the rulings),
+    Claude Opus 5.5 (the implementation, its fixes, the merge, both code reviews), GPT-6
+    Astra (the design review; out of usage for the code review).
+
+165. **A page's file field is answered with the path the user types (`file.choose`)** (25
+    November 2026, branch `paste`; Part B of the same document). `Service::PickFiles`, which
+    every adapter with a chooser already sent and the runtime answered `Unsupported`, is held
+    by the core as the one pending choice: allowed only for the view the front tab shows,
+    while the page has the keyboard in a focused window, after the key press or click the
+    service policy requires, so a background page, or a timer while the user types in the
+    line, cannot take it. Opening it ends the page's element fullscreen, moves the keyboard to
+    the chrome and gives the line `:file.choose ` through the effects `location.focus <text>`
+    uses: no chrome or frontend changed (checked in the standard, line and terminal chromes).
+    `file.choose <path>` (a new command and command area, so `[commands] file` is no longer a
+    valid alias) becomes `Effect::ChooseFiles`; the runtime resolves `~`, requires an absolute
+    path to an existing regular file (a directory for a folder request), refuses control
+    characters and non-UTF-8 paths, and answers through `ServiceDone`. A bad path comes back
+    as `BrowserEvent::ChoiceRejected`, which does not use the request up: a notice says why
+    and the line opens again with the text. Every chrome's Enter and Escape give the page the
+    keyboard first, so the choice is *open* while the line is and *closed* after;
+    `file.choose` answers in either, the keyboard returning to the chrome opens it again, and
+    in the closed state the next key or click in the page, or any other command, ends it: so
+    Escape ends the page's request at the user's next action, not at once. A request the page
+    withdraws while the line is open gives `<host> no longer asks for a file` and the keyboard
+    back. While a choice is pending the page stays focused in its engine (Servo hides a
+    picker, cancelling the request, when its input is blurred); keys still go to the line, and
+    a paste then carries no files. WPE WebKit percent-decodes chosen paths, so its adapter
+    escapes `%`. The engine opens the path itself: no staging copy. No dialog, portal or
+    helper program (the user's desktop has no portal). *Review* (Opus): three defects fixed
+    (the keyboard condition, the documents saying Escape cancels, a stale line after a
+    withdrawn request); the notice names the page's host, not an asking frame's (Servo 0.7
+    keeps the frame's origin private). *Left for later*: completing the path as it is typed,
+    several files in one choice, an external chooser program, the page's `accept` filter, the
+    `stat` on the owner thread. *Evidence*: the file-chooser tests
+    of `crates/sighurt-core/tests/browser.rs` and `tests/fullscreen.rs`, the runtime's
+    `choose_path` tests, `a_chosen_paths_percent_signs_are_escaped_for_webkit`; on louise-pc
+    on the merged tree, `engines.sh choose`, 15 of 15 in Servo and WPE WebKit (the typed
+    path is the file the page gets, a relative path is refused and the line opens again, a
+    file named `a%2fb.txt` in WPE, Escape then a key ends the request, Escape then the line
+    and `file.choose` still answers). Ladybird and NetSurf, which send `PickFiles` too, were
+    not run. Work: Claude Sonnet 5.5 (the implementation, its fixes, the terminal and
+    chatgpt.com runs of 164), Claude Opus 5.5 (the review), Claude Fable 5.2 (the design,
+    the rulings).
