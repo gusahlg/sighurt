@@ -552,6 +552,7 @@ command, typed into the address line) all run them.
 | `browser.fullscreen` | put the window in [fullscreen](#fullscreen), or take it out (and a page's with it); not in the terminal |
 | `input.mode <name>` | switch the key [mode](#keys) at once (`normal`, `insert`, or a mode of your own); it moves no focus |
 | `clipboard.copy <text>` | put the text on the clipboard |
+| `file.choose <path>` | answer the file chooser a page opened with the file (or folder) at `path`; `~` is your home directory; see [Choosing files](#choosing-files). With no chooser open it is a notice |
 | `browser.home` | open the home page in the active tab |
 | `browser.quit` | quit, saving the tabs |
 | `site.forget [host]` | forget that site's cookies and stored data in every engine that keeps them, and its visited pages (no argument: the page shown); no wildcards |
@@ -806,6 +807,31 @@ Known limits:
   session (`WAYLAND_DISPLAY`); elsewhere (macOS, Windows, X11) a paste is text. In text mode the
   page gets no key, so a paste there is text.
 - CEF, Ladybird, NetSurf and Wasm pages paste text only.
+
+### Choosing files
+
+A page's file field (an upload form, a chat's "+") works in Servo and WPE WebKit pages, in the
+window and in the terminal. Click the field: `sig` opens the address line holding
+`:file.choose ` and says `chatgpt.com asks for a file: type its path, Enter`. Type the path
+(`~` is your home directory, as in `~/Pictures/shot.png`; anything else must be absolute) and
+press Enter: the page gets that file, or, if it asked for a folder, that folder. A path that
+does not exist, is a folder where a file is wanted (or the other way round), is a pipe or device,
+or is relative is refused with a notice, and the line opens again holding what you typed. Escape,
+a click or a key in the page, or any other command cancels the request, and so do switching
+tabs, the page navigating and closing it. Only the page in front, in a window with the keyboard,
+can open the line, and only after your click in it.
+
+`file.choose <path>` is an ordinary command, so a key or an alias can run it (`:file.choose` with
+the path is what the line does). With no chooser open it is a notice. Known limits:
+
+- One file (or folder) per choice, even where the page accepts several.
+- No completion of the path as you type (the line completes addresses only), no list of files.
+- No file dialog, portal or external chooser program (`[files] picker` is not there yet), so it
+  works the same on every desktop and in the terminal.
+- The page's accepted types (`accept=`) are not checked by `sig`; the engine is given the path
+  as typed and opens it itself.
+- A path is the line's text trimmed, so a name that begins or ends with a space can't be chosen.
+- CEF, Ladybird, NetSurf and Wasm pages ask the same way, with what their engines support.
 
 ### The terminal page
 

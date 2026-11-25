@@ -767,7 +767,10 @@ when dropped, which also happens when a new document commits):
   D-Bus) is refused too: Sighurt has no position service, so a granted page hears that no
   position is available.
 - File pickers (`<input type=file>`, multiple or not, with the accepted MIME types) as
-  `PickFiles`; WebKit opens one only for a user's click.
+  `PickFiles`; WebKit opens one only for a user's click. The core holds the request until the
+  user types a path (`file.choose`, decision 165); the adapter answers with
+  `webkit_file_chooser_request_select_files`, which percent-decodes its paths, so every `%` in a
+  chosen path is written `%25` (`view::escape_percent`; a test selects a file named `a%2fb.txt`).
 - Downloads: a response WebKit can't show (WebKit's default ignores it) or an attachment becomes
   WebKit's download, which the engine cancels before anything is written and hands to the
   browser as `Download { Url, suggested_name }`; the navigation ends `Cancelled`.

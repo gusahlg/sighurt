@@ -77,8 +77,18 @@ Engines report what pages do as events, and the browser core decides. Everything
 - A page can't write the address line, run a browser command through a URL, open `sig:` pages, or open `file:` URLs unless it is a `file:` page itself.
 - A page opens a new tab only within 5 seconds of a click or key press in it, one tab per click or key press. It moves its tab to another engine (a link the routing gives another engine) only within 5 seconds of the user's click on that very link (the link the page's status text named at the press), using up the same click, and never while the tab loads an address the user asked for.
 - Page-initiated downloads, a Wasm app's included, are limited to one a second per tab, and at most 8 run at once in all; more are refused with a notice. Files go into the download folder (never the home folder itself), named after the last part of the suggested name without dots or whitespace at its ends and without control or invisible formatting characters, cut to 200 bytes.
-- The clipboard, file pickers and handing a URL to the desktop need a click or key press in the page. Only URLs `sig` doesn't open itself go to the desktop (`mailto:`, an app's own scheme), and never one that makes the desktop mount a share or connect to another machine, perhaps with credentials it keeps (`smb:`, `nfs:`, `sftp:`, `ftp:`, `dav:`, `ssh:`, `telnet:`, `vnc:`, `rdp:`, GVfs's `admin:` and the like). Camera, microphone, location and screen capture need the user's answer. A request acts for one document and is dropped when that document goes. `sig` has no permission prompt or file picker yet, so those requests are refused, and anything it doesn't know is refused too.
+- The clipboard, file pickers and handing a URL to the desktop need a click or key press in the page. Only URLs `sig` doesn't open itself go to the desktop (`mailto:`, an app's own scheme), and never one that makes the desktop mount a share or connect to another machine, perhaps with credentials it keeps (`smb:`, `nfs:`, `sftp:`, `ftp:`, `dav:`, `ssh:`, `telnet:`, `vnc:`, `rdp:`, GVfs's `admin:` and the like). Camera, microphone, location and screen capture need the user's answer. A request acts for one document and is dropped when that document goes. `sig` has no permission prompt yet, so those requests are refused, and anything it doesn't know is refused too. It has no file dialog either: a page's file chooser is answered by the user typing a path (below).
 - Password fields go to the input method marked sensitive and hidden, without their text.
+- A file chooser (`<input type=file>`) is held by the core, not performed: only for the page the
+  front tab shows, in a window with the keyboard, after a click in it (a page in a background tab
+  or in an unfocused window is cancelled and cannot take the address line), and the user types the
+  path (`file.choose <path>`, `~` or absolute) in the line, so the page chooses nothing and never
+  sees the path, only what its engine makes of the file. `sig` checks that the path names an
+  existing regular file (a folder for a folder request) with a `stat` that opens nothing, then
+  gives the engine the path, which opens the file itself: there is no staging copy, so a local
+  process that can swap files under the user's directories between the check and the open is
+  outside what `sig` defends against. Escape, doing anything else, a replaced document, a closed
+  view or a tab leaving the front cancels the request; a refused path leaves it pending.
 - A paste may hand a page files (a picture on the clipboard, or copied files, which `sig` reads
   itself): only when the engine's own paste key was pressed in the page in front, with the
   keyboard, in a focused window, at most 2 seconds before, and the user is told what was pasted
