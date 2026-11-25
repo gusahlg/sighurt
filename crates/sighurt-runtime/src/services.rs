@@ -1,10 +1,24 @@
 //! Performing the privileged services the core allowed: downloads into the download folder,
-//! handing URLs to the desktop, and clipboard transfers through the frontend
-//! ([`Clipboard`]).
+//! handing URLs to the desktop, clipboard transfers through the frontend ([`Clipboard`]), and
+//! pastes.
 //!
-//! The clipboard itself belongs to the frontend (the Wayland host, or later the terminal).
+//! The clipboard itself belongs to the frontend (the Wayland host, or the terminal).
 //! This module decides nothing about selections; it asks the frontend to read, write and
 //! cancel, and reports the answer to the core.
+//!
+//! A paste (`Service::Paste`) is a small state machine, keyed by ids that never leave the
+//! runtime (a child read to its paste, a thread's job to its paste). When the core let it carry
+//! files it looks for one of [`paste::RICH`]: with a frontend that can tell what is offered
+//! ([`Clipboard::offered`], the window) it reads the first on offer through the frontend, once;
+//! with one that cannot (the terminal) it asks the system clipboard program on a thread
+//! ([`paste::program_paste`]). A picture answers it as one file; a list of local files is read
+//! on a thread ([`paste::read_files`]); a rich read that fails fails the paste (`TooLarge` with a
+//! notice), and does not read text from a clipboard that may have changed. Otherwise, and for a
+//! paste without files, it reads the text through the frontend, starting that read in the pass
+//! that has the frontend ([`Services::paste_steps`]). Cancelling it, closing its view and
+//! shutting down end every phase: a late read is dropped, a thread is told to stop (its program
+//! killed and reaped) and its result discarded. At most [`MAX_PASTES`] run at once; another
+//! fails.
 //!
 //! Work that takes time runs off the owner thread (downloads on threads of their own, at most
 //! [`MAX_DOWNLOADS`] at once, past which a download fails with a notice; clipboard reads however
@@ -33,8 +47,11 @@ use std::time::{Duration, Instant};
 
 use sighurt_api::ids::RequestId;
 use sighurt_api::services::{
-    ClipboardData, DownloadSource, Selection, Service, ServiceError, ServiceReply, ServiceResult,
+    ClipboardData, DownloadSource, Pasted, Selection, Service, ServiceError, ServiceReply,
+    ServiceResult, MAX_PASTE,
 };
+
+use crate::paste;
 
 /// The clipboard, as the frontend's platform provides it.
 ///
@@ -60,7 +77,16 @@ pub trait Clipboard {
 
     /// Abandon the read for `request`. Nothing is reported for it.
     fn cancel(&mut self, request: RequestId);
+
+    /// The types the clipboard offers now, when this frontend can tell (the window: the
+    /// selection's offer); `None` when it cannot (a terminal).
+    fn offered(&mut self, _selection: Selection) -> Option<Vec<String>> {
+        None
+    }
 }
+
+/// The most pastes carried out at once.
+pub const MAX_PASTES: usize = 2;
 
 /// How often the running downloads, all of them together, report their progress.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -102,6 +128,36 @@ fn take(partial: &Mutex<Option<PathBuf>>) -> Option<PathBuf> {
         .take()
 }
 
+/// A paste being carried out.
+struct Paste {
+    selection: Selection,
+    /// The most bytes of its text, or of its files together.
+    limit: usize,
+    phase: Phase,
+}
+
+/// Where a paste is.
+enum Phase {
+    /// The frontend reads `child` in a type of [`paste::RICH`].
+    Rich { child: RequestId, mime_type: String },
+    /// The frontend reads `child` as text.
+    Text { child: RequestId },
+    /// The text read starts in the next pass that has the frontend.
+    TextNext,
+    /// A thread works for it: the clipboard program, or reading files.
+    Thread {
+        job: u64,
+        cancel: Arc<AtomicBool>,
+        thread: JoinHandle<()>,
+    },
+}
+
+/// What a paste's thread found: what answers the paste, or `None` for its text.
+type Found = Result<Option<Pasted>, ServiceError>;
+
+/// A paste thread's job and what it found.
+type Job = (u64, Found);
+
 /// The services in progress.
 pub struct Services {
     sender: Sender<Completion>,
@@ -114,6 +170,18 @@ pub struct Services {
     next: u64,
     /// When a download last reported its progress, shared by all of them.
     progress: Arc<Mutex<Option<Instant>>>,
+    /// The pastes under way, by their requests.
+    pastes: HashMap<RequestId, Paste>,
+    /// The frontend's reads for pastes, to their pastes.
+    children: HashMap<RequestId, RequestId>,
+    /// The paste threads' jobs, to their pastes.
+    jobs: HashMap<u64, RequestId>,
+    /// What paste threads found, by job.
+    found: (Sender<Job>, Receiver<Job>),
+    /// Threads of cancelled pastes, until they end.
+    stopping: Vec<JoinHandle<()>>,
+    /// The clipboard program a paste asks when the frontend can't tell what is offered.
+    pub(crate) program: Box<dyn Fn() -> Option<PathBuf>>,
 }
 
 impl Services {
@@ -128,6 +196,12 @@ impl Services {
             downloads: HashMap::new(),
             next: 0,
             progress: Arc::default(),
+            pastes: HashMap::new(),
+            children: HashMap::new(),
+            jobs: HashMap::new(),
+            found: mpsc::channel(),
+            stopping: Vec::new(),
+            program: Box::new(|| paste::program(&std::env::vars_os().collect::<Vec<_>>())),
         }
     }
 
@@ -151,6 +225,33 @@ impl Services {
                 clipboard.read(request, selection, &mime_types, limit.min(MAX_CLIPBOARD));
                 None
             }
+            Service::Paste {
+                selection,
+                limit,
+                files,
+            } => {
+                if self.pastes.len() >= MAX_PASTES {
+                    let message = format!("{MAX_PASTES} pastes are under way already");
+                    return Some(Err(ServiceError::Failed(message)));
+                }
+                let limit = limit.min(MAX_PASTE);
+                let phase = match files {
+                    true => self.rich(clipboard, request, selection, limit),
+                    false => Ok(None),
+                };
+                let phase = match phase {
+                    Ok(Some(phase)) => phase,
+                    Ok(None) => self.read_text(clipboard, request, selection, limit),
+                    Err(error) => return Some(Err(error)),
+                };
+                let paste = Paste {
+                    selection,
+                    limit,
+                    phase,
+                };
+                self.pastes.insert(request, paste);
+                None
+            }
             Service::ClipboardWrite { selection, items } => Some(
                 clipboard
                     .write(selection, items)
@@ -171,21 +272,231 @@ impl Services {
         }
     }
 
-    /// The frontend finished a clipboard read: the answer for the page, if the read was a page's.
+    /// The frontend finished a clipboard read: the answer for the page, if the read was a page's
+    /// (`Some`, for its request), or a paste's last step. A paste's read that leads on, and one
+    /// of a paste that has ended, give `None`.
     pub fn clipboard_read(
         &mut self,
         request: RequestId,
         result: Result<ClipboardData, ServiceError>,
     ) -> Option<ServiceResult> {
-        self.clipboard_reads
-            .remove(&request)
-            .then(|| result.map(ServiceReply::Clipboard))
+        if self.clipboard_reads.remove(&request) {
+            return Some(result.map(ServiceReply::Clipboard));
+        }
+        let id = self.children.remove(&request)?;
+        let mut paste = self.pastes.remove(&id)?;
+        match &paste.phase {
+            Phase::Text { child } if *child == request => {
+                let text = result.and_then(|data| {
+                    String::from_utf8(data.data).map_err(|_| {
+                        ServiceError::Failed("the clipboard's text is not UTF-8".into())
+                    })
+                });
+                Some(text.map(|text| ServiceReply::Paste(Pasted::Text(text))))
+            }
+            Phase::Rich { child, mime_type } if *child == request => {
+                let data = match result {
+                    Ok(data) => data.data,
+                    Err(error) => return Some(Err(self.rich_failed(error, paste.limit))),
+                };
+                if paste::is_picture(mime_type) {
+                    let file = paste::picture(mime_type, data);
+                    return Some(Ok(ServiceReply::Paste(Pasted::Files(vec![file]))));
+                }
+                let Some(paths) = paste::local_files(&data) else {
+                    // Not a list of local files: the paste is text.
+                    paste.phase = Phase::TextNext;
+                    self.pastes.insert(id, paste);
+                    (self.wake)();
+                    return None;
+                };
+                let limit = paste.limit;
+                let work = move |cancel: &AtomicBool| {
+                    paste::read_files(&paths, limit, cancel).map(|f| Some(Pasted::Files(f)))
+                };
+                match self.spawn_paste(id, work) {
+                    Ok(phase) => {
+                        paste.phase = phase;
+                        self.pastes.insert(id, paste);
+                        None
+                    }
+                    Err(error) => Some(Err(error)),
+                }
+            }
+            // A read the paste no longer waits for.
+            _ => {
+                self.pastes.insert(id, paste);
+                None
+            }
+        }
+    }
+
+    /// Carries pastes on, in the pass that has the frontend: takes what their threads found,
+    /// and starts the text reads that are due. Returns the pastes it finished, with their
+    /// answers.
+    pub fn paste_steps(
+        &mut self,
+        clipboard: &mut impl Clipboard,
+    ) -> Vec<(RequestId, ServiceResult)> {
+        let mut done = Vec::new();
+        let found: Vec<Job> = self.found.1.try_iter().collect();
+        for (job, found) in found {
+            // A cancelled paste's result is dropped.
+            let Some(id) = self.jobs.remove(&job) else {
+                continue;
+            };
+            let Some(mut paste) = self.pastes.remove(&id) else {
+                continue;
+            };
+            if let Phase::Thread { thread, .. } =
+                std::mem::replace(&mut paste.phase, Phase::TextNext)
+            {
+                let _ = thread.join();
+            }
+            match found {
+                Ok(Some(pasted)) => done.push((id, Ok(ServiceReply::Paste(pasted)))),
+                Ok(None) => {
+                    self.pastes.insert(id, paste);
+                }
+                Err(error) => done.push((id, Err(self.rich_failed(error, paste.limit)))),
+            }
+        }
+        let due: Vec<RequestId> = self
+            .pastes
+            .iter()
+            .filter(|(_, paste)| matches!(paste.phase, Phase::TextNext))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in due {
+            let (selection, limit) = {
+                let paste = &self.pastes[&id];
+                (paste.selection, paste.limit)
+            };
+            let phase = self.read_text(clipboard, id, selection, limit);
+            self.pastes.get_mut(&id).expect("due").phase = phase;
+        }
+        self.stopping.retain(|thread| !thread.is_finished());
+        done
+    }
+
+    /// Looks for files for paste `request`: the frontend's read of the first rich type on
+    /// offer, or the clipboard program on a thread. `None` when there is none to look for.
+    fn rich(
+        &mut self,
+        clipboard: &mut impl Clipboard,
+        request: RequestId,
+        selection: Selection,
+        limit: usize,
+    ) -> Result<Option<Phase>, ServiceError> {
+        match clipboard.offered(selection) {
+            Some(types) => {
+                let Some(mime_type) = paste::first_rich(&types) else {
+                    return Ok(None);
+                };
+                let child = RequestId::next();
+                self.children.insert(child, request);
+                clipboard.read(child, selection, &[mime_type.to_owned()], limit);
+                let mime_type = mime_type.to_owned();
+                Ok(Some(Phase::Rich { child, mime_type }))
+            }
+            None => {
+                let Some(program) = (self.program)() else {
+                    return Ok(None);
+                };
+                let work = move |cancel: &AtomicBool| {
+                    paste::program_paste(&program, selection, limit, cancel)
+                };
+                self.spawn_paste(request, work).map(Some)
+            }
+        }
+    }
+
+    /// Starts paste `request`'s text read through the frontend.
+    fn read_text(
+        &mut self,
+        clipboard: &mut impl Clipboard,
+        request: RequestId,
+        selection: Selection,
+        limit: usize,
+    ) -> Phase {
+        let child = RequestId::next();
+        self.children.insert(child, request);
+        let types = paste::TEXT.map(str::to_owned);
+        clipboard.read(child, selection, &types, limit);
+        Phase::Text { child }
+    }
+
+    /// Runs `work` for paste `request` on a thread of its own.
+    fn spawn_paste(
+        &mut self,
+        request: RequestId,
+        work: impl FnOnce(&AtomicBool) -> Found + Send + 'static,
+    ) -> Result<Phase, ServiceError> {
+        let job = self.next;
+        self.next += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancel);
+        let sender = self.found.0.clone();
+        let wake = Arc::clone(&self.wake);
+        let thread = std::thread::Builder::new()
+            .name("sighurt-paste".into())
+            .spawn(move || {
+                let found = work(&stop);
+                if sender.send((job, found)).is_ok() {
+                    wake();
+                }
+            })
+            .map_err(|e| ServiceError::Failed(format!("cannot start the paste: {e}")))?;
+        self.jobs.insert(job, request);
+        Ok(Phase::Thread {
+            job,
+            cancel,
+            thread,
+        })
+    }
+
+    /// A rich read failed: the paste fails with `error`, and a paste too large says what to do.
+    fn rich_failed(&self, error: ServiceError, limit: usize) -> ServiceError {
+        if error == ServiceError::TooLarge {
+            let limit = match limit >> 20 {
+                0 => format!("{limit} bytes"),
+                mib => format!("{mib} MiB"),
+            };
+            self.reporter().send(Completion::Status(format!(
+                "Pasting refused: what was copied is over a paste's limit of {limit}. \
+                 A page's file field takes bigger files."
+            )));
+        }
+        error
     }
 
     /// Stops work on `request`; nothing is reported for it.
     pub fn cancel(&mut self, clipboard: &mut impl Clipboard, request: RequestId) {
         if self.clipboard_reads.remove(&request) {
             clipboard.cancel(request);
+        }
+        if let Some(paste) = self.pastes.remove(&request) {
+            self.stop(clipboard, paste.phase);
+        }
+    }
+
+    /// Ends a paste's `phase`: its read is cancelled, its thread told to stop.
+    fn stop(&mut self, clipboard: &mut impl Clipboard, phase: Phase) {
+        match phase {
+            Phase::Rich { child, .. } | Phase::Text { child } => {
+                self.children.remove(&child);
+                clipboard.cancel(child);
+            }
+            Phase::Thread {
+                job,
+                cancel,
+                thread,
+            } => {
+                self.jobs.remove(&job);
+                cancel.store(true, Ordering::Relaxed);
+                self.stopping.push(thread);
+            }
+            Phase::TextNext => {}
         }
     }
 
@@ -288,11 +599,28 @@ impl Services {
         }
     }
 
-    /// Cancels every download and waits a moment for them to end. The file of one still
-    /// waiting on its server after that is deleted here, so none is left behind.
-    pub fn shutdown(self) {
+    /// Cancels every download and paste and waits a moment for them to end. The file of a
+    /// download still waiting on its server after that is deleted here, so none is left behind.
+    /// A paste's thread stops within a moment (its program killed and reaped); one still
+    /// reading a slow file is left to end by itself.
+    pub fn shutdown(mut self) {
         self.cancel_downloads();
+        let mut threads = std::mem::take(&mut self.stopping);
+        for (_, paste) in self.pastes.drain() {
+            if let Phase::Thread { cancel, thread, .. } = paste.phase {
+                cancel.store(true, Ordering::Relaxed);
+                threads.push(thread);
+            }
+        }
         let until = Instant::now() + CANCEL_GRACE;
+        for thread in threads {
+            while !thread.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            }
+        }
         for (_, download) in self.downloads {
             while !download.thread.is_finished() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(10));
@@ -1092,6 +1420,331 @@ mod tests {
         services.shutdown();
         assert!(quitting.elapsed() < CANCEL_GRACE + Duration::from_millis(200));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod paste_tests {
+    use std::path::Path;
+
+    use sighurt_api::services::PastedFile;
+
+    use super::*;
+
+    /// A frontend's clipboard that records what it is asked.
+    #[derive(Default)]
+    struct Fake {
+        offered: Option<Vec<String>>,
+        reads: Vec<(RequestId, Selection, Vec<String>, usize)>,
+        cancelled: Vec<RequestId>,
+    }
+
+    impl Clipboard for Fake {
+        fn read(
+            &mut self,
+            request: RequestId,
+            selection: Selection,
+            types: &[String],
+            limit: usize,
+        ) {
+            self.reads.push((request, selection, types.to_vec(), limit));
+        }
+        fn write(&mut self, _: Selection, _: Vec<ClipboardData>) -> Result<(), ServiceError> {
+            Ok(())
+        }
+        fn cancel(&mut self, request: RequestId) {
+            self.cancelled.push(request);
+        }
+        fn offered(&mut self, _: Selection) -> Option<Vec<String>> {
+            self.offered.clone()
+        }
+    }
+
+    fn window(types: &[&str]) -> Fake {
+        Fake {
+            offered: Some(types.iter().map(|t| t.to_string()).collect()),
+            ..Fake::default()
+        }
+    }
+
+    fn services(program: Option<PathBuf>) -> Services {
+        let mut services = Services::new(|| {});
+        services.program = Box::new(move || program.clone());
+        services
+    }
+
+    fn paste(files: bool) -> Service {
+        Service::Paste {
+            selection: Selection::Clipboard,
+            limit: 100,
+            files,
+        }
+    }
+
+    fn data(mime_type: &str, data: &[u8]) -> Result<ClipboardData, ServiceError> {
+        Ok(ClipboardData {
+            mime_type: mime_type.into(),
+            data: data.to_vec(),
+        })
+    }
+
+    fn text_types() -> Vec<String> {
+        paste::TEXT.map(str::to_owned).to_vec()
+    }
+
+    fn files(result: Option<ServiceResult>) -> Vec<PastedFile> {
+        match result {
+            Some(Ok(ServiceReply::Paste(Pasted::Files(files)))) => files,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Runs `paste_steps` until something is answered, for at most 5 s.
+    fn steps(services: &mut Services, clipboard: &mut Fake) -> Vec<(RequestId, ServiceResult)> {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let done = services.paste_steps(clipboard);
+            if !done.is_empty() || Instant::now() > until {
+                return done;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A fake `wl-paste` that runs `body`.
+    fn program(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("wl-paste");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_picture_on_offer_is_read_once_and_is_the_paste() {
+        let mut services = services(None);
+        let mut clipboard = window(&["text/plain", "image/jpeg", "image/png"]);
+        let request = RequestId::next();
+        assert!(services
+            .perform(&mut clipboard, request, paste(true), None)
+            .is_none());
+        let [(child, Selection::Clipboard, types, 100)] = &clipboard.reads[..] else {
+            panic!("{:?}", clipboard.reads)
+        };
+        assert_eq!(types, &["image/png"]);
+        let got = files(services.clipboard_read(*child, data("image/png", b"png")));
+        assert_eq!(
+            (got[0].name.as_str(), &got[0].data[..]),
+            ("image.png", &b"png"[..])
+        );
+        assert!(services.pastes.is_empty() && services.children.is_empty());
+    }
+
+    #[test]
+    fn without_files_or_a_rich_type_the_paste_is_text() {
+        for (offered, files) in [
+            (&["image/png"][..], false),
+            (&["text/plain", "UTF8_STRING"], true),
+        ] {
+            let mut services = services(None);
+            let mut clipboard = window(offered);
+            let request = RequestId::next();
+            assert!(services
+                .perform(&mut clipboard, request, paste(files), None)
+                .is_none());
+            let [(child, _, types, _)] = &clipboard.reads[..] else {
+                panic!("{:?}", clipboard.reads)
+            };
+            assert_eq!(types, &text_types());
+            let got = services.clipboard_read(*child, data("text/plain", "hej".as_bytes()));
+            assert_eq!(
+                got,
+                Some(Ok(ServiceReply::Paste(Pasted::Text("hej".into()))))
+            );
+        }
+        // Text that is not UTF-8 is not pasted.
+        let mut services = services(None);
+        let mut clipboard = window(&[]);
+        services.perform(&mut clipboard, RequestId::next(), paste(true), None);
+        let child = clipboard.reads[0].0;
+        let got = services.clipboard_read(child, data("text/plain", b"\xff"));
+        assert!(matches!(got, Some(Err(ServiceError::Failed(_)))), "{got:?}");
+    }
+
+    #[test]
+    fn a_terminal_without_the_program_reads_text() {
+        let mut services = services(None);
+        let mut clipboard = Fake::default();
+        services.perform(&mut clipboard, RequestId::next(), paste(true), None);
+        assert_eq!(clipboard.reads.len(), 1);
+        assert_eq!(clipboard.reads[0].2, text_types());
+    }
+
+    #[test]
+    fn a_terminal_asks_the_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = r#"case "$*" in *--list-types*) echo image/png ;; *) printf PNG ;; esac"#;
+        let mut services = services(Some(program(dir.path(), png)));
+        let mut clipboard = Fake::default();
+        let request = RequestId::next();
+        services.perform(&mut clipboard, request, paste(true), None);
+        assert!(clipboard.reads.is_empty());
+        let done = steps(&mut services, &mut clipboard);
+        let [(id, result)] = &done[..] else {
+            panic!("{done:?}")
+        };
+        assert_eq!(*id, request);
+        assert_eq!(files(Some(result.clone()))[0].data, b"PNG");
+        // Nothing rich listed: the frontend reads the text.
+        let mut services = self::services(Some(program(dir.path(), "echo text/plain")));
+        services.perform(&mut clipboard, request, paste(true), None);
+        let until = Instant::now() + Duration::from_secs(5);
+        while clipboard.reads.is_empty() && Instant::now() < until {
+            assert!(services.paste_steps(&mut clipboard).is_empty());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(clipboard.reads[0].2, text_types());
+    }
+
+    #[test]
+    fn copied_files_are_read_off_the_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.png"), b"one").unwrap();
+        std::fs::write(dir.path().join("b c.pdf"), b"two").unwrap();
+        let list = format!(
+            "file://{0}/a.png\r\nfile://{0}/b%20c.pdf\r\n",
+            dir.path().display()
+        );
+        let mut services = services(None);
+        let mut clipboard = window(&["image/png", "text/uri-list"]);
+        let request = RequestId::next();
+        services.perform(&mut clipboard, request, paste(true), None);
+        let child = clipboard.reads[0].0;
+        assert_eq!(clipboard.reads[0].2, ["text/uri-list"]);
+        assert_eq!(
+            services.clipboard_read(child, data("text/uri-list", list.as_bytes())),
+            None
+        );
+        let done = steps(&mut services, &mut clipboard);
+        let got = files(Some(done[0].1.clone()));
+        let got: Vec<_> = got
+            .iter()
+            .map(|f| (f.name.as_str(), f.mime_type.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [("a.png", "image/png"), ("b c.pdf", "application/pdf")]
+        );
+        // A list that is not of local files is not files: the text is read, in the next pass.
+        let mut clipboard = window(&["text/uri-list"]);
+        services.perform(&mut clipboard, request, paste(true), None);
+        let child = clipboard.reads[0].0;
+        let web = data("text/uri-list", b"https://a.test/x.png");
+        assert_eq!(services.clipboard_read(child, web), None);
+        assert_eq!(clipboard.reads.len(), 1);
+        assert!(services.paste_steps(&mut clipboard).is_empty());
+        assert_eq!(clipboard.reads[1].2, text_types());
+    }
+
+    #[test]
+    fn a_rich_read_that_fails_fails_the_paste() {
+        let mut services = services(None);
+        let mut clipboard = window(&["image/png", "text/plain"]);
+        services.perform(&mut clipboard, RequestId::next(), paste(true), None);
+        let child = clipboard.reads[0].0;
+        let got = services.clipboard_read(child, Err(ServiceError::TooLarge));
+        assert_eq!(got, Some(Err(ServiceError::TooLarge)));
+        // No text read after it; the user is told what to do.
+        assert_eq!(clipboard.reads.len(), 1);
+        let told: Vec<String> = services
+            .completions(8)
+            .into_iter()
+            .filter_map(|c| match c {
+                Completion::Status(line) => Some(line),
+                Completion::Finished(_) => None,
+            })
+            .collect();
+        assert!(
+            told.len() == 1 && told[0].contains("100 bytes") && told[0].contains("file field"),
+            "{told:?}"
+        );
+        let failed = Err(ServiceError::Failed(
+            "the clipboard's owner did not answer in time".into(),
+        ));
+        services.perform(&mut clipboard, RequestId::next(), paste(true), None);
+        let child = clipboard.reads[1].0;
+        assert_eq!(
+            services.clipboard_read(child, failed.clone()),
+            Some(failed.map(|_| unreachable!()))
+        );
+        assert_eq!(clipboard.reads.len(), 2);
+    }
+
+    #[test]
+    fn cancelling_ends_every_phase() {
+        let dir = tempfile::tempdir().unwrap();
+        // The frontend's rich read, then its text read.
+        let mut services = services(None);
+        let mut clipboard = window(&["image/png"]);
+        for files in [true, false] {
+            let request = RequestId::next();
+            services.perform(&mut clipboard, request, paste(files), None);
+            let child = clipboard.reads.last().unwrap().0;
+            services.cancel(&mut clipboard, request);
+            assert_eq!(clipboard.cancelled.last(), Some(&child));
+            // A late answer is dropped.
+            assert_eq!(
+                services.clipboard_read(child, data("image/png", b"x")),
+                None
+            );
+        }
+        // Waiting for the next pass.
+        let mut clipboard = window(&["text/uri-list"]);
+        let request = RequestId::next();
+        services.perform(&mut clipboard, request, paste(true), None);
+        let child = clipboard.reads[0].0;
+        services.clipboard_read(child, data("text/uri-list", b"https://a.test/"));
+        services.cancel(&mut clipboard, request);
+        assert!(services.paste_steps(&mut clipboard).is_empty());
+        assert_eq!(clipboard.reads.len(), 1);
+        // A thread: its program is stopped, its result dropped.
+        let mut services = self::services(Some(program(dir.path(), "exec sleep 30")));
+        let mut clipboard = Fake::default();
+        let request = RequestId::next();
+        services.perform(&mut clipboard, request, paste(true), None);
+        services.cancel(&mut clipboard, request);
+        let until = Instant::now() + Duration::from_secs(1);
+        while !services.stopping.is_empty() {
+            assert!(Instant::now() < until, "the paste's thread did not stop");
+            assert!(services.paste_steps(&mut clipboard).is_empty());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(services.pastes.is_empty() && services.jobs.is_empty());
+        assert!(clipboard.reads.is_empty());
+    }
+
+    #[test]
+    fn at_most_two_pastes_run_and_shutdown_stops_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut services = services(Some(program(dir.path(), "exec sleep 30")));
+        let mut clipboard = Fake::default();
+        for _ in 0..MAX_PASTES {
+            assert!(services
+                .perform(&mut clipboard, RequestId::next(), paste(true), None)
+                .is_none());
+        }
+        let third = services.perform(&mut clipboard, RequestId::next(), paste(true), None);
+        assert!(
+            matches!(third, Some(Err(ServiceError::Failed(_)))),
+            "{third:?}"
+        );
+        let quitting = Instant::now();
+        services.shutdown();
+        assert!(
+            quitting.elapsed() < CANCEL_GRACE,
+            "{:?}",
+            quitting.elapsed()
+        );
     }
 }
 

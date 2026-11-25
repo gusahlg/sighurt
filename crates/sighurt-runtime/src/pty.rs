@@ -161,7 +161,7 @@ pub fn editor(
 
 /// The executable file called `name` in the first absolute directory of `path` (a `PATH`) that
 /// has one. Never the current directory, nor one relative to it (see [`editor`]).
-fn on_path(name: &OsStr, path: &OsStr) -> Option<PathBuf> {
+pub(crate) fn on_path(name: &OsStr, path: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(name))

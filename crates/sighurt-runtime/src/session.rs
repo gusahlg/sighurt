@@ -682,12 +682,23 @@ impl<F: Frontend> Session<F> {
     /// Takes what service threads and the session and history writers reported, and the
     /// history file once it has been read. A status line, a write that failed, or what the
     /// history has to say becomes a notice; a forget the history wrote goes to the core; a
-    /// terminal's program that ended tells the core so. The history file read after home was
+    /// terminal's program that ended tells the core so; a paste takes its next step, with the
+    /// frontend ([`Services::paste_steps`]). The history file read after home was
     /// built asks the frontend to redraw ([`Frontend::redraw`]), once.
     /// Returns whether there was anything.
     pub fn service_completions(&mut self, frontend: &mut F) -> bool {
         let completions = self.services().completions(MAX_COMPLETIONS);
         let mut worked = !completions.is_empty();
+        // Pastes go on here, where the frontend is.
+        let pasted = self.services().paste_steps(frontend);
+        if !pasted.is_empty() {
+            for (request, result) in pasted {
+                self.queue
+                    .push_back(BrowserEvent::ServiceDone { request, result });
+            }
+            self.run_core(frontend);
+            worked = true;
+        }
         let ended = self.ptys.ended();
         if !ended.is_empty() {
             for (request, status, program) in ended {

@@ -16,6 +16,7 @@ pub mod frontend;
 pub mod history;
 pub mod home;
 pub mod page_info;
+pub mod paste;
 pub mod persistence;
 /// The programs of `sig://terminal` and `sig://config`. Linux and macOS: elsewhere a module of the
 /// same shape refuses to start them (`pty_unsupported.rs`, docs/rewrite/PORTING.md).
