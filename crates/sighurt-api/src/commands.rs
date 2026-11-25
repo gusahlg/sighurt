@@ -123,6 +123,11 @@ pub enum Command {
     /// `clipboard.copy <text>`: put the text on the clipboard. The argument is kept as given
     /// (trimmed, never empty); a configuration makes it from what it reads of the browser.
     ClipboardCopy(String),
+    /// `file.choose <path>`: answer the file chooser the shown page has open with the file (or,
+    /// for a page that asked for a folder, the folder) at `path`: `~` and `~/...` are the home
+    /// directory, anything else must be absolute. The whole argument is one path, kept as given
+    /// (trimmed, never empty). With no chooser open it is a notice.
+    FileChoose(String),
     /// `chrome.<action>`: one of the chrome's own commands, such as `chrome.toggle-tabs`. Holds
     /// the action. Each chrome has its own ([`CommandSet`]); they take no argument.
     Chrome(String),
@@ -136,7 +141,7 @@ pub enum Command {
 
 impl Command {
     /// Every command name. The chrome's commands, `chrome.<action>`, depend on the chrome.
-    pub const NAMES: [&'static str; 33] = [
+    pub const NAMES: [&'static str; 34] = [
         "tab.new",
         "tab.duplicate",
         "tab.move",
@@ -170,6 +175,7 @@ impl Command {
         "browser.quit",
         "site.forget",
         "clipboard.copy",
+        "file.choose",
     ];
 
     /// The command's name, without its argument; `chrome` for every `chrome.<action>` and
@@ -209,6 +215,7 @@ impl Command {
             Self::BrowserQuit => "browser.quit",
             Self::SiteForget(_) => "site.forget",
             Self::ClipboardCopy(_) => "clipboard.copy",
+            Self::FileChoose(_) => "file.choose",
             Self::Chrome(_) => "chrome",
             Self::Custom(_) => "custom",
         }
@@ -217,7 +224,7 @@ impl Command {
 
 /// The areas of the built-in commands (`tab.new` is in `tab`). None of them is a name of
 /// `[commands]`, so `chrome` alone stays the unknown command it always was.
-pub const AREAS: [&str; 9] = [
+pub const AREAS: [&str; 10] = [
     "tab",
     "page",
     "location",
@@ -226,6 +233,7 @@ pub const AREAS: [&str; 9] = [
     "browser",
     "site",
     "clipboard",
+    "file",
     "chrome",
 ];
 
@@ -256,7 +264,7 @@ const fn doc(name: &'static str, argument: &'static str, description: &'static s
 }
 
 /// Every built-in command, in [`Command::NAMES`] order, with what it does.
-pub const DOCS: [CommandDoc; 33] = [
+pub const DOCS: [CommandDoc; 34] = [
     doc(
         "tab.new",
         "[address]",
@@ -342,6 +350,11 @@ pub const DOCS: [CommandDoc; 33] = [
         "Forget a site's cookies and stored data, or this page's",
     ),
     doc("clipboard.copy", "<text>", "Put the text on the clipboard"),
+    doc(
+        "file.choose",
+        "<path>",
+        "Give the page's file chooser the file at the path (~ is home)",
+    ),
 ];
 
 impl FromStr for Command {
@@ -413,6 +426,7 @@ impl FromStr for Command {
             "clipboard.copy" => {
                 return Ok(Self::ClipboardCopy(required("clipboard.copy")?.to_owned()))
             }
+            "file.choose" => return Ok(Self::FileChoose(required("file.choose")?.to_owned())),
             "page.open-in" => {
                 let argument = required("page.open-in")?;
                 let (engine, address) = match argument.split_once(char::is_whitespace) {
@@ -472,6 +486,7 @@ impl fmt::Display for Command {
             Self::TabClose(Some(n)) | Self::TabSelect(n) => write!(f, " {n}"),
             Self::PageOpen(input)
             | Self::ClipboardCopy(input)
+            | Self::FileChoose(input)
             | Self::PageFind(Some(input))
             | Self::TabNew(Some(input))
             | Self::LocationFocus(Some(input))
@@ -845,6 +860,15 @@ mod tests {
             parse("clipboard.copy  a  b "),
             Ok(Command::ClipboardCopy("a  b".into()))
         );
+        // The whole argument is one path, spaces and all.
+        assert_eq!(
+            parse("file.choose"),
+            Err(CommandError::MissingArgument("file.choose"))
+        );
+        assert_eq!(
+            parse(" file.choose  ~/My  Files/a b.txt "),
+            Ok(Command::FileChoose("~/My  Files/a b.txt".into()))
+        );
     }
 
     #[test]
@@ -853,6 +877,7 @@ mod tests {
             "tab.new",
             "tab.close",
             "tab.close 4",
+            "file.choose /tmp/a b.txt",
             "tab.select 12",
             "page.open https://example.com/a b",
             "page.open-in wpe",

@@ -60,6 +60,10 @@
 //!   keyboard; run by a key press, that counts as the user's key press in the page, and run by
 //!   its repeat, the press sent is a repeat. On a page the chrome draws (`sig://home`) the
 //!   chrome gets it (`Effect::ChromeInput`).
+//! - `file.choose <path>` answers the file chooser the page shown has open (`Service::PickFiles`
+//!   held as the view's pending choice, `crate::state`) with the path, which the executable
+//!   checks ([`Effect::ChooseFiles`]); with none open it is a notice. Any other command
+//!   dismisses a chooser whose line was left (Enter and Escape both leave it).
 //! - `chrome.<action>` is the chrome's own: the core hands it on (`Effect::ChromeCommand`).
 //! - A command of `[commands]` (`Command::Custom`, such as `help`) runs the built-in commands
 //!   the configuration defines for it, in order, as a key that runs several does. One the
@@ -110,6 +114,9 @@ impl BrowserState {
     pub(crate) fn run_command(&mut self, command: Command, fx: &mut Fx) {
         if self.tabs.is_empty() {
             return;
+        }
+        if !matches!(command, Command::FileChoose(_) | Command::Custom(_)) {
+            self.dismiss_choice(fx);
         }
         match command {
             // A mode switch alone never gives a page that came to the front by itself its
@@ -259,6 +266,10 @@ impl BrowserState {
             }
             Command::ClipboardCopy(text) => {
                 fx.push(Effect::ClipboardWrite(text));
+                None
+            }
+            Command::FileChoose(path) => {
+                self.file_choose(path, fx);
                 None
             }
             Command::Chrome(action) => {
