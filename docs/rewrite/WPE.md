@@ -778,6 +778,18 @@ when dropped, which also happens when a new document commits):
   an empty paste first, then the real one. WebKit refuses the async clipboard API's reads in WPE
   itself, so reads only follow the user's paste; both go to the view with the user's latest click
   or key.
+- Pasting files (`docs/rewrite/paste-2026-11-25.md`, decision 164): WebKit's own paste keys
+  (Ctrl+V and Shift+Insert, as `WebEditorClientWPE.cpp` matches them: Shift, Alt, Control and
+  Meta exactly), a fresh press arriving at the adapter, send `Service::Paste { files: true }`, and
+  a `Wanted` while it is in flight is held against it instead of asking `ClipboardRead`. Text is
+  granted and, when WebKit already read, pasted again as above; files go to the page through
+  `sighurt_semantic::paste`'s script in the isolated world `sighurt` (a `paste` `ClipboardEvent`
+  with a `DataTransfer` of `File`s, `isTrusted` false), whether or not WebKit read, in the
+  document the paste was for. WebKit's own paste can't carry a `File` outside Cocoa
+  (`DataTransfer::allowsFileAccess`), and no picture type is ever announced to WebKit, which would
+  paste it a second time as an `<img>`. A page whose listener cancels every paste reads nothing,
+  and still gets the files. One paste per view until its text is pasted, its grant passes or its
+  script answers.
 - `window.open` and `target=_blank` make no WebKit view: `OpenRequested(NewView)` (WebKit's
   popup blocker already requires a user gesture; the core requires activation). A navigation to a
   scheme WebKit doesn't load (`mailto:`, `sig:`, a custom one) is `OpenRequested(CurrentView)`
@@ -1004,7 +1016,8 @@ whole of `engines.sh`, 217 checks, passes with them):
 2. **Navigation ids** in the races listed above; the page's own loads have no
    `NavigationStarted`.
 3. **Paste** shows the page an empty paste before the real one; the clipboard acts for the view
-   with the latest input; text only (HTML too when a page copies).
+   with the latest input; text, or files through a script's untrusted `paste` event (HTML too
+   when a page copies).
 4. **Downloads are fetched again by the browser**, without WebKit's cookies or the POST body
    that produced them; `blob:` and `data:` downloads can't be fetched that way. A download from a
    view that has no document yet can't be asked for (as for every engine).

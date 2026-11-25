@@ -787,6 +787,26 @@ and pastes arrive through the terminal's own paste key (bracketed paste) or, whe
 answers OSC 52 reads, from its clipboard. `clipboard.copy <text>` copies text from a binding or
 the command line.
 
+The same paste key pastes pictures and files into Servo and WPE WebKit pages (Ctrl+V in both,
+and Shift+Insert in WPE WebKit): with a picture on the clipboard (a screenshot tool's
+`image/png`, or JPEG, WebP or GIF) or copied files (a file manager's `text/uri-list`), the page
+gets a `paste` event whose `clipboardData.files` holds them, as chat sites and editors that take
+pasted images expect. One paste carries files or text, never both: copied files first, then a
+picture, then text. It needs the page in front with the keyboard, in a focused window, and the
+paste key pressed in it within the last 2 seconds; a page's own clipboard read never gets a
+file, and `sig` says when files were pasted (`Pasted image.png (212 KiB) into chatgpt.com`).
+Known limits:
+
+- The event is a script's (`isTrusted` is false), dispatched at the focused element (through
+  open shadow roots) after the engine's own empty paste; a frame inside the page that holds the
+  focus does not get it.
+- At most 16 MiB and 16 files per paste; copied files must be regular local files (`file:` URIs
+  of this machine).
+- In the terminal, pictures and files need `wl-paste` (wl-clipboard) on `PATH` and a Wayland
+  session (`WAYLAND_DISPLAY`); elsewhere (macOS, Windows, X11) a paste is text. In text mode the
+  page gets no key, so a paste there is text.
+- CEF, Ladybird, NetSurf and Wasm pages paste text only.
+
 ### The terminal page
 
 `sig://terminal` is a small terminal in a tab: your shell (`[pages.terminal] command` if set,

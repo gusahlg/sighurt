@@ -79,6 +79,13 @@ Engines report what pages do as events, and the browser core decides. Everything
 - Page-initiated downloads, a Wasm app's included, are limited to one a second per tab, and at most 8 run at once in all; more are refused with a notice. Files go into the download folder (never the home folder itself), named after the last part of the suggested name without dots or whitespace at its ends and without control or invisible formatting characters, cut to 200 bytes.
 - The clipboard, file pickers and handing a URL to the desktop need a click or key press in the page. Only URLs `sig` doesn't open itself go to the desktop (`mailto:`, an app's own scheme), and never one that makes the desktop mount a share or connect to another machine, perhaps with credentials it keeps (`smb:`, `nfs:`, `sftp:`, `ftp:`, `dav:`, `ssh:`, `telnet:`, `vnc:`, `rdp:`, GVfs's `admin:` and the like). Camera, microphone, location and screen capture need the user's answer. A request acts for one document and is dropped when that document goes. `sig` has no permission prompt or file picker yet, so those requests are refused, and anything it doesn't know is refused too.
 - Password fields go to the input method marked sensitive and hidden, without their text.
+- A paste may hand a page files (a picture on the clipboard, or copied files, which `sig` reads
+  itself): only when the engine's own paste key was pressed in the page in front, with the
+  keyboard, in a focused window, at most 2 seconds before, and the user is told what was pasted
+  into which site. A page's own clipboard read gets text only. Copied files are read as regular
+  files only (a FIFO, a device or a directory fails the paste), at most 16 files and 16 MiB, and
+  the page sees each file's base name, never its path. In the terminal `sig` runs `wl-paste`
+  from `PATH`'s absolute directories, with no argument from a page.
 - The diagnostics and the logs hold no clipboard contents, credentials or page data.
 
 ### `sig://terminal` and `sig://config` run programs with your full rights

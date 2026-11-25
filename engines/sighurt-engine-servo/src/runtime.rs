@@ -25,6 +25,13 @@
 //! doesn't load itself (another scheme; a local file from a web page) is denied and handed to
 //! the browser (`OpenRequested`).
 //!
+//! Servo's paste key (Ctrl+V, [`crate::input::pastes`]) arriving as a fresh press with no paste
+//! in flight asks the browser for `Service::Paste { files: true }`; the `get_text` Servo's own
+//! paste then makes is held against it ([`crate::view::Paste`]). Text answers that read (or one
+//! that comes within [`PASTE_TEXT_WAIT`]); files fail it (Servo's own paste carries only text)
+//! and reach the page through `sighurt_semantic::paste`'s script, in the document the paste was
+//! for. Any other read (a page's `readText`) is `ClipboardRead`: text.
+//!
 //! `Stop` cancels a navigation still queued or still waiting for the view's WebView (see
 //! [`crate::view`]), gives up on a top-level load that has shown no sign of life for
 //! [`LOAD_WAIT`](crate::view::LOAD_WAIT) (its `NavigationFailed` is `Cancelled`), and stops the

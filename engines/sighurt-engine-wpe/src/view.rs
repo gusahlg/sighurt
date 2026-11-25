@@ -1,5 +1,6 @@
 //! One WPE view: its `WebKitWebView` and Sighurt `WPEView`, its target and presentation state,
-//! its navigations, and the requests it made; and the WebKit signals it listens to.
+//! its navigations, the requests it made and its paste under way ([`Paste`]); and the WebKit
+//! signals it listens to.
 //!
 //! The signal handlers only record [`Note`]s (and the replaceable [`Facts`]) in the runtime's
 //! [`Inbox`], with what WebKit says at that moment (its address, a [`Snapshot`] of its
