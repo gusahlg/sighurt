@@ -787,6 +787,9 @@ Ctrl+C, Ctrl+X and Ctrl+V. In the terminal, copies go through OSC 52 to the term
 and pastes arrive through the terminal's own paste key (bracketed paste) or, where the terminal
 answers OSC 52 reads, from its clipboard. `clipboard.copy <text>` copies text from a binding or
 the command line.
+kitty asks before it answers such a read (its `clipboard_control` default is `read-clipboard-ask`), so
+in kitty a text paste shows kitty's own prompt until you allow it or set `read-clipboard`; pictures
+and files, which `sig` reads with `wl-paste`, do not ask.
 
 The same paste key pastes pictures and files into Servo and WPE WebKit pages (Ctrl+V in both,
 and Shift+Insert in WPE WebKit): with a picture on the clipboard (a screenshot tool's

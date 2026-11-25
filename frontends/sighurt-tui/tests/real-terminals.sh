@@ -17,6 +17,19 @@
 #   quit      `q` quits with status 0, the terminal's settings are what they were (stty -g before
 #             and after, in the same terminal) and the shell's text is back (alternate screen left)
 #
+# And a paste scenario per engine (kitty-paste-wpe, kitty-paste-servo; only when named, they are in
+# no default set; they need sig's default features and wl-clipboard, which the script adds from the
+# pinned nixpkgs): sig --tui in kitty, graphics mode, on tests/pages/paste.html served by
+# apps/sighurt-browser/tests/serve.py, keymap "bindings" (every key reaches the page). In a
+# terminal sig cannot see the clipboard's types, so the runtime runs the real wl-paste
+# (--list-types, --type) against the private compositor's clipboard. The page says what it got in
+# its address, which sig saves in its session (as engines.sh's paste scenario reads it):
+#   paste-picture  wl-copy -t image/png, Ctrl+V: the page gets image.png, image/png, its size
+#   paste-files    a text/uri-list of two files, Ctrl+V: the page gets both, named, typed, whole
+#   (kitty's own prompt for OSC 52 reads, which a text paste makes, is turned off with
+#   clipboard_control: left on, it covers the window and takes the keys.)
+#   paste-text     text on the clipboard, Tab to the page's field, Ctrl+V: the field holds the text
+#
 # And three scenarios of demo pages, which need only a sig with the demo engine (engine-demo) and
 # bind F2 to tab.next (keymap bindings), with four tabs (pattern, animation, resize, pattern):
 #   rio-tmux-sixel  Rio runs a private tmux server (a copy of ~/.config/tmux/tmux.conf, else a
@@ -98,8 +111,8 @@ if [[ ${1:-} != --inside ]]; then
   for terminal in "${terminals[@]}"; do
     case $terminal in
       rio | rio-tmux-sixel | rio-tmux-kitty | rio-sixel | rio-kitty) exe=$(command -v rio || echo "$(nix-build "$pkgs" -A rio --no-out-link)/bin/rio") ;;
-      kitty) exe="$(nix-build "$pkgs" -A kitty --no-out-link)/bin/kitty" ;;
-      *) echo "real-terminals.sh: no terminal $terminal (rio, kitty, rio-tmux-sixel, rio-tmux-kitty, rio-sixel, rio-kitty)" >&2; exit 2 ;;
+      kitty | kitty-paste-wpe | kitty-paste-servo) exe="$(nix-build "$pkgs" -A kitty --no-out-link)/bin/kitty" ;;
+      *) echo "real-terminals.sh: no terminal $terminal (rio, kitty, rio-tmux-sixel, rio-tmux-kitty, rio-sixel, rio-kitty, kitty-paste-wpe, kitty-paste-servo)" >&2; exit 2 ;;
     esac
     [[ -x $exe ]] || { echo "real-terminals.sh: $terminal not found" >&2; failed=$((failed + 1)); continue; }
     tools/heavy tools/headless-sway --renderer gles2 -- "$0" --inside "$out/$terminal" "$terminal" "$exe"
@@ -135,10 +148,29 @@ if [[ ${RIO_USE_CPU:-0} == 1 ]]; then
     printf '\n[renderer]\nuse-cpu = true\n' >> "$home/config/rio/config.toml"
   fi
 fi
-demo=0 tmuxed=0
+demo=0 tmuxed=0 paste=0
+[[ $terminal == kitty-paste-wpe || $terminal == kitty-paste-servo ]] && paste=1
 [[ $terminal == rio-tmux-sixel || $terminal == rio-tmux-kitty || $terminal == rio-sixel || $terminal == rio-kitty ]] && demo=1
 [[ $terminal == rio-tmux-sixel || $terminal == rio-tmux-kitty ]] && tmuxed=1
-if [[ $demo == 1 ]]; then
+if [[ $paste == 1 ]]; then
+  # wl-paste (wl-clipboard) for the runtime, found in PATH's absolute directories; the terminal
+  # and sig inherit WAYLAND_DISPLAY, the private compositor's, from this script.
+  export PATH="$(nix-build "$repo/nix/nixpkgs.nix" -A wl-clipboard --no-out-link 2>/dev/null)/bin:$PATH"
+  export RUST_LOG=${RUST_LOG:-sighurt_runtime=debug,sighurt_engine_wpe=debug,warn}
+  mkdir -p "$out/files" "$out/guests"
+  python3 -I "$repo/apps/sighurt-browser/tests/serve.py" "$repo/apps/sighurt-browser/tests/pages" \
+    "$out/guests" "$out/port" "$out/server.log" &
+  server_pid=$!
+  for _ in $(seq 50); do [[ -s $out/port ]] && break; sleep 0.1; done
+  port=$(cat "$out/port")
+  # An input device that stays plugged in: wtype makes a new virtual keyboard per command, and
+  # a terminal can lose the first key sent through one it has not bound yet.
+  wtype -s 3600000 ' ' &
+  keyboard=$!
+  printf 'version = 1\n[routing.wpe]\nhosts = ["localhost"]\n[input]\nkeymap = "bindings"\n' \
+    > "$home/config/sighurt/config.toml"
+  if [[ $terminal == kitty-paste-wpe ]]; then url=http://localhost:$port/paste.html; else url=http://127.0.0.1:$port/paste.html; fi
+elif [[ $demo == 1 ]]; then
   # The demo engine opens demo:// pages; example.com needs the network and Servo, this needs
   # neither. F2 is tab.next whatever the example keymap's keys are.
   graphics=
@@ -174,6 +206,13 @@ chmod +x "$out/run.sh"
 case $terminal in
   rio | rio-sixel | rio-kitty) "$exe" -e "$out/run.sh" > "$out/terminal.log" 2>&1 & ;;
   kitty) "$exe" --config NONE "$out/run.sh" > "$out/terminal.log" 2>&1 & ;;
+  # kitty asks its user before it answers an OSC 52 read (read-clipboard-ask, its default),
+  # which sig makes for the text of a paste (and WPE WebKit's own read): the prompt covers the
+  # window and takes the keys. The paste checks answer it by allowing reads, as a user who
+  # has set clipboard_control would.
+  kitty-paste-wpe | kitty-paste-servo)
+    "$exe" --config NONE -o 'clipboard_control=write-clipboard write-primary read-clipboard read-primary' \
+      "$out/run.sh" > "$out/terminal.log" 2>&1 & ;;
   rio-tmux-sixel | rio-tmux-kitty)
     # A private tmux server: its own socket directory and name, never the user's server (TMUX
     # is unset, or tmux would nest in the one this script was started from). The user's
@@ -407,6 +446,77 @@ tapped() {
 }
 # Rio, or its log, says it died (a panicking Rio is a process while its core is dumped).
 rio_gone() { ! kill -0 "$term_pid" 2>/dev/null || grep -q panicked "$out/terminal.log"; }
+
+# ── paste ── (kitty-paste-wpe, kitty-paste-servo)
+if [[ $paste == 1 ]]; then
+  engine=${terminal#kitty-paste-}
+  probe=$repo/apps/sighurt-browser/tests/probe.py
+  sess() { # SECONDS EXPR: probe.py's verdict on the session file, until it holds
+    local end=$((SECONDS + $1)) reply
+    while :; do
+      reply=$(python3 -I "$probe" session "$session" "$2" 2>&1)
+      [[ $reply == 0* || $SECONDS -ge $end ]] && break
+      sleep 0.25
+    done
+    echo "$reply"
+  }
+  verdict() { # NAME ANSWER
+    if [[ $2 == 0* ]]; then pass "$1 (${2:2})"; else fail "$1" "${2:2}"; fi
+  }
+  said() { # NAME TYPE FILE: name|type|size|checksum, as the page computes it
+    python3 -I -c 'import sys; d = open(sys.argv[3], "rb").read(); s = 0
+for b in d: s = (s * 31 + b) & 0xffffffff
+print(f"{sys.argv[1]}|{sys.argv[2]}|{len(d)}|{s}")' "$1" "$2" "$3"
+  }
+  python3 -I - "$out/files" <<'PY'
+import struct, sys, zlib
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+w, h = 40, 30
+rows = b"".join(b"\0" + b"".join(bytes((x * 6, y * 8, 128)) for x in range(w)) for y in range(h))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+png += chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+open(f"{sys.argv[1]}/shot.png", "wb").write(png)
+open(f"{sys.argv[1]}/notes 100%.txt", "wb").write("räksmörgås\n".encode())
+PY
+  picture=$(said image.png image/png "$out/files/shot.png")
+  notes=$(said "notes 100%.txt" text/plain "$out/files/notes 100%.txt")
+  shot_file=$(said shot.png image/png "$out/files/shot.png")
+  uris="file://$out/files/shot.png"$'\r\n'"file://$out/files/notes%20100%25.txt"$'\r\n'
+  sleep 3
+  r=$(sess 60 "url(1).startswith('$url#') and seg(1)['engine']=='$engine', (seg(1)['engine'], url(1))")
+  verdict "paste-open: paste.html opens in $engine in the terminal" "$r"
+  report; echo "INFO $terminal capabilities '$(field 'd["capabilities"]')'"
+  sleep 2
+  shot 1-loaded
+  wl-copy -t image/png < "$out/files/shot.png"
+  sleep 0.5
+  echo "INFO $terminal wl-paste types: $(wl-paste --list-types | tr '\n' ' ')"
+  wtype -M ctrl v -m ctrl
+  r=$(sess 15 "url(1).endswith('#files 1 $picture'), url(1).split('#')[1]")
+  verdict "paste-picture: Ctrl+V gives the page the clipboard's picture as image.png" "$r"
+  shot 2-picture
+  printf '%s' "$uris" | wl-copy -t text/uri-list
+  sleep 0.5
+  echo "INFO $terminal wl-paste types: $(wl-paste --list-types | tr '\n' ' ')"
+  sleep "${PASTE_GAP:-0}"
+  wtype -M ctrl v -m ctrl
+  r=$(sess 15 "url(1).endswith('#files 2 $shot_file $notes'), url(1).split('#')[1]")
+  verdict "paste-files: Ctrl+V gives the page two copied files, named, typed and whole" "$r"
+  wl-copy -n 'xyz'
+  sleep 0.5
+  wtype -k Tab
+  sleep 0.5
+  wtype -M ctrl v -m ctrl
+  r=$(sess 15 "url(1).endswith('#field xyz'), url(1).split('#')[1]")
+  verdict "paste-text: Ctrl+V with text pastes the text into the page's field" "$r"
+  shot 3-text
+  cp "$home/state/sighurt/tui.log" "$out/tui.log" 2>/dev/null
+  [[ -s $pidfile ]] && kill "$(cat "$pidfile")" 2>/dev/null
+  kill "$term_pid" "$server_pid" "$keyboard" 2>/dev/null
+  wait 2>/dev/null
+  exit $failed
+fi
 
 # ── demo pages ── (rio-tmux-sixel, rio-tmux-kitty, rio-sixel, rio-kitty)
 if [[ $demo == 1 ]]; then
