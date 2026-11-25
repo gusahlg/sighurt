@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>paste</title>
+<!-- What this page receives, it says in its address (history.replaceState), which sig saves in
+     its session, so engines.sh reads it from there. A paste with files says each file's name,
+     type, size and a checksum; ?cancel cancels every paste event at once (WebKit then reads no
+     clipboard); "r" in the page asks navigator.clipboard.readText(). -->
+<style>
+  body { font: 20px sans-serif; margin: 0; background: #f8fdfd; }
+  #field { position: fixed; left: 20px; top: 200px; width: 300px; height: 30px; font-size: 20px; }
+  #said { position: fixed; left: 20px; top: 260px; }
+</style>
+<input id="field" autocomplete="off">
+<p id="said">nothing yet</p>
+<script>
+  const cancel = new URLSearchParams(location.search).has("cancel");
+  const say = (message) => {
+    document.title = message;
+    said.textContent = message;
+    history.replaceState(null, "", location.pathname + location.search + "#" + encodeURIComponent(message));
+  };
+  let pastes = 0;
+  addEventListener("paste", async (event) => {
+    if (cancel) event.preventDefault();
+    const files = Array.from((event.clipboardData && event.clipboardData.files) || []);
+    // The engine's own paste, which carries no file: the files come in a paste of their own.
+    if (files.length === 0) return;
+    pastes += 1;
+    const said = [];
+    for (const file of files) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let sum = 0;
+      for (const byte of bytes) sum = (Math.imul(sum, 31) + byte) >>> 0;
+      said.push(`${file.name}|${file.type}|${file.size}|${sum}`);
+    }
+    say(`files ${pastes} ${said.join(" ")}`);
+  });
+  field.addEventListener("input", () => say(`field ${field.value}`));
+  addEventListener("keydown", (event) => {
+    if (event.key !== "r" || event.target === field) return;
+    if (!navigator.clipboard || !navigator.clipboard.readText) return say("read none");
+    navigator.clipboard.readText().then((text) => say(`read ${text}`), () => say("read refused"));
+  });
+  addEventListener("load", () => say("load"));
+</script>

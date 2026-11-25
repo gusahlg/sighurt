@@ -67,6 +67,12 @@
 #   find    find in page through the engines: in WPE, :page.find counts the matches (WebKit
 #           says no current one), smart case, page.find-next, no match and page.find-stop; in
 #           Servo, which can't find in page, the tab's search says so and a notice shows
+#   paste   pasting files into a page, in Servo and in WPE: a picture on the clipboard
+#           (wl-copy -t image/png) and copied files (text/uri-list) reach the page's paste
+#           listener as files, with their names, types, sizes and contents; text still pastes as
+#           text; WPE's Shift+Insert pastes too, and a page whose listener cancels every paste at
+#           once still gets the files; a page's own clipboard read (readText after a key) gets
+#           no file
 #   fullscreen  a page's element fullscreen in Servo and in WPE: a click on the page's button
 #           makes the page and the window fullscreen (the page fills the output, the chrome
 #           hides); Escape (unbound: the core's own) leaves both and the page sees it; a click
@@ -86,7 +92,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: engines.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo wasm cross settings links wpe showcase labels switch find fullscreen)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo wasm cross settings links wpe showcase labels switch find fullscreen paste)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (the demo engine's tests build it with other
   # features); this link keeps the binary these runs use. It is made under the same hold of the
@@ -1389,6 +1395,99 @@ CONF
   }
   page_fullscreen servo "$base/fullscreen.html"
   page_fullscreen wpe "$lh/fullscreen.html"
+  ;;
+
+paste)
+  lh=http://localhost:$(cat "$out/port")
+  cat >> "$out/config/sighurt/config.toml" <<CONF
+[routing.wpe]
+hosts = ["localhost"]
+CONF
+  # A picture, and files to copy: their names have a space and a percent sign.
+  mkdir -p "$out/files"
+  python3 - "$out/files" <<'PY'
+import struct, sys, zlib
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+w, h = 40, 30
+rows = b"".join(b"\0" + b"".join(bytes((x * 6, y * 8, 128)) for x in range(w)) for y in range(h))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+png += chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+open(f"{sys.argv[1]}/shot.png", "wb").write(png)
+open(f"{sys.argv[1]}/notes 100%.txt", "wb").write("räksmörgås\n".encode())
+PY
+  # said NAME TYPE FILE: what the page says of a file: name|type|size|checksum.
+  said() {
+    python3 -c 'import sys; d = open(sys.argv[3], "rb").read(); s = 0
+for b in d: s = (s * 31 + b) & 0xffffffff
+print(f"{sys.argv[1]}|{sys.argv[2]}|{len(d)}|{s}")' "$1" "$2" "$3"
+  }
+  picture=$(said image.png image/png "$out/files/shot.png")
+  notes=$(said "notes 100%.txt" text/plain "$out/files/notes 100%.txt")
+  shot_file=$(said shot.png image/png "$out/files/shot.png")
+  uris="file://$out/files/shot.png"$'\r\n'"file://$out/files/notes%20100%25.txt"$'\r\n'
+  # paste_checks ENGINE URL: the checks in one engine's page.
+  paste_checks() {
+    local engine=$1 url=$2
+    step "$engine: paste.html"
+    start_sig "$url"
+    check "$engine: paste.html opens in $engine" "$(sess 30 "url(1).startswith('$url#') and seg(1)['engine']=='$engine', (seg(1)['engine'], url(1))")"
+    sleep 1
+    step "$engine: a picture on the clipboard, ctrl-v in the page's field"
+    wl-copy -t image/png < "$out/files/shot.png"
+    sleep 0.3
+    click 100 $((chrome_h + 215))
+    key -M ctrl v -m ctrl
+    check "$engine: ctrl-v gives the page the clipboard's picture as a file" \
+      "$(sess 10 "url(1).endswith('#files 1 $picture'), url(1).split('#')[1]")"
+    shot "$engine-01-picture"
+    step "$engine: copied files (text/uri-list), ctrl-v"
+    printf '%s' "$uris" | wl-copy -t text/uri-list
+    sleep 0.3
+    key -M ctrl v -m ctrl
+    check "$engine: ctrl-v gives the page the copied files, named, typed and whole" \
+      "$(sess 10 "url(1).endswith('#files 2 $shot_file $notes'), url(1).split('#')[1]")"
+    step "$engine: text on the clipboard still pastes as text"
+    wl-copy -n 'xyz'
+    sleep 0.3
+    click 100 $((chrome_h + 215))
+    key -M ctrl v -m ctrl
+    check "$engine: ctrl-v with text pastes the text into the field" \
+      "$(sess 10 "url(1).endswith('#field xyz'), url(1).split('#')[1]")"
+    if [[ $engine == wpe ]]; then
+      step "wpe: shift-insert with a picture"
+      wl-copy -t image/png < "$out/files/shot.png"
+      sleep 0.3
+      key -M shift -k Insert -m shift
+      check "wpe: shift-insert pastes the picture as a file too" \
+        "$(sess 10 "url(1).endswith('#files 3 $picture'), url(1).split('#')[1]")"
+      step "wpe: a page whose listener cancels every paste at once"
+      open "$url?cancel"
+      check "wpe: paste.html?cancel opens" "$(sess 15 "url(1).startswith('$url?cancel#'), url(1)")"
+      sleep 1
+      click 100 $((chrome_h + 215))
+      key -M ctrl v -m ctrl
+      check "wpe: a listener that cancels at once still gets the file" \
+        "$(sess 10 "url(1).endswith('#files 1 $picture'), url(1).split('#')[1]")"
+    fi
+    step "$engine: a page's own read after a key, with a picture on the clipboard"
+    open "$url"
+    check "$engine: paste.html opens again" "$(sess 15 "url(1)=='$url#load', url(1)")"
+    sleep 1
+    wl-copy -t image/png < "$out/files/shot.png"
+    sleep 0.3
+    click 600 $((chrome_h + 400))
+    key r
+    sleep 2
+    check "$engine: a page's readText after a key gets no file" \
+      "$(sess 5 "'#read' in url(1) and '#files' not in url(1), url(1).split('#')[1]")"
+    key -M ctrl q -m ctrl
+    wait_sig; code=$?
+    check "$engine: ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
+    rm -f "$session"
+  }
+  paste_checks servo "$base/paste.html"
+  paste_checks wpe "$lh/paste.html"
   ;;
 
 switch)
