@@ -77,8 +77,8 @@
 #           opens the address line holding :file.choose, the path typed there (a name with a
 #           space and a percent sign; in WPE one named a%2fb.txt next to a/b.txt, which WebKit
 #           would decode to) reaches the page's change listener as that file with its size; a
-#           relative path is refused and the line opens again holding it; Escape cancels (WPE's
-#           page hears the cancel), and a file.choose after another command gets nothing
+#           relative path is refused and the line opens again holding it; Escape and then another
+#           command cancel (WPE's page hears the cancel), and a file.choose after that gets nothing
 #   fullscreen  a page's element fullscreen in Servo and in WPE: a click on the page's button
 #           makes the page and the window fullscreen (the page fills the output, the chrome
 #           hides); Escape (unbound: the core's own) leaves both and the page sees it; a click
@@ -1545,11 +1545,13 @@ CONF
     sleep 0.7
     key -k Escape
     sleep 0.7
+    # Escape leaves the line; the request ends with the next thing the user does (Enter also
+    # leaves the line, and `file.choose` still has to answer after it).
+    open ":file.choose $out/files/second.txt"
+    sleep 1.5
     if [[ $engine == wpe ]]; then
       check "wpe: the page hears the cancel" "$(sess 10 "url(1).endswith('#file cancelled'), url(1).split('#')[1]")"
     fi
-    open ":file.choose $out/files/second.txt"
-    sleep 1.5
     check "$engine: file.choose after Escape and another command gives the page nothing" \
       "$(sess 3 "not url(1).endswith('second.txt 6'), url(1).split('#')[1]")"
     key -M ctrl q -m ctrl

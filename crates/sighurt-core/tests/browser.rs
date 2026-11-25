@@ -5198,3 +5198,27 @@ fn file_choose_with_no_chooser_open_is_a_notice() {
     assert_eq!(notices(&effects), ["No page is asking for a file."]);
     assert!(chosen(&effects).is_empty());
 }
+
+#[test]
+fn a_page_with_a_chooser_open_stays_focused_in_its_engine_while_the_line_has_the_keyboard() {
+    let blurs = |effects: &[Effect], view| {
+        commands(effects, view)
+            .iter()
+            .any(|c| matches!(c, EngineCommand::SetFocus(false)))
+    };
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/"]);
+    b.apply(command("tab.select 1"));
+    let view = b.shown();
+    b.click(view, PointerButton::Left, ButtonState::Pressed);
+    // Without a chooser, the line taking the keyboard blurs the page.
+    let effects = b.apply(command("location.focus"));
+    assert!(blurs(&effects, view), "{effects:?}");
+    b.apply(BrowserEvent::Focus(KeyboardFocus::Page));
+    let (_, effects) = asks_for_a_file(&mut b, view, PickMode::OpenFile);
+    assert_eq!(b.state.focus(), KeyboardFocus::Chrome);
+    // With one, it doesn't: Servo cancels a chooser whose input is blurred.
+    assert!(!blurs(&effects, view), "{effects:?}");
+    // The chooser ending (a tab switch) blurs it as usual.
+    let effects = b.apply(command("tab.next"));
+    assert!(blurs(&effects, view), "{effects:?}");
+}

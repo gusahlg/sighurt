@@ -51,7 +51,8 @@
 //! before anything else, so a closed choice still answers `file.choose`, and ends at the next
 //! thing the user does (a key or text for the page, a click in it, any other command). A click
 //! in the page ends it in either state. A replaced document, a failed or closed view and a tab
-//! that leaves the front end it in any state.
+//! that leaves the front end it in any state. The page stays focused in its engine while the line
+//! has the keyboard: Servo cancels a chooser when its input is blurred.
 //!
 //! # Visited pages
 //!
@@ -3679,7 +3680,11 @@ impl BrowserState {
             self.activate(self.active, current, fx);
         }
         let shown = self.shown_view();
-        let focused = self.focused_view();
+        // A page with a file chooser open keeps its focus while the line takes the keyboard:
+        // Servo hides the chooser (and so cancels the request) when its input is blurred.
+        let focused = self
+            .focused_view()
+            .or_else(|| self.pending_choice().map(|choice| choice.view));
         // Blur and hide first, so two views never have the keyboard at once.
         let views = &mut self.views;
         self.engaged.retain(|id| {
