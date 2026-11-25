@@ -4913,7 +4913,10 @@ fn a_file_request_is_held_and_opens_the_line_after_the_focus() {
         .position(|e| *e == Effect::LineText(":file.choose ".into()));
     assert!(focus.is_some() && focus < text, "{effects:?}");
     assert_eq!(b.state.focus(), KeyboardFocus::Chrome);
-    assert_eq!(notices(&effects), ["a.test asks for a file: type its path, Enter"]);
+    assert_eq!(
+        notices(&effects),
+        ["a.test asks for a file: type its path, Enter"]
+    );
     // Enter in a chrome gives the page the keyboard, then runs the command: it still answers.
     focus_page(&mut b);
     let effects = b.update(command("file.choose /tmp/a b.txt"));
@@ -4938,7 +4941,10 @@ fn a_folder_request_says_so_and_answers_in_its_mode() {
     let mut b = Harness::start("", &["https://a.test/"]);
     let view = b.shown();
     let (request, effects) = asks_for_a_file(&mut b, view, PickMode::OpenFolder);
-    assert_eq!(notices(&effects), ["a.test asks for a folder: type its path, Enter"]);
+    assert_eq!(
+        notices(&effects),
+        ["a.test asks for a folder: type its path, Enter"]
+    );
     let effects = b.update(command("file.choose ~/Pictures"));
     assert_eq!(
         chosen(&effects),

@@ -465,6 +465,26 @@ impl<F: Frontend> Session<F> {
                         .push_back(BrowserEvent::ServiceDone { request, result });
                 }
             }
+            Effect::ChooseFiles {
+                request,
+                mode,
+                path,
+                ..
+            } => {
+                let event =
+                    match crate::services::choose_path(mode, &path, dirs::home_dir().as_deref()) {
+                        Ok(chosen) => BrowserEvent::ServiceDone {
+                            request,
+                            result: Ok(ServiceReply::Files(vec![chosen])),
+                        },
+                        Err(reason) => BrowserEvent::ChoiceRejected {
+                            request,
+                            path,
+                            reason,
+                        },
+                    };
+                self.queue.push_back(event);
+            }
             Effect::CancelService(request) => {
                 self.services().cancel(frontend, request);
                 self.ptys.cancel(request);

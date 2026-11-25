@@ -97,8 +97,8 @@ use sighurt_api::input::{
 use sighurt_api::keymap::{Browser, KeyBinding, KeyContext, Keys, TabInfo};
 use sighurt_api::semantic::SemanticAction;
 use sighurt_api::services::{
-    PageGrant, PageRequest, Pasted, PastedFile, Permission, PickMode, PtyProgram, Service, ServiceError,
-    ServiceReply, ServiceRequest, ServiceResult,
+    PageGrant, PageRequest, Pasted, PastedFile, Permission, PickMode, PtyProgram, Service,
+    ServiceError, ServiceReply, ServiceRequest, ServiceResult,
 };
 use sighurt_api::settings::Table;
 use sighurt_api::ui::Interface;
@@ -3335,8 +3335,7 @@ impl BrowserState {
             // of this one.
             Some(view) if went.is_some_and(|v| v != Some(view)) => {}
             Some(view) => {
-                if matches!(&event.kind, InputKind::Key(key) if key.state == ButtonState::Pressed)
-                {
+                if matches!(&event.kind, InputKind::Key(key) if key.state == ButtonState::Pressed) {
                     self.views.get_mut(&view).expect("shown").key_activated(at);
                 }
                 if is_typing(&event.kind) {

@@ -30,8 +30,10 @@
 //! first needs it), a name that never leads out of the folder, is never a dot file, hides no
 //! characters and fits a file system's 255 bytes, and no file left behind by
 //! a failed or cancelled download: at quit, the file of a download still waiting on its server
-//! is deleted by the owner. File pickers and permissions have no implementation yet and fail
-//! closed with `ServiceError::Unsupported`, as does anything else.
+//! is deleted by the owner. A page's file chooser is not performed here: the core holds it for
+//! the user's `file.choose <path>`, and [`choose_path`] checks that path (a `stat` on the owner
+//! thread, no dialog, no portal, no helper program). Permissions have no implementation yet
+//! and fail closed with `ServiceError::Unsupported`, as does anything else.
 //!
 //! Must not own: the decision whether a service is allowed (the core).
 
@@ -47,8 +49,8 @@ use std::time::{Duration, Instant};
 
 use sighurt_api::ids::RequestId;
 use sighurt_api::services::{
-    ClipboardData, DownloadSource, Pasted, Selection, Service, ServiceError, ServiceReply,
-    ServiceResult, MAX_PASTE,
+    ClipboardData, DownloadSource, Pasted, PickMode, Selection, Service, ServiceError,
+    ServiceReply, ServiceResult, MAX_PASTE,
 };
 
 use crate::paste;
@@ -272,9 +274,11 @@ impl Services {
                     .and_then(|dir| self.download(source, suggested_name, dir)),
             ),
             Service::OpenExternal { url } => Some(open_external(&url)),
-            Service::PickFiles { .. } | Service::Permission(_) | Service::Page(_) => {
-                Some(Err(ServiceError::Unsupported))
-            }
+            // The core never sends it on: it waits for `file.choose` (`choose_path`).
+            Service::PickFiles { .. } => Some(Err(ServiceError::Failed(
+                "a file chooser is answered with file.choose".into(),
+            ))),
+            Service::Permission(_) | Service::Page(_) => Some(Err(ServiceError::Unsupported)),
         }
     }
 
@@ -485,7 +489,7 @@ impl Services {
             };
             self.reporter().send(Completion::Status(format!(
                 "Pasting refused: what was copied is over a paste's limit of {limit}. \
-                 A page's file field takes bigger files."
+                 To give a page bigger files, click its file button and type the path."
             )));
         }
         error
@@ -706,6 +710,49 @@ pub(crate) fn what(result: &ServiceResult) -> String {
 const OPENER: &str = "xdg-open";
 #[cfg(target_vendor = "apple")]
 const OPENER: &str = "/usr/bin/open";
+
+/// The longest path `file.choose` takes, in bytes.
+const MAX_CHOSEN_PATH: usize = 4096;
+
+/// The file (or, for [`PickMode::OpenFolder`], the folder) the user's `typed` names, for the
+/// page's file chooser: `~` and `~/...` are `home`, anything else must be absolute. It must
+/// exist, and be a regular file (a folder for `OpenFolder`): `stat` follows links and opens
+/// nothing, so a named pipe or a device is refused without blocking. The engine opens the path
+/// itself; nothing is copied. `Err` says why not, for the user.
+pub fn choose_path(mode: PickMode, typed: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+    if typed.len() > MAX_CHOSEN_PATH || typed.contains('\0') {
+        return Err("That is not a usable path.".into());
+    }
+    let path = match typed.strip_prefix('~') {
+        Some("") => home.map(Path::to_path_buf),
+        Some(rest) if rest.starts_with('/') => home.map(|home| home.join(&rest[1..])),
+        Some(_) => return Err(format!("{typed}: only ~ and ~/... are the home directory.")),
+        None => Some(PathBuf::from(typed)),
+    };
+    let Some(path) = path else {
+        return Err("The home directory is not known.".into());
+    };
+    if !path.is_absolute() {
+        return Err(format!(
+            "{typed} is not an absolute path (start it with / or ~/)."
+        ));
+    }
+    let meta = std::fs::metadata(&path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => format!("{typed} does not exist."),
+        _ => format!("{typed}: {error}."),
+    })?;
+    match mode {
+        PickMode::OpenFolder if !meta.is_dir() => Err(format!("{typed} is not a folder.")),
+        PickMode::OpenFolder => Ok(path),
+        PickMode::OpenFile | PickMode::OpenFiles if meta.is_dir() => {
+            Err(format!("{typed} is a folder, not a file."))
+        }
+        PickMode::OpenFile | PickMode::OpenFiles if !meta.is_file() => {
+            Err(format!("{typed} is not a regular file."))
+        }
+        PickMode::OpenFile | PickMode::OpenFiles => Ok(path),
+    }
+}
 
 /// Hands `url` to the desktop's default handler ([`OPENER`]), without waiting for it.
 #[cfg(unix)]
@@ -1708,7 +1755,7 @@ mod paste_tests {
             })
             .collect();
         assert!(
-            told.len() == 1 && told[0].contains("100 bytes") && told[0].contains("file field"),
+            told.len() == 1 && told[0].contains("100 bytes") && told[0].contains("file button"),
             "{told:?}"
         );
         let failed = Err(ServiceError::Failed(
@@ -1785,6 +1832,57 @@ mod paste_tests {
             "{:?}",
             quitting.elapsed()
         );
+    }
+
+    #[test]
+    fn a_chosen_path_is_a_file_or_folder_that_exists_by_the_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let file = home.join("a%2fb.txt");
+        std::fs::write(&file, b"x").unwrap();
+        std::fs::create_dir(home.join("sub dir")).unwrap();
+        let file_mode = |typed: &str| choose_path(PickMode::OpenFile, typed, Some(home));
+        // `~` and `~/...` are the home directory; the name is kept as typed, `%` and all.
+        assert_eq!(file_mode("~/a%2fb.txt"), Ok(file.clone()));
+        assert_eq!(file_mode(file.to_str().unwrap()), Ok(file.clone()));
+        assert_eq!(
+            choose_path(PickMode::OpenFiles, "~/a%2fb.txt", Some(home)),
+            Ok(file)
+        );
+        // Anything else but an absolute path is refused, whatever exists there.
+        assert!(file_mode("a%2fb.txt").unwrap_err().contains("absolute"));
+        assert!(file_mode("./a%2fb.txt").unwrap_err().contains("absolute"));
+        assert!(file_mode("~root/x").unwrap_err().contains("home"));
+        assert!(choose_path(PickMode::OpenFile, "~/x", None)
+            .unwrap_err()
+            .contains("home directory"));
+        // Missing, a folder for a file, a file for the folder mode.
+        assert!(file_mode("~/missing")
+            .unwrap_err()
+            .contains("does not exist"));
+        assert!(file_mode("~/sub dir").unwrap_err().contains("is a folder"));
+        assert!(file_mode("~").unwrap_err().contains("is a folder"));
+        let folder = |typed: &str| choose_path(PickMode::OpenFolder, typed, Some(home));
+        assert_eq!(folder("~/sub dir"), Ok(home.join("sub dir")));
+        assert_eq!(folder("~"), Ok(home.to_path_buf()));
+        assert!(folder("~/a%2fb.txt").unwrap_err().contains("not a folder"));
+        assert!(folder("~/missing").unwrap_err().contains("does not exist"));
+        // Silly input is refused, not passed on.
+        assert!(file_mode(&"a".repeat(5000)).is_err());
+        assert!(file_mode("/tmp/a\0b").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chosen_pipe_is_refused_without_opening_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if made.is_ok_and(|status| status.success()) {
+            let typed = fifo.to_str().unwrap();
+            let error = choose_path(PickMode::OpenFile, typed, None).unwrap_err();
+            assert!(error.contains("not a regular file"), "{error}");
+        }
     }
 }
 
