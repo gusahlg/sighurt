@@ -34,9 +34,8 @@
 //!
 //! A navigation to an address WebKit doesn't load (`mailto:`, `tel:`, a custom scheme) is
 //! refused in WebKit. The browser's own request for it fails; the page's goes to the browser
-//! (`OpenRequested` in the current view) only when the user started it, as WebKit's
-//! user-gesture flag says: WebKit doesn't say which frame navigates, so a frame's or a script's
-//! navigation without one is refused, never handed over. The browser's request that WebKit
+//! (`OpenRequested` in the current view), whose activation rule decides whether it reaches the
+//! desktop (`sighurt_core::actions`) and tells the user when it doesn't. The browser's request that WebKit
 //! never starts ends with `NavigationFailed`: refused, stopped, or gone nowhere (see
 //! [`crate::navigation`]).
 //!
@@ -623,7 +622,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
                     push(events, EngineEvent::LoadingChanged { view: id, loading });
                 }
             }
-            Note::Elsewhere(url, gesture) => match page.navigator.refused(&url) {
+            Note::Elsewhere(url) => match page.navigator.refused(&url) {
                 // The browser asked for it: the core routed a URL here that WebKit can't load.
                 Some(navigation) => push(
                     events,
@@ -636,11 +635,10 @@ impl<T: WpeTarget> WpeRuntime<T> {
                         )),
                     },
                 ),
-                // A frame's or a script's navigation the user didn't start (an `<iframe>`
-                // pointing at `tel:`, a timer setting `location`): refused, never handed over.
-                None if !gesture => log::debug!(
-                    "wpe: refused a page's navigation to another scheme without a user gesture"
-                ),
+                // The page's: handed to the browser, whose activation rule decides (a link for
+                // another program goes to the desktop only after a click or key press in the
+                // page, and the user is told otherwise), with or without WebKit's user-gesture
+                // flag, as for every engine.
                 None => {
                     if let Some(document) = page.navigator.document() {
                         let disposition = OpenDisposition::CurrentView;
@@ -2191,6 +2189,11 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
 
     fn command(&mut self, view: ViewId, command: EngineCommand) -> Result<(), EngineError> {
         self.alive()?;
+        // The browser's copy is the user's act on this view: WebKit's clipboard write that
+        // follows is this view's, as after a key press in it (`clipboard`).
+        if command == EngineCommand::Copy && self.pages.contains_key(&view) {
+            self.note_input(view);
+        }
         let page = self
             .pages
             .get_mut(&view)

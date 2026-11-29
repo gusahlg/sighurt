@@ -1656,17 +1656,21 @@ CONF
     shot "$engine-02-scrolled"
 
     step "$engine: cached.html reloads"
+    # Counted on the page's script, /cached.js: on any reload WebKit fetches the main document
+    # without its cache (FrameLoader::defaultRequestCachingPolicy: ReloadIgnoringCacheData for
+    # a main resource), so only a subresource tells a reload that revalidates from one past the
+    # cache.
     open "$b/cached.html"
     sleep 1.5
     local u c u2 c2
-    u=$(served /cached.html); c=$(grep -c ' GET /cached.html conditional$' "$out/server.log")
+    u=$(served /cached.js); c=$(grep -c ' GET /cached.js conditional$' "$out/server.log")
     info "$engine: after the load: $u unconditional, $c conditional requests (all engines so far)"
     open ":page.reload"
     sleep 1.5
-    u2=$(served /cached.html); c2=$(grep -c ' GET /cached.html conditional$' "$out/server.log")
+    u2=$(served /cached.js); c2=$(grep -c ' GET /cached.js conditional$' "$out/server.log")
     info "$engine: after :page.reload: $((u2 - u)) unconditional, $((c2 - c)) conditional"
     if [[ $engine == wpe ]]; then
-      check "wpe: :page.reload makes a conditional request" "$(answer "$([[ $((c2 - c)) == 1 && $u2 == "$u" ]]; echo $?)" "unconditional +$((u2 - u)), conditional +$((c2 - c))")"
+      check "wpe: :page.reload revalidates the page's script (a conditional request)" "$(answer "$([[ $((c2 - c)) == 1 && $u2 == "$u" ]]; echo $?)" "unconditional +$((u2 - u)), conditional +$((c2 - c))")"
     fi
     u=$u2 c=$c2
     open ":page.reload hard"
@@ -1674,10 +1678,10 @@ CONF
       check "servo: :page.reload hard shows a notice (it can't reload past its cache)" "$(dg 5 "d['status']=='notice', d['status']")"
     fi
     sleep 1.5
-    u2=$(served /cached.html); c2=$(grep -c ' GET /cached.html conditional$' "$out/server.log")
+    u2=$(served /cached.js); c2=$(grep -c ' GET /cached.js conditional$' "$out/server.log")
     info "$engine: after :page.reload hard: $((u2 - u)) unconditional, $((c2 - c)) conditional"
     if [[ $engine == wpe ]]; then
-      check "wpe: :page.reload hard makes an unconditional request" "$(answer "$([[ $((u2 - u)) == 1 && $c2 == "$c" ]]; echo $?)" "unconditional +$((u2 - u)), conditional +$((c2 - c))")"
+      check "wpe: :page.reload hard fetches the script past the cache (unconditional)" "$(answer "$([[ $((u2 - u)) == 1 && $c2 == "$c" ]]; echo $?)" "unconditional +$((u2 - u)), conditional +$((c2 - c))")"
     else
       check "servo: :page.reload hard reloads (a request reaches the server)" "$(answer "$([[ $((u2 - u + c2 - c)) -ge 1 ]]; echo $?)" "unconditional +$((u2 - u)), conditional +$((c2 - c))")"
     fi
