@@ -47,8 +47,9 @@
 //! **Licence.** This crate's own source is Apache-2.0. It depends on and re-exports
 //! `sighurt-api`, which is AGPL-3.0-or-later, so a configuration built with it today is
 //! combined with AGPL-3.0-or-later code and compiled into `sig`: the Apache licence of this
-//! crate does not let such a configuration be distributed on other terms. A permissively
-//! licensed data crate, with configurations loaded as separate modules, is planned.
+//! crate does not let such a configuration be distributed on other terms. An experience is
+//! compiled into `sig`; loading one as a separate module is not planned
+//! (docs/rewrite/customization-2026-11-29.md, ruling A).
 //!
 //! Must not own: anything at run time (the engine, the mode, the presses taken are the core's),
 //! or a second vocabulary of actions: commands are [`Command`]s.
@@ -80,7 +81,8 @@ pub mod prelude {
     pub use sighurt_api::ui::{Anchor, Button, Interface, Kind, Node, Side};
 }
 
-/// The experience a configuration describes: its keys and its interface now, its events later.
+/// The experience a configuration describes: its keys and its interface, as data and functions
+/// that answer the browser's questions (it never reacts to events).
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct Experience {

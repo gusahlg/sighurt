@@ -1101,8 +1101,8 @@ available under Apache-2.0 from Oxide. The guest SDK (`sighurt-sdk`) and the exa
 Apache-2.0, so Wasm apps built with them may use any license. The configuration SDK
 (`sighurt-config`) is Apache-2.0 too, but it depends on and re-exports `sighurt-api`, which is
 AGPL-3.0-or-later: a configuration built with it today is combined with AGPL code and compiled
-into `sig`, so it is not freely licensable the way a Wasm app is. A permissively licensed data
-crate, with configurations loaded as separate modules, is planned. `sighurt-engine-servo` is
+into `sig`, so it is not freely licensable the way a Wasm app is. An experience is compiled into
+`sig`; loading one as a separate module is not planned. `sighurt-engine-servo` is
 `AGPL-3.0-or-later AND MPL-2.0`; `sig` built with Servo links Servo, which is MPL-2.0, and `sig`
 built with WPE WebKit loads WPE WebKit's libraries (LGPL and BSD licenses) dynamically.
 `sighurt-engine-cef` is `AGPL-3.0-or-later`; the CEF and Chromium BSD notices are in
