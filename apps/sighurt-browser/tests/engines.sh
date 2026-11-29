@@ -322,6 +322,8 @@ crash)
     nul-field:"nul-field ok"; do
     page=${item%%:*} want=${item#*:}
     step "$page in Servo"
+    # A fresh session: a sig that crashed left its tabs to restore.
+    rm -f "$session"
     start_sig "$base/$page.html"
     # The field fills the page's top: a click gives it the keyboard (and the input method).
     [[ $page == nul-field ]] && { sleep 2; click 640 $((chrome_h + 100)); key x; }
