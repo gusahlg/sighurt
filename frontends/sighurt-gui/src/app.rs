@@ -62,6 +62,16 @@
 //! next one two frames after the last, on the same surface (the second `surface` is then the
 //! one that falls back).
 //!
+//! While hint mode shows the engine's labels (`sighurt_core::BrowserState::hints`), the host owns
+//! one more target, the hints overlay ([`HintOverlay`]): shared memory over the page area, above
+//! every view and chrome surface, taking no pointer input, transparent where no label is. It is
+//! drawn by `sighurt_ui::hints::draw` with a CPU backend of its own, whatever `[ui] renderer` is
+//! (only shared memory can be transparent), again only when its labels, typed part or page
+//! rectangle change; when hint mode ends the target and the backend are dropped, so nothing of
+//! it is kept. It never invalidates a chrome surface. A page area or scale that changes while
+//! hint mode is on is `BrowserEvent::PageAreaChanged`, which ends it. Its diagnostics role is
+//! `hints`.
+//!
 //! A view's target outlives the view while its engine still holds the lease (Servo keeps a
 //! closing view until its GL context is free, and every lease after a crash). The host refuses
 //! a placement that leaves out a live target, so such a target is placed hidden until its lease
@@ -89,7 +99,7 @@ use calloop::ping::make_ping;
 use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction};
 use sighurt_api::engine::{EngineCommand, EngineWaker, PresentOutcome};
 use sighurt_api::events::Cursor;
-use sighurt_api::geometry::{LogicalSize, WindowRect};
+use sighurt_api::geometry::{LogicalSize, Scale, WindowRect};
 use sighurt_api::ids::{RequestId, SeatId, TargetId, ViewId, WindowId};
 use sighurt_api::input::{InputEvent, InputKind, KeyboardFocus, PointerButton, PointerEvent};
 use sighurt_api::services::{ClipboardData, Selection, ServiceError};
@@ -112,6 +122,7 @@ use sighurt_ui::extension::{
     contained, Chrome, ChromeAction, ChromeEvent, Completion, SurfaceName, TextField,
     MAX_COMPLETION_TITLE, MAX_COMPLETION_URL, MAX_SURFACES,
 };
+use sighurt_ui::hints::HintColors;
 use sighurt_ui::{Colors, Fonts, HomeInfo, Snapshot};
 use sighurt_wayland::{
     FramePermit, Host, HostEvent, InputRegion, Placement, PresentMode, TargetLease,
@@ -219,6 +230,24 @@ struct Gui {
     page_text_target: Option<TargetId>,
     /// Targets of forgotten views whose leases their engines still hold, placed hidden.
     retiring: Vec<TargetId>,
+    /// The hints overlay, while there are labels to show.
+    hints: Option<HintOverlay>,
+    /// The page area and scale hint mode started with (or the last time they were looked at),
+    /// while it is on.
+    hints_area: Option<(WindowRect, Scale)>,
+}
+
+/// The host-owned surface that shows the hint labels, and what it needs to draw them.
+struct HintOverlay {
+    /// Its target: shared memory, placed over the page area, last in the placement.
+    lease: TargetLease,
+    /// The CPU renderer of its own: the overlay is transparent, which the chrome's renderer
+    /// need not be able to draw.
+    backend: CpuBackend,
+    /// Shapes the labels' text with the shared font system.
+    fonts: Fonts,
+    /// What was last asked to be shown: drawn again only when this changes.
+    labels: chrome::HintLabels,
 }
 
 /// The chrome renderer's fallbacks, kept by the frontend so replacing the renderer doesn't
@@ -773,6 +802,12 @@ impl Gui {
                 input,
             });
         }
+        if let Some(overlay) = &self.hints {
+            // Last, so above every view and chrome surface.
+            self.placement_buf
+                .targets
+                .push(chrome::overlay_placement(overlay.lease.id(), page));
+        }
         if created {
             self.sync_chrome_text();
         }
@@ -847,6 +882,13 @@ impl Gui {
             .iter()
             .find(|(_, lease)| lease.id() == target)
             .map(|(&name, _)| name)
+    }
+
+    /// Whether `target` is the hints overlay's.
+    fn is_hints(&self, target: TargetId) -> bool {
+        self.hints
+            .as_ref()
+            .is_some_and(|overlay| overlay.lease.id() == target)
     }
 
     /// The target of the chrome's surface `surface`, once it has one.
@@ -955,6 +997,8 @@ impl App {
             keyboard_target: None,
             page_text_target: None,
             retiring: Vec::new(),
+            hints: None,
+            hints_area: None,
         };
         gui.chrome_actions(session.queue_mut(), configured);
         session.queue_mut().push_back(BrowserEvent::Start {
@@ -1264,11 +1308,151 @@ impl App {
             // A navigation whose tab the user left is no longer waited for.
             self.session.release_inactive_navigations();
         }
+        worked |= self.sync_hints();
         worked |= self.session.place(&mut self.gui);
         let shown = self.session.shown_view().map(|(_, entry)| entry.target);
         let focus = self.session.core().focus();
         self.gui.sync_keyboard_focus(focus, shown);
         worked
+    }
+
+    /// Brings the hints overlay up to date with the core's hint mode: made when there are labels
+    /// to show, redrawn (a new frame asked for) when they, what is typed or the page rectangle
+    /// change, dropped when there are none. A page area or scale that changed since hint mode
+    /// started is `PageAreaChanged`, which ends it. Returns whether anything changed.
+    fn sync_hints(&mut self) -> bool {
+        let gui = &mut self.gui;
+        let Some(size) = gui.size else {
+            return false;
+        };
+        let page = chrome::page_rect(gui.chrome.layout(), size);
+        let scale = gui
+            .leases
+            .values()
+            .next()
+            .map(|lease| lease.metrics().scale());
+        let core = self.session.core();
+        let on = core.hints().is_some();
+        let mut wanted = core
+            .hints()
+            .and_then(|hints| chrome::hint_labels_of(hints, page));
+        let mut worked = false;
+        match (on, scale) {
+            (true, Some(scale)) => {
+                if let Some(started) = gui.hints_area.replace((page, scale)) {
+                    if started != (page, scale) {
+                        self.session
+                            .queue_mut()
+                            .push_back(BrowserEvent::PageAreaChanged);
+                        self.session.run_core(&mut self.gui);
+                        // Hint mode has ended: its labels no longer line up.
+                        wanted = None;
+                        worked = true;
+                    }
+                }
+            }
+            (true, None) => {}
+            (false, _) => gui.hints_area = None,
+        }
+        let gui = &mut self.gui;
+        match (wanted, gui.hints.as_mut()) {
+            (None, None) => {}
+            (None, Some(_)) => {
+                // Nothing of it is kept: no target, no buffers, no glyphs.
+                gui.hints = None;
+                gui.layout_changed();
+                worked = true;
+            }
+            (Some(labels), Some(overlay)) => {
+                if overlay.labels != labels {
+                    if overlay.labels.page != labels.page {
+                        gui.place_dirty = true;
+                    }
+                    overlay.labels = labels;
+                    gui.host.invalidate(overlay.lease.id());
+                    worked = true;
+                }
+            }
+            (Some(labels), None) => {
+                match gui.host.create_target(gui.window, PresentMode::Shm, None) {
+                    Ok(lease) => {
+                        gui.host.invalidate(lease.id());
+                        gui.hints = Some(HintOverlay {
+                            lease,
+                            backend: CpuBackend::new(gui.fonts.clone()),
+                            fonts: Fonts::new(gui.fonts.clone()),
+                            labels,
+                        });
+                        gui.layout_changed();
+                        worked = true;
+                    }
+                    Err(error) => self
+                        .session
+                        .diagnostics_mut()
+                        .error(format!("no target for the hints overlay: {error}")),
+                }
+            }
+        }
+        worked
+    }
+
+    /// Draws the hints overlay for `permit`: its labels on a transparent scene, rendered by its
+    /// own CPU backend into the permit's buffer.
+    fn paint_hints(&mut self, permit: FramePermit) {
+        let Some(mut overlay) = self.gui.hints.take() else {
+            return;
+        };
+        let metrics = permit.metrics();
+        let mut frame = match permit.shm_frame() {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.session
+                    .diagnostics_mut()
+                    .error(format!("no buffer for the hints overlay: {error}"));
+                self.gui.hints = Some(overlay);
+                return;
+            }
+        };
+        let started = Instant::now();
+        let mut pen = Pen::new(metrics.rect());
+        let page = metrics.rect();
+        let colors = HintColors::default();
+        sighurt_ui::hints::draw(
+            &mut pen,
+            &mut overlay.fonts,
+            &colors,
+            page,
+            &overlay.labels.labels,
+        );
+        let scene = pen.finish();
+        let drawn = started.elapsed();
+        let (size, stride) = (frame.size(), frame.stride());
+        let buffer = PixelBuffer {
+            data: frame.pixels(),
+            width: size.width,
+            height: size.height,
+            stride,
+        };
+        let rendering = Instant::now();
+        let key = surface_key(overlay.lease.id());
+        let rendered = overlay
+            .backend
+            .render(key, &metrics, &scene, Output::Pixels(buffer));
+        let diag = self.session.diagnostics_mut();
+        match rendered {
+            Ok(RenderOutcome::Submitted) => {
+                frame.submit();
+                diag.chrome("hints", drawn, rendering.elapsed());
+            }
+            Ok(RenderOutcome::Unchanged) => {
+                frame.unchanged();
+                diag.chrome_unchanged(drawn);
+            }
+            Ok(RenderOutcome::Deferred) => diag
+                .error("the CPU renderer put off the hints overlay, which it never should".into()),
+            Err(error) => diag.error(format!("rendering the hints overlay failed: {error}")),
+        }
+        self.gui.hints = Some(overlay);
     }
 
     /// What the chrome shows: the core's tabs, the status line and the home page, contained.
@@ -1314,6 +1498,8 @@ impl App {
             let target = permit.target();
             if let Some(surface) = self.gui.surface_of(target) {
                 self.paint_chrome(surface, permit);
+            } else if self.gui.is_hints(target) {
+                self.paint_hints(permit);
             } else if let Some(view) = self.session.view_of(target) {
                 let size = permit.metrics().buffer();
                 let _ = self.session.present(view, permit, size);
@@ -1338,6 +1524,7 @@ impl App {
         self.gui.host.take_presentations(&mut presentations);
         for (target, latency) in presentations.drain(..) {
             let (role, engine) = match (self.gui.surface_of(target), self.session.view_of(target)) {
+                (None, _) if self.gui.is_hints(target) => ("hints", None),
                 (Some(surface), _) => (surface, None),
                 (None, Some(view)) => ("view", Some(self.session.view_report(view).0)),
                 (None, None) => ("retiring", None),
@@ -1354,9 +1541,10 @@ impl App {
         self.buffer_scratch.clear();
         let mut bytes = 0usize;
         let leases = &self.gui.leases;
+        let hints = self.gui.hints.as_ref().map(|overlay| overlay.lease.id());
         let scratch = &mut self.buffer_scratch;
         self.gui.host.for_each_buffer(|id, stats| {
-            let chrome = leases.values().any(|lease| lease.id() == id);
+            let chrome = leases.values().any(|lease| lease.id() == id) || hints == Some(id);
             scratch.push((stats.buffers, stats.retiring_generations, chrome));
             bytes += stats.bytes;
         });
@@ -1559,8 +1747,11 @@ impl App {
             window,
             leases,
             mut backend,
+            hints,
             ..
         } = self.gui;
+        // The overlay's own renderer and target go first.
+        drop(hints);
         // What the renderer made from the targets dies before the targets do, and the renderer
         // (its device and instance) before the host (RENDER.md §14.16).
         for lease in leases.values() {
@@ -1613,6 +1804,7 @@ fn report(gui: &Gui, session: &mut Session<Gui>, at_exit: bool) {
         .iter()
         .map(|t| {
             let (role, engine, tab) = match (gui.surface_of(t.target), session.view_of(t.target)) {
+                (None, _) if gui.is_hints(t.target) => ("hints", None, None),
                 (Some(surface), _) => (surface, None, None),
                 (None, Some(view)) => {
                     let (engine, tab) = session.view_report(view);
