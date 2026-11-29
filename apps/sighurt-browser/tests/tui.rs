@@ -486,6 +486,18 @@ impl Terminal {
             "the alternate screen was not left\n{}",
             self.context()
         );
+        // The title the terminal had is pushed at the start and popped at the end.
+        assert!(
+            has(&self.got, b"\x1b[22;0t"),
+            "the title was not pushed\n{}",
+            self.context()
+        );
+        let popped = self.got.windows(7).rposition(|w| w == b"\x1b[23;0t");
+        assert!(
+            popped > left,
+            "the title was not popped after the alternate screen\n{}",
+            self.context()
+        );
         let now = tcgetattr(&self.slave).unwrap();
         assert!(
             termios_matches(&now, &self.original),
@@ -547,6 +559,17 @@ fn sig_command() -> Command {
         }
         None => Command::new(sig),
     }
+}
+
+/// Where "Sighurt" is first written as text, not as the end of the terminal's title
+/// (`OSC 2`, `<page title> — Sighurt`).
+fn sighurt_text(bytes: &[u8]) -> Option<usize> {
+    let dash = "\u{2014} ".as_bytes();
+    (0..bytes.len().saturating_sub(6)).find(|&i| {
+        bytes[i..].starts_with(b"Sighurt")
+            && !bytes[..i].ends_with(dash)
+            && !bytes[..i].ends_with(b"\x1b]2;")
+    })
 }
 
 fn shows(bytes: &[u8], text: &str) -> bool {
@@ -1075,6 +1098,100 @@ fn y_y_writes_the_address_with_osc_52() {
         base64(url.as_bytes()),
         term.context()
     );
+}
+
+/// The terminal's title follows the shown tab: `OSC 2` with `<page title> — Sighurt`.
+#[test]
+fn the_terminals_title_is_the_shown_pages_title() {
+    let mut term = Terminal::start("title", &["demo://pattern"]);
+    let titled = term.wait(0, Duration::from_secs(15), |got| {
+        has(
+            got,
+            "\x1b]2;Demo: pattern \u{2014} Sighurt\x1b\\".as_bytes(),
+        )
+    });
+    assert!(titled, "no title for the page\n{}", term.context());
+    let since = term.got.len();
+    term.type_bytes(b":page.open demo://resize\r");
+    let moved = term.wait(since, Duration::from_secs(10), |got| {
+        has(got, "\x1b]2;Demo: resize \u{2014} Sighurt\x1b\\".as_bytes())
+    });
+    assert!(
+        moved,
+        "the title did not follow the page\n{}",
+        term.context()
+    );
+    // Written when it changes, not on every frame.
+    let titles = |got: &[u8]| got.windows(4).filter(|w| *w == b"\x1b]2;").count();
+    assert_eq!(titles(&term.got), 2, "{}", term.context());
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+    term.assert_restored();
+}
+
+/// `page.scroll` in text mode moves the text.
+#[test]
+fn page_scroll_moves_the_text_in_text_mode() {
+    let mut term = Terminal::start_in(
+        "scroll-text",
+        &["demo://pattern"],
+        REPLIES,
+        "mode = \"text\"",
+    );
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        shows(got, "Demo: pattern") && shows(got, "TEXT")
+    });
+    assert!(shown, "no page text\n{}", term.context());
+    // Eight rows: six for the page, which the demo page's text outgrows.
+    let since = term.got.len();
+    term.resize(80, 8);
+    let small = term.wait(since, Duration::from_secs(10), |got| {
+        shows(got, "Demo: pattern")
+    });
+    assert!(small, "no page text after the resize\n{}", term.context());
+    let since = term.got.len();
+    term.type_bytes(b":page.scroll down 20\r");
+    let scrolled = term.wait(since, Duration::from_secs(10), |got| {
+        shows(got, "Press me") || shows(got, "Agree") || shows(got, "Colour")
+    });
+    assert!(scrolled, "the text did not scroll\n{}", term.context());
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+}
+
+/// `page.scroll` in graphics mode is a pointer scroll to the engine, at the page's centre.
+#[test]
+fn page_scroll_in_graphics_mode_reaches_the_engine_as_a_pixel_scroll() {
+    let mut term = Terminal::start("scroll-graphics", &["demo://resize"]);
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    let since = term.got.len();
+    term.type_bytes(b":page.scroll down half\r");
+    // The page is 800 by 440 pixels, so half is 220 and the centre 400,220.
+    let said = term.wait(since, Duration::from_secs(10), |got| {
+        shows(got, "scroll pixels 0,220 at 400,220")
+    });
+    assert!(said, "no scroll at the engine\n{}", term.context());
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+}
+
+/// `y s` (`page.copy`) asks the engine for its selection, which reaches the clipboard.
+#[test]
+fn y_s_copies_the_engines_selection_with_osc_52() {
+    let mut term = Terminal::start("copy", &["demo://pattern"]);
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    let since = term.got.len();
+    term.type_bytes(b"ys");
+    let copied = term.wait(since, Duration::from_secs(10), |got| {
+        has(got, &osc52(b"demo selection"))
+    });
+    assert!(copied, "y s did not copy the selection\n{}", term.context());
 }
 
 /// Ctrl+V in the address line queries OSC 52 and inserts the terminal's answer.
@@ -3873,9 +3990,7 @@ fn a_new_tab_over_a_picture_shows_home_and_the_picture_comes_back() {
     assert!(home, "the new tab does not show home\n{}", term.context());
     let after = &term.got[since..];
     let delete = after.windows(7).position(|w| w == b"\x1b_Ga=d,");
-    let text = after
-        .windows(b"Sighurt".len())
-        .position(|w| w == b"Sighurt");
+    let text = sighurt_text(after);
     assert!(
         delete.is_some_and(|delete| text.is_some_and(|text| delete < text)),
         "the picture was not deleted before home's text ({delete:?}, {text:?})\n{}",
@@ -3911,9 +4026,7 @@ fn a_new_tab_over_a_picture_shows_home_and_the_picture_comes_back() {
         let blanked = after
             .windows(blank.len())
             .position(|w| w == blank.as_slice());
-        let text = after
-            .windows(b"Sighurt".len())
-            .position(|w| w == b"Sighurt");
+        let text = sighurt_text(after);
         assert!(
             blanked.is_some_and(|blanked| text.is_some_and(|text| blanked < text)),
             "round {round}: the sixel was not blanked before home's text\n{}",
