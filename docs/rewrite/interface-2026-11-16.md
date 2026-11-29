@@ -279,3 +279,62 @@ below are binding for the implementation and override the text above where they 
     terminal, with one pure layout result for drawing, page metrics and input mapping and
     one complete transition path when the tree changes at an unchanged terminal size. The
     tests the review lists are acceptance tests. The estimate above is withdrawn.
+
+## Labels, built (29 November 2026)
+
+Ruling 9 and stage 6, built in round 4 (the labels lane, branch `r4-labels`) as the study
+`customization-study.md` §3 item 3 sketched and the round's ruling F decided: **text computed by
+the experience's function, placed in either tree, shown by both frontends.** What was decided
+against the code:
+
+- **The question.** A label's function answers "what does this line say now" from the
+  read-only `Browser` view a key's custom action gets (plus `Browser::mode`, the one method the
+  study's item 2 adds, with the core's implementation) and returns `Vec<Span>`; a `Span` is text
+  and a `Tone` of the theme (`Text`, `Muted`, `Dim`, `Error`, `Accent`), never a colour or a
+  font. It holds nothing and causes nothing.
+- **Who evaluates, and when.** The core, not the frontends (ruling 9 said "the frontend"; the
+  study moved it to the core so both frontends read one answer): at the end of every update,
+  after `settle`, with the same `CoreBrowser` the key engine reads, for the running frontend's
+  tree only (`sighurt_core::labels`). What the labels say is kept; when it changed the update
+  redraws the chrome (`Effect::RedrawChrome`), otherwise it does not, so a frontend that builds
+  its chrome's input only on that effect skips an unchanged label for free, and page
+  animation, which reaches no update (`FrameReady` stays in the runtime), evaluates nothing.
+  There is no timer: a clock is not expressible, by design. Frontends read
+  `BrowserState::labels()` / `label(id)` where they build the chrome's snapshot.
+- **Bounds and containment.** `sighurt_api::ui::contain_spans`: at most 8 spans and 256
+  characters together; control characters and U+2028/2029 become spaces, bidi embedding,
+  override, isolate and mark characters go, empty spans go; the work is bounded by what is kept
+  and dropped. A label can echo a page's title, so this is the title rule. The window's
+  snapshot and the terminal's `sanitize` contain again, as for every string a chrome sees.
+- **A panicking function** is caught around the invocation only (`sighurt_core::guard`, a
+  scoped thread-local marker the terminal's panic hooks and `main`'s hook honour: the terminal
+  is not restored, the payload is not logged), shows nothing, gets one notice naming its
+  description, and is not called again while the tree has that label (in practice until `sig`
+  starts again: a configuration reload keeps the experience's functions). The experience lane
+  owns the shared helper; this one has its semantics and is replaced by it at the merge.
+- **The check** (`Node::check`): at most 3 labels per tree, ids unique; a label is a strip (a
+  line in a column, never in a row) or, in the window, an overlay layer; no `Size::Fixed` in
+  the terminal (a label there is one line). An experience with a problem is not used.
+- **Surfaces.** A label line is a surface of its own, like the status strip, never part of a
+  neighbour's run (`Kind::stands_alone`). Reasons: a label changes on its own schedule (a mode
+  switch, a zoom), and with the wgpu and Vulkan backends a surface is a swapchain re-rendered
+  whole, so sharing `chrome` would re-render the tabs and toolbar for every label change; the
+  drop rule (below) is the status strip's, which is a per-surface rule in `Layout::from_tree`.
+  The cost is names: label surfaces are `label-1` to `label-3` (tree order), a fixed pool, so
+  the host's 8-name limit (`MAX_SURFACES`, names are never forgotten) holds with
+  `chrome`, `tabs`, `status`, `page` and three labels, leaving one name for other lanes; a tree
+  without labels uses none. `MAX_CHROME_SURFACES` (7 per tree) counts each label line and layer.
+- **Order of sacrifice.** A label line gets its room after every other component and after the
+  status strip, and only if more than its own size is left, so it is the first line dropped
+  before the page loses its last room, in the window (pixels) and the terminal (rows) alike.
+- **Builders** (`sighurt-config`): `label(describe, f) -> LabelText` in the prelude (with
+  `Span`, `Tone`, `LabelText`; `&str` and `String` convert to a fixed label);
+  `UiBuilder::label(Side, text)` (Top: above the tabs; Bottom: above the status strip),
+  `UiBuilder::overlay_label(Anchor, text)` (a `Show::WhenNeeded` layer: listed only while it
+  says something, without pointer input), `TerminalUi::label(Side, text)` (Top: above the
+  summary; Bottom: above the command line). Applied last in `finish`, each with the next free
+  id of its tree. TOML still cannot write a label; `[ui.layout]`, `[tui.layout]` and
+  `[chrome.standard]` keep the labels when they move other components.
+- **Not built:** text functions for existing components (rejected: computed text is a
+  label's), the window title as a function (the actions lane makes the title follow the tab),
+  labels in a row.

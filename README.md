@@ -922,7 +922,8 @@ tabs are reached by keys and commands. Both name the engine a page runs in (`ser
 `wasm`, `cef`, `ladybird`, `netsurf`), small and muted: the standard chrome in each tab and at the address bar's right end, the
 line chrome at the line's end; `sig:` pages have none, and `engine-label = false` turns it off.
 Every chrome shows what pages say (titles, status text, addresses) contained to one line, and
-`sig`'s own notices whenever there are any.
+`sig`'s own notices whenever there are any. The standard chrome and the terminal also show the
+experience's labels ([below](#writing-your-own-experience-or-chrome)); the line chrome does not.
 
 ## Writing your own experience or chrome
 
@@ -970,6 +971,30 @@ pub fn configure() -> Experience {
     sig
 }
 ```
+
+**Labels: text of your own.** A label is a line (or, in the window, a corner over the page) whose
+text a function of yours computes from the same read-only view of the browser a custom action
+gets. Here the tab's place, the key mode and the zoom on a line at the bottom of both frontends:
+
+```rust
+let place = label("place, mode and zoom", |b| {
+    let zoom = b.tab(b.active_tab()).map_or(1.0, |tab| tab.zoom);
+    vec![Span::new(format!("[{}/{}] ", b.active_tab() + 1, b.tab_count()), Tone::Dim),
+         Span::new(b.mode().to_uppercase(), Tone::Accent),
+         Span::new(format!(" {:.0}%", zoom * 100.0), Tone::Muted)]
+});
+sig.ui.label(Side::Bottom, place.clone());          // the window: above the status strip
+sig.ui.terminal.label(Side::Bottom, place);         // the terminal: above the command line
+sig.ui.overlay_label(Anchor::TopRight, "hello");    // the window: over the page, while it says something
+```
+
+A span is text and a tone of the theme (`Text`, `Muted`, `Dim`, `Accent`, `Error`), never a colour.
+The core asks the function again after every change of the browser's state and a frontend draws
+the line again only when its answer changed; nothing asks it on a timer, so a label can't be a
+clock. What it shows is contained like a page's title (at most 8 spans and 256 characters, no
+control or bidi characters), a label line is the first line dropped when the page would lose its
+last room, and a function that panics shows nothing, with one notice naming it. At most three
+labels in each frontend; the configuration file can't write one.
 
 `sig` takes the experience apart when it starts: its keys go to the core. An experience with any
 problem (a bad key or command, a mode that doesn't exist, a key that starts another) is not used:
