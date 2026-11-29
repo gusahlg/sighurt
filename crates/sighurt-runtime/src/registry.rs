@@ -222,7 +222,12 @@ pub fn claim_logger() -> bool {
 /// is, with a notice naming the problems. What depends on the configuration file (its
 /// `[commands]`, its layout tables) is checked when the file loads.
 pub fn experience() -> (Keys, Interface, Vec<String>) {
-    let experience = sighurt_config_example::configure();
+    #[allow(unused_mut)]
+    let mut experience = sighurt_config_example::configure();
+    #[cfg(debug_assertions)]
+    if std::env::var_os("SIGHURT_TEST_LABELS").is_some() {
+        test_labels(&mut experience);
+    }
     let (interface, mut problems) = experience.interface();
     let (keys, keys_problems) = experience.finish();
     problems.extend(keys_problems);
@@ -239,6 +244,34 @@ pub fn experience() -> (Keys, Interface, Vec<String>) {
         problems.join("; ")
     );
     (keys, interface, vec![notice])
+}
+
+/// The labels the end-to-end tests look for (`SIGHURT_TEST_LABELS`, in debug builds only): in
+/// both trees a bottom line with the tab's place, the mode and the zoom, and in the window a
+/// fixed line at the top and the mode over the page's top-right corner while it is `insert`.
+#[cfg(debug_assertions)]
+fn test_labels(experience: &mut sighurt_config::Experience) {
+    use sighurt_api::ui::{Anchor, Side, Span, Tone};
+    let place = sighurt_config::label("place, mode and zoom", |b| {
+        let zoom = b.tab(b.active_tab()).map_or(1.0, |tab| tab.zoom);
+        vec![
+            Span::new(
+                format!("[{}/{}] ", b.active_tab() + 1, b.tab_count()),
+                Tone::Dim,
+            ),
+            Span::new(b.mode().to_uppercase(), Tone::Accent),
+            Span::new(format!(" {:.0}%", zoom * 100.0), Tone::Muted),
+        ]
+    });
+    let insert = sighurt_config::label("the insert mode", |b| match b.mode() {
+        "insert" => vec![Span::new("typing goes to the page", Tone::Error)],
+        _ => Vec::new(),
+    });
+    let ui = &mut experience.ui;
+    ui.label(Side::Bottom, place.clone());
+    ui.label(Side::Top, "labels test");
+    ui.overlay_label(Anchor::TopRight, insert);
+    ui.terminal.label(Side::Bottom, place);
 }
 
 /// What a runtime is started with.

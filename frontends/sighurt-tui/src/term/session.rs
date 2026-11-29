@@ -1180,7 +1180,9 @@ fn install_panic_hook() {
     let previous: PanicHook = std::panic::take_hook();
     PREV_HOOK.store(Box::into_raw(Box::new(previous)), Ordering::Release);
     std::panic::set_hook(Box::new(|info| {
-        if OWNER.load(Ordering::Acquire) == current_tid() {
+        // A configuration function's panic, which its caller recovers from: the terminal stays.
+        let recovered = sighurt_core::guard::guarded().is_some();
+        if !recovered && OWNER.load(Ordering::Acquire) == current_tid() {
             if let Some(state) = load_state() {
                 let _ = restore_signal_safe(state);
             }

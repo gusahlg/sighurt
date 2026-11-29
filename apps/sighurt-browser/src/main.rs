@@ -271,6 +271,12 @@ fn install_panic_hook() {
         if sighurt_engine_servo::should_panic_hook_suppress_termination() {
             return;
         }
+        // A configuration function's panic, which its caller recovers from: said without its
+        // payload, which can hold page text the function read.
+        if let Some(describe) = sighurt_core::guard::guarded() {
+            log::error!("the configuration's function {describe:?} panicked");
+            return;
+        }
         // Servo turns a script thread's logged panic into `notify_crashed`.
         log::error!("panic: {info}");
         default(info);

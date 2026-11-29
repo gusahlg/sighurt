@@ -4059,3 +4059,59 @@ fn signals_end_sig_and_the_shell_sig_terminal_runs() {
         }
     }
 }
+
+/// With `SIGHURT_TEST_LABELS` the terminal tree has a label line above the command line: the
+/// tab's place, the mode and the zoom, redrawn as they change.
+#[test]
+fn a_label_line_follows_the_mode_the_tabs_and_the_zoom() {
+    let mut term = Terminal::start_env(
+        "labels",
+        &["demo://pattern"],
+        KITTY_REPLIES,
+        "",
+        Seed::None,
+        "xterm-kitty",
+        false,
+        |_| vec![("SIGHURT_TEST_LABELS".into(), "1".into())],
+    );
+    let label_row = |term: &Terminal| screen(&term.got, 80, 24)[22].trim_end().to_owned();
+    let expect = |term: &mut Terminal, keys: &str, text: &str| {
+        let since = term.got.len();
+        if !keys.is_empty() {
+            term.type_bytes(&kitty_keys(keys));
+        }
+        let start = Instant::now();
+        while label_row(term) != text {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "after {keys:?} the label line is {:?}, not {text:?}\n{}",
+                label_row(term),
+                term.context()
+            );
+            term.wait(since, Duration::from_millis(100), |_| false);
+        }
+    };
+    expect(&mut term, "", "[1/1] NORMAL 100%");
+    expect(&mut term, "\x1b", "[1/1] INSERT 100%");
+    expect(&mut term, "\x1b", "[1/1] NORMAL 100%");
+    // `t` opens the new tab's address line; Escape closes it.
+    expect(&mut term, "t", "[2/2] NORMAL 100%");
+    expect(&mut term, "\x1b", "[2/2] NORMAL 100%");
+    expect(&mut term, "+", "[2/2] NORMAL 110%");
+    let rows = screen(&term.got, 80, 24);
+    let dir = Path::new("/data/sig-builds/test-out/round-1129/labels");
+    let _ = fs::create_dir_all(dir);
+    let _ = fs::write(dir.join("tui-grid.txt"), rows.join("\n"));
+    assert!(
+        !rows[23].contains("NORMAL"),
+        "the command line is below the label: {rows:?}"
+    );
+    term.type_bytes(&kitty_keys("q"));
+    let status = term.exit();
+    assert!(
+        status.success(),
+        "sig exited with {status:?}\n{}",
+        term.context()
+    );
+    term.assert_restored();
+}

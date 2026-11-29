@@ -984,7 +984,9 @@ fn install_panic_hook() {
             Ok(current) => current.clone(),
             Err(_) => None,
         };
-        if let Some(shared) = current {
+        // A configuration function's panic, which its caller recovers from: the console stays.
+        let recovered = sighurt_core::guard::guarded().is_some();
+        if let Some(shared) = current.filter(|_| !recovered) {
             if shared.owner == unsafe { GetCurrentThreadId() } {
                 let _ = restore_shared(&shared);
             }
