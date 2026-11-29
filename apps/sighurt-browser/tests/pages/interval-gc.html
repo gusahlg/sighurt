@@ -1,0 +1,28 @@
+<!doctype html><title>interval-gc</title>
+<body>interval callbacks under GC
+<script>
+// Regression page (servo/servo#48538): intervals and timeouts whose callbacks and arguments
+// only the timers hold, repeated while other timers allocate, so collections (and the
+// compacting kind, which moves objects) happen while callbacks are out of the timer list.
+// The title becomes "interval-gc ok" when every interval ran its count with its argument.
+const N = 20, COUNT = 15;
+let done = 0, junk = null;
+for (let i = 0; i < N; i++) {
+  (function (arg) {
+    let n = 0;
+    const id = setInterval(function (a) {
+      if (a.v !== arg.v) { document.title = "interval-gc bad argument"; return; }
+      if (++n === COUNT) {
+        clearInterval(id);
+        if (++done === N) document.title = "interval-gc ok";
+      }
+    }, 5, arg);
+  })({ v: i, pad: new Array(200).fill(i) });
+}
+const churn = setInterval(function () {
+  junk = [];
+  for (let i = 0; i < 40000; i++) junk.push({ a: [i, i, i] });
+  junk = null;
+  if (done === N) clearInterval(churn);
+}, 3);
+</script>

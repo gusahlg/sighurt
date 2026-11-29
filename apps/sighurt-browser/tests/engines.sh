@@ -80,6 +80,13 @@
 #           relative path is refused and the line opens again holding it; Escape then a key in the
 #           page cancels (the page hears it); Escape then the line again (ctrl-l) and file.choose
 #           still picks the file
+#   crash   pages that killed sig through Servo stay harmless: timers due together whose
+#           callbacks a GC collected while the first ran (servo/servo#48538, the user's SIGSEGV in
+#           JS::GetNonCCWObjectGlobal), intervals under collections, callbacks from other realms
+#           whose frames are removed or navigated (timers, animation frames, microtasks,
+#           promises, observers, listeners), WebGL buffer churn and a focused field holding NULs (the
+#           input method's surrounding text): each page in its own sig,
+#           which must report the page's result in its title and still be running
 #   fullscreen  a page's element fullscreen in Servo and in WPE: a click on the page's button
 #           makes the page and the window fullscreen (the page fills the output, the chrome
 #           hides); Escape (unbound: the core's own) leaves both and the page sees it; a click
@@ -99,7 +106,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: engines.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo wasm cross settings links wpe showcase labels switch find fullscreen paste choose)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo crash wasm cross settings links wpe showcase labels switch find fullscreen paste choose)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (the demo engine's tests build it with other
   # features); this link keeps the binary these runs use. It is made under the same hold of the
@@ -308,6 +315,24 @@ finish() {
 check "the compositor renders with the GPU" "$(answer "$([[ $SIG_SWAY_RENDERER == gles2 ]]; echo $?)" "sway's renderer: $SIG_SWAY_RENDERER")"
 
 case $scenario in
+crash)
+  # page:title the page reaches when its work is done
+  for item in timers-gc:"timers-gc ok" interval-gc:"interval-gc ok" \
+    foreign-callbacks:"foreign-callbacks ok" webgl-buffers:"webgl-buffers done" \
+    nul-field:"nul-field ok"; do
+    page=${item%%:*} want=${item#*:}
+    step "$page in Servo"
+    start_sig "$base/$page.html"
+    # The field fills the page's top: a click gives it the keyboard (and the input method).
+    [[ $page == nul-field ]] && { sleep 2; click 640 $((chrome_h + 100)); key x; }
+    check "$page: the page finishes in Servo" \
+      "$(sess 90 "url(1)=='$base/$page.html' and seg(1)['engine']=='servo' and (seg(1).get('title') or '').startswith('$want'), (url(1), seg(1).get('title'))")"
+    check "$page: sig is still running" "$(answer "$(kill -0 "$sig_pid" 2>/dev/null; echo $?)" "pid $sig_pid")"
+    key -M ctrl q -m ctrl
+    wait_sig
+    check "$page: sig quits cleanly afterwards" "$(answer $? "exit status")"
+  done
+  ;;
 servo)
   step "two tabs: a local page, and a WebGL page in the background"
   start_sig "$base/input.html" "$base/animated.html"
