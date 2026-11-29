@@ -920,7 +920,7 @@ labels)
   cp "$out/config/sighurt/config.toml" "$out/base.toml"
   export SIGHURT_TEST_LABELS=1
   point 640 400
-  roles="sorted(x['role'] for x in t if x['role'].startswith('label'))"
+  roles="sorted(x['role'] for x in t if x['role'].startswith('label') and x['mapped'])"
   paints="c['chrome_paints'], c['paints_chrome'], c['paints_status'], c['paints_page']"
   for renderer in cpu wgpu vulkan; do
     step "── $renderer"
