@@ -545,6 +545,13 @@ impl Gui {
                 ChromeAction::SelectTab(tab) => queue.push_back(BrowserEvent::SelectTab(tab)),
                 ChromeAction::CloseTab(tab) => queue.push_back(BrowserEvent::CloseTab(tab)),
                 ChromeAction::Focus(focus) => queue.push_back(BrowserEvent::Focus(focus)),
+                // The text may be a password: it goes to the core and nowhere else.
+                ChromeAction::PromptText { prompt, text } => {
+                    queue.push_back(BrowserEvent::PromptText { prompt, text })
+                }
+                ChromeAction::PromptPick { prompt, choice } => {
+                    queue.push_back(BrowserEvent::PromptPick { prompt, choice })
+                }
                 ChromeAction::Copy(text) => {
                     let item = ClipboardData {
                         mime_type: TEXT_TYPES[0].into(),

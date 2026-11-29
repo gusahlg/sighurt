@@ -17,7 +17,9 @@
 //! command the address editor holds; a terminal too narrow for both drops it.
 //! After the
 //! address editor's text, with the cursor at its end, the rest of a visited
-//! address it completes to shows in grey ([`ChromeState::address_ghost`]).
+//! address it completes to shows in grey ([`ChromeState::address_ghost`]). The prompt's rows
+//! ([`crate::prompt`]) are drawn over the page by the owner loop after this; it uses this
+//! module's `editor_line` and `fit_cols`.
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -617,7 +619,7 @@ const PROMPT: &str = "→ ";
 /// The find field's prompt.
 const FIND_PROMPT: &str = "/";
 
-fn editor_line(editor: &LineEditor, prompt: &str, cols: u16) -> (String, Option<u16>) {
+pub(crate) fn editor_line(editor: &LineEditor, prompt: &str, cols: u16) -> (String, Option<u16>) {
     let cols = usize::from(cols);
     let prompt_width = prompt.width();
     if cols == 0 {
@@ -649,7 +651,7 @@ fn put_fitted(grid: &mut Grid, row: u16, text: &str) {
     );
 }
 
-fn fit_cols(text: &str, cols: u16) -> String {
+pub(crate) fn fit_cols(text: &str, cols: u16) -> String {
     let cols = usize::from(cols);
     if text.width() <= cols {
         return text.to_string();

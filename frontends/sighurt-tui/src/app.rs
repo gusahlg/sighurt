@@ -96,6 +96,19 @@
 //! (at most 20 in the server) and sends them all again when it redraws the pane; that replay
 //! is the price of never blanking.
 //!
+//! The prompt (`docs/rewrite/prompt-2026-11-29.md` §7, [`crate::prompt`]): after every turn of
+//! the core ([`App::sync_prompt`]) the loop takes the core's open question as its own. While one
+//! is open the chrome's keyboard is the prompt's (the keys no binding took become `prompt.*`
+//! commands or edits of its input, reported as `BrowserEvent::PromptText`), a paste goes into
+//! its input, a click on its rows picks a choice and no mouse event over them reaches the page,
+//! and the address line the core opened is not drawn as editing. The prompt's rows are drawn
+//! last over the bottom of the page rows, in text mode and in graphics. No view is resized for
+//! it (a resize can close a `<select>` in the engine): the picture is cut above its rows by
+//! showing the top rows of the same frame (no copy, `TargetHandle::with_frame_top`) in a
+//! smaller place, and shown again whole, in its old place, when the prompt ends or changes
+//! height (`Tui::prompt_cover`; a sixel is blanked and written over as for any new place).
+//! Nothing is drawn if the page has no rows at all.
+//!
 //! Logs go to `{state_dir}/sighurt/tui.log` before any engine starts. The terminal's modes are
 //! turned off before the engines shut down (its images are deleted first, while the alternate
 //! screen is up), and restored on every other way out: error, panic (the terminal's hook) and
@@ -149,6 +162,7 @@ use crate::input::{
     cell_to_page_offset, cell_to_page_pixel, CellPixels, PageCells, PointerCapture, Release,
 };
 use crate::kitty::{self, CellRect};
+use crate::prompt::{Click, Open};
 use crate::sixel;
 use crate::target::{TargetHandle, TermPermit, TermTarget};
 use crate::term::tmux::{self, Passthrough};
@@ -547,6 +561,13 @@ struct Tui {
     next_image: u32,
     /// The address line, while `location.focus` has it, or the find field.
     editing: Option<LineEditor>,
+    /// The question the core holds open, as [`App::sync_prompt`] last saw it, with the input's
+    /// editor ([`crate::prompt`]). While it is `Some` the chrome's keyboard is the prompt's, and
+    /// the command line is not drawn as editing.
+    prompt: Option<Open>,
+    /// How many of the page rows' last rows the prompt covers now: the page image is cut above
+    /// them ([`Tui::image_page`]). A change shows the picture again, in its new place.
+    prompt_cover: u16,
     /// [`Self::editing`] is the find field (`page.find` without text).
     finding: bool,
     /// The find field's text as last searched for, trimmed: an edit that leaves it searches
@@ -818,6 +839,8 @@ impl App {
             views: HashMap::new(),
             next_image: 1,
             editing: None,
+            prompt: None,
+            prompt_cover: 0,
             finding: false,
             find_sent: String::new(),
             searches: HashMap::new(),
@@ -909,6 +932,31 @@ impl App {
         if !self.tui.releases.is_empty() {
             self.flush_releases();
         }
+        self.sync_prompt();
+    }
+
+    /// Takes the core's open prompt as this frontend's: opened, ended, or changed (a new id
+    /// starts the input again). It runs after every turn of the core, so a key handled next
+    /// is the prompt's.
+    fn sync_prompt(&mut self) {
+        let view = self.session.core().prompt();
+        match (&mut self.tui.prompt, view) {
+            (None, None) => {}
+            (None, Some(view)) => {
+                self.tui.prompt = Some(Open::new(view));
+                self.tui.chrome_dirty = true;
+            }
+            (Some(_), None) => {
+                self.tui.prompt = None;
+                self.tui.chrome_dirty = true;
+            }
+            (Some(open), Some(view)) => {
+                if open.view() != &view {
+                    open.update(view);
+                    self.tui.chrome_dirty = true;
+                }
+            }
+        }
     }
 
     /// Queues for the core what the find field typed and what [`Tui::find_events`] holds.
@@ -953,6 +1001,7 @@ impl App {
             let mut worked = self.drain_input();
             worked |= self.deliver_clipboard_failures();
             worked |= self.session.service_completions(&mut self.tui);
+            self.sync_prompt();
             // sig://config's editor ended, which the watch misses for a linked target: read
             // the file in this pass, since nothing may wake the loop again.
             if self.session.take_config_edited() {
@@ -962,6 +1011,7 @@ impl App {
             worked |= self.send_metrics();
             self.tui.active_url = active_url(self.session.core());
             worked |= self.session.pump(&mut self.tui);
+            self.sync_prompt();
             // After the pump, which may have opened a view: nothing is drawn for it before the
             // engine is asked for its text.
             worked |= self.sync_semantics();
@@ -1124,7 +1174,7 @@ impl App {
                 .is_none_or(|at| at <= Instant::now())
             && self.tui.drop_due().is_none_or(|at| at <= Instant::now())
             && self.tui.placed.is_some_and(|(at, epoch, _)| {
-                at == page_place(self.tui.page) && epoch == self.tui.metrics.epoch()
+                at == self.tui.image_place() && epoch == self.tui.metrics.epoch()
             })
             && self.image_waiting()
     }
@@ -1275,7 +1325,7 @@ impl App {
             }
             // A field being edited in text mode or an option being chosen has the keyboard: the
             // keymap never sees these, so typing `q` into a field is typing.
-            TermEvent::Key(key) if self.tui.text.prompting() => {
+            TermEvent::Key(key) if self.tui.text.prompting() && self.tui.prompt.is_none() => {
                 self.tui.chrome_dirty = true;
                 for act in self.tui.text.prompt_key(&key) {
                     self.session.queue_mut().push_back(semantic_event(act, at));
@@ -1304,6 +1354,13 @@ impl App {
     /// and otherwise nobody's.
     fn paste(&mut self, mut text: String) -> Option<InputKind> {
         cut(&mut text, MAX_PASTE);
+        // The question has the keyboard: a paste is its input's (a password's too).
+        if let Some(open) = self.tui.prompt.as_mut() {
+            let events = open.paste(&text);
+            self.session.queue_mut().extend(events);
+            self.tui.chrome_dirty = true;
+            return None;
+        }
         if self.tui.text.paste(&text) {
             self.tui.chrome_dirty = true;
             return None;
@@ -1348,6 +1405,17 @@ impl App {
                 modifiers,
             });
             return Some(BrowserEvent::Button { view, event, at });
+        }
+        // The prompt's rows are drawn over the page: they take every mouse event over them, and
+        // a left press on a choice picks it.
+        if let Some(open) = &self.tui.prompt {
+            let press = mouse.state == ButtonState::Pressed
+                && mouse.button == Some(PointerButton::Left)
+                && !mouse.motion
+                && mouse.wheel.is_none();
+            if let Click::Inside(pick) = open.click(mouse.column, mouse.row, press) {
+                return pick;
+            }
         }
         if let Some(event) = self.home_mouse(&mouse) {
             return event;
@@ -1754,6 +1822,20 @@ impl App {
                 cursor = cursor.or(edit.map(|(column, row)| CellCursor { column, row }));
             }
         }
+        // The prompt goes last, over the bottom of the page rows (a picture is cut above it).
+        let mut covered = 0;
+        if let Some(open) = self.tui.prompt.as_mut() {
+            let drawn = open.draw(&mut self.tui.grid, area);
+            covered = drawn.rows;
+            cursor = drawn.cursor.map(|(column, row)| CellCursor { column, row });
+        }
+        if covered != self.tui.prompt_cover {
+            self.tui.prompt_cover = covered;
+            // The picture goes again, cut or whole as the prompt now leaves it.
+            for pixels in self.tui.targets.values_mut() {
+                pixels.on_screen = false;
+            }
+        }
         out.extend(self.tui.grid.diff());
         match cursor {
             Some(cursor) => {
@@ -1993,8 +2075,18 @@ impl App {
         ChromeState {
             tabs,
             active,
-            address_editing: self.tui.editing.clone(),
-            address_ghost: self.tui.ghost_suffix().map(str::to_owned),
+            // The prompt has the keyboard (the core moved it to the chrome): the line is not
+            // drawn as the one editing.
+            address_editing: self
+                .tui
+                .editing
+                .clone()
+                .filter(|_| self.tui.prompt.is_none()),
+            address_ghost: self
+                .tui
+                .ghost_suffix()
+                .filter(|_| self.tui.prompt.is_none())
+                .map(str::to_owned),
             finding: self.tui.finding,
             find,
             error: self.tui.line_error().map(str::to_owned),
@@ -2016,6 +2108,7 @@ impl App {
             return;
         };
         let metrics = self.tui.metrics;
+        let page = self.tui.image_page();
         let protocol = self.tui.protocol;
         let (cell_width, cell_height) = {
             let size = self.tui.terminal.size();
@@ -2077,8 +2170,20 @@ impl App {
         if held || image_later {
             return;
         }
-        let page = self.tui.page;
         let place = page_place(page);
+        if page.rows == 0 {
+            // The prompt covers every page row: no picture, and none left under it (kitty's
+            // draws above text; a sixel or the placeholder cells are written over by the
+            // prompt's text).
+            match protocol {
+                Protocol::Kitty => out.extend(kitty::delete(pixels.image)),
+                Protocol::KittyTmux => out.extend(kitty::wrap_tmux(&kitty::delete(tmux_image))),
+                Protocol::Sixel | Protocol::None => {}
+            }
+            self.tui.placed = None;
+            pixels.on_screen = true;
+            return;
+        }
         // A sixel for the place and layout of the one on the page rows goes over it as it
         // is. Blanking first would make tmux free its stored image and redraw the pane, which
         // shows the rows black until the new image has arrived: a flicker on every frame.
@@ -2121,9 +2226,10 @@ impl App {
             .saturating_sub(prefix.len())
             .saturating_sub(suffix.len());
         let image = pixels.image;
-        let Some(encoded) = pixels
-            .handle
-            .with_frame(metrics.epoch(), |frame| match protocol {
+        let Some(encoded) = pixels.handle.with_frame_top(
+            metrics.epoch(),
+            Some((page.rows, self.tui.page.rows)),
+            |frame| match protocol {
                 Protocol::Kitty => {
                     kitty::encode(frame, image, place, max).map_err(|e| e.to_string())
                 }
@@ -2133,8 +2239,8 @@ impl App {
                     kitty::encode_tmux(frame, tmux_image, place, max).map_err(|e| e.to_string())
                 }
                 Protocol::None => Err("no graphics protocol".into()),
-            })
-        else {
+            },
+        ) else {
             // No frame for this layout yet: the engine's next one brings it.
             return;
         };
@@ -2285,6 +2391,22 @@ impl Tui {
         }
         self.settings = settings;
         self.relayout();
+    }
+
+    /// The page rows the picture covers: all of them, less those the prompt covers at the
+    /// bottom. The prompt's rows are text; the picture is cut above them rather than the view
+    /// resized (a resize can close a `<select>` in the engine), by showing the top rows of the
+    /// same frame ([`crate::target::TargetHandle::with_frame_top`]).
+    fn image_page(&self) -> PageArea {
+        PageArea {
+            rows: self.page.rows.saturating_sub(self.prompt_cover),
+            ..self.page
+        }
+    }
+
+    /// Where the picture goes: [`Self::image_page`]'s cells.
+    fn image_place(&self) -> CellRect {
+        page_place(self.image_page())
     }
 
     /// The page rows hold no sixel: blanked, cleared or drawn as text, so tmux keeps none.
@@ -3145,6 +3267,18 @@ impl Frontend for Tui {
     }
 
     fn chrome_input(&mut self, event: InputEvent, queue: &mut VecDeque<BrowserEvent>) {
+        // The question has the keyboard: its keys, never the address line's or home's.
+        if let Some(open) = self.prompt.as_mut() {
+            match event.kind {
+                InputKind::Key(key) => queue.extend(open.key(&key)),
+                InputKind::TextInput(TextInputEvent {
+                    commit: Some(text), ..
+                }) => queue.extend(open.insert(&text)),
+                _ => {}
+            }
+            self.chrome_dirty = true;
+            return;
+        }
         match event.kind {
             // A key for the page while it shows home (passed, or `page.send-key`): home's, as
             // text mode's keys are a page's.
@@ -4283,6 +4417,8 @@ mod tests {
             views: HashMap::new(),
             next_image: 1,
             editing: None,
+            prompt: None,
+            prompt_cover: 0,
             finding: false,
             find_sent: String::new(),
             searches: HashMap::new(),
