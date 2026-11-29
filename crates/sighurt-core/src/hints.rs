@@ -161,8 +161,11 @@ impl Hints {
 
     /// [`Hints::push`], typed at `at`.
     pub(crate) fn push_at(&mut self, c: char, at: Instant) -> Step {
-        self.typed_at = Some(at);
-        self.push(c)
+        let step = self.push(c);
+        if step != Step::Ignored {
+            self.typed_at = Some(at);
+        }
+        step
     }
 
     /// Backspace: takes the last character typed back. Whether anything changed.

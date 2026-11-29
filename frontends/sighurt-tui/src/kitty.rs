@@ -156,6 +156,26 @@ pub fn encode_tmux(
     })
 }
 
+/// The z-index that puts an image below the cells that have a background colour, and so below
+/// the text: the first value under `i32::MIN / 2` (kitty's graphics protocol, "z-index").
+/// Cells with the default background show the image through them.
+const BELOW_BACKGROUNDS: &str = "z=-1073741825,";
+
+/// [`encode`]'s bytes with the image placed below the cells that have a background, instead
+/// of over every cell (z-index 0, kitty's default, which hides text written on it). Hint
+/// labels are cells with a yellow background, so the page picture shows through the rest of
+/// the page rows and the labels show over it. The z-index is a key of the first chunk's
+/// control data (`a=T,...`); the bytes are returned as they were if it is not found. Not for
+/// [`encode_tmux`]: its image is shown by text cells already.
+pub fn below_backgrounds(mut bytes: Vec<u8>) -> Vec<u8> {
+    const HEAD: &[u8] = b"a=T,";
+    if let Some(at) = bytes.windows(HEAD.len()).position(|w| w == HEAD) {
+        let at = at + HEAD.len();
+        bytes.splice(at..at, BELOW_BACKGROUNDS.bytes());
+    }
+    bytes
+}
+
 thread_local! {
     static LOCAL: RefCell<Encoder> = RefCell::new(Encoder::new());
 }
@@ -1261,6 +1281,20 @@ mod tests {
         let mut rgba = Vec::new();
         decoder.read_to_end(&mut rgba).expect("zlib");
         rgba
+    }
+
+    #[test]
+    fn hint_labels_place_the_image_below_cell_backgrounds() {
+        let plain = encode_of(2, 1, vec![0, 0, 128, 128, 0, 255, 0, 255, 0, 0], 10);
+        let under = below_backgrounds(plain.clone());
+        let parts = payloads(&under);
+        assert_eq!(parts.len(), 1);
+        assert!(parts[0].0.starts_with("a=T,z=-1073741825,f=32"), "{}", parts[0].0);
+        // Only the control data changed: the pixels are the same.
+        assert_eq!(rgba_of(&under), rgba_of(&plain));
+        assert_eq!(under.len(), plain.len() + BELOW_BACKGROUNDS.len());
+        // Bytes with no placing command are returned as they were.
+        assert_eq!(below_backgrounds(b"abc".to_vec()), b"abc");
     }
 
     #[test]

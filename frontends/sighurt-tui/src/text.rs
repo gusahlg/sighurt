@@ -26,6 +26,7 @@
 
 use std::collections::HashMap;
 
+use sighurt_api::hints::HintTargets;
 use sighurt_api::ids::{DocumentGeneration, RequestId, ViewId};
 use sighurt_api::input::{ButtonState, Key, KeyEvent};
 use sighurt_api::semantic::{
@@ -529,6 +530,18 @@ impl TextPages {
     pub fn place(&self, view: ViewId) -> Option<(usize, Option<usize>)> {
         let page = self.pages.get(&view)?;
         Some((page.view.scroll, page.view.focused_item))
+    }
+
+    /// The links and controls `view`'s page shows now, as hint targets in cells of the page
+    /// rows ([`crate::hints::text_targets`]); `None` before its first snapshot.
+    pub fn hint_targets(&self, view: ViewId) -> Option<HintTargets> {
+        let page = self.pages.get(&view)?;
+        Some(crate::hints::text_targets(
+            &page.doc,
+            page.view.scroll,
+            self.cols,
+            self.rows,
+        ))
     }
 
     /// A key the keymap left for `view`'s page. Returns the action it chose, if any. A field it

@@ -126,6 +126,7 @@ use sighurt_api::semantic::SemanticSnapshot;
 use sighurt_api::services::{ClipboardData, Selection, ServiceError};
 use sighurt_api::settings::Table;
 use sighurt_api::ui::Node;
+use sighurt_core::hints::HintSource;
 use sighurt_core::config::{GraphicsProtocol, TuiConfig, TuiMode, TERMINAL_CHROME_COMMANDS};
 use sighurt_core::tabs::{Content, Find, LoadError, TabSummary};
 use sighurt_core::{
@@ -144,6 +145,7 @@ use crate::chrome::{
     ChromeState, Cursor as CellCursor, LineEditor, PageArea, TabLine, MODE_GRAPHICS, MODE_TEXT,
 };
 use crate::grid::{Attrs, Color, Grid};
+use crate::hints;
 use crate::home::HomePage;
 use crate::input::{
     cell_to_page_offset, cell_to_page_pixel, CellPixels, PageCells, PointerCapture, Release,
@@ -443,6 +445,17 @@ fn answers(named: Option<Selection>, asked: Selection) -> bool {
     named.is_none_or(|named| named == asked)
 }
 
+/// What hint labels line up with: the page rows, the page target's size, the mode, and in text
+/// mode the view's scroll. Any change means the labels no longer sit on their targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HintBasis {
+    view: ViewId,
+    page: (u16, u16, u16),
+    pixels: (u32, u32),
+    text: bool,
+    scroll: Option<usize>,
+}
+
 /// One view's target as the loop sees it.
 struct Pixels {
     /// The kitty image id, from 1, never reused. Sixel does not use it.
@@ -561,6 +574,14 @@ struct Tui {
     /// Events for the core from outside an effect: what the find field typed, a search that
     /// found anew in a new snapshot, the stop a mode change makes. [`App::run_core`] sends them.
     find_events: Vec<BrowserEvent>,
+    /// Hint labels are on the page picture (graphics mode): kitty then places the picture
+    /// below the cells that have a background, and a picture written over the cells is
+    /// followed by the labels again ([`App::sync_hints`], [`hints`]).
+    hint_layer: bool,
+    /// What the labels drawn last were (view, typed, count), so a change redraws the chrome.
+    hint_seen: Option<(ViewId, String, usize)>,
+    /// What the labels were laid against when first seen; a change of it ends hint mode.
+    hint_basis: Option<HintBasis>,
     /// The view the core shows, as [`Frontend::show`] last said.
     shown_view: Option<ViewId>,
     /// Bumped when the address line opens or closes. A paste in flight names the line it
@@ -823,6 +844,9 @@ impl App {
             searches: HashMap::new(),
             orphaned: HashSet::new(),
             find_events: Vec::new(),
+            hint_layer: false,
+            hint_seen: None,
+            hint_basis: None,
             shown_view: None,
             line_gen: 0,
             editing_fresh: false,
@@ -965,6 +989,7 @@ impl App {
             // After the pump, which may have opened a view: nothing is drawn for it before the
             // engine is asked for its text.
             worked |= self.sync_semantics();
+            worked |= self.sync_hints();
             worked |= self.sync_completion();
             // A snapshot that found the search anew, a mode change that ended it.
             if !self.tui.find_events.is_empty() {
@@ -1754,6 +1779,10 @@ impl App {
                 cursor = cursor.or(edit.map(|(column, row)| CellCursor { column, row }));
             }
         }
+        if message.is_none() && !self.tui.home_drawn {
+            let badges = self.hint_badges(area);
+            hints::draw(&mut self.tui.grid, &badges, 0, area.row);
+        }
         out.extend(self.tui.grid.diff());
         match cursor {
             Some(cursor) => {
@@ -1767,6 +1796,104 @@ impl App {
                 self.tui.cursor_shown = false;
             }
             None => {}
+        }
+    }
+
+    /// The labels of hint mode as badges for the page rows `area`: the matching ones, once
+    /// the answer came, for the shown view, in the units of whoever answered. Text mode draws
+    /// its own answer and graphics mode an engine's; the other mix (the mode changed since) is
+    /// drawn as nothing.
+    fn hint_badges(&self, area: PageArea) -> Vec<hints::Badge> {
+        let Some(hints) = self.session.core().hints() else {
+            return Vec::new();
+        };
+        if self.shown().map(|(view, _)| view) != Some(hints.view()) {
+            return Vec::new();
+        }
+        let pixels = match hints.source() {
+            Some(HintSource::Frontend) if self.tui.text_mode => None,
+            Some(HintSource::Engine) if self.tui.graphics && !self.tui.text_mode => {
+                let rect = self.tui.metrics.rect();
+                Some((rect.width, rect.height))
+            }
+            _ => return Vec::new(),
+        };
+        hints::badges(
+            hints
+                .matching()
+                .map(|label| (label.text.as_str(), label.target.rect)),
+            hints.typed().chars().count(),
+            pixels,
+            (area.cols, area.rows),
+        )
+    }
+
+    /// Follows hint mode: redraws the chrome when its labels changed, puts the page picture
+    /// under or back over the labels when they come and go, and ends hint mode
+    /// (`PageAreaChanged`) when the page rows, the page target, the mode or text mode's scroll
+    /// changed, since the labels no longer sit on their targets. Returns whether it did
+    /// anything.
+    fn sync_hints(&mut self) -> bool {
+        let state = self
+            .session
+            .core()
+            .hints()
+            .and_then(|h| Some((h.view(), h.source()?, h.typed().to_owned(), h.matching().count())));
+        let seen = state
+            .as_ref()
+            .map(|(view, _, typed, count)| (*view, typed.clone(), *count));
+        let mut worked = false;
+        if seen != self.tui.hint_seen {
+            self.tui.hint_seen = seen;
+            self.tui.chrome_dirty = true;
+        }
+        let layer = state
+            .as_ref()
+            .is_some_and(|(_, source, ..)| {
+                *source == HintSource::Engine && self.tui.graphics && !self.tui.text_mode
+            });
+        if layer != self.tui.hint_layer {
+            self.tui.hint_layer = layer;
+            self.tui.chrome_dirty = true;
+            // The picture is sent again: kitty's below the labels' cells, or, when they are
+            // gone, as it was. A sixel is written over the cells the labels were in, and the
+            // placeholder cells of kitty through tmux were written over by them.
+            if let Some((_, target)) = self.shown() {
+                if let Some(pixels) = self.tui.targets.get_mut(&target) {
+                    pixels.on_screen = false;
+                }
+            }
+            if !layer {
+                match self.tui.protocol {
+                    Protocol::Sixel => self.tui.resend = true,
+                    Protocol::KittyTmux => self.tui.forget_placed(),
+                    Protocol::Kitty | Protocol::None => {}
+                }
+            }
+            worked = true;
+        }
+        let Some((view, ..)) = state else {
+            self.tui.hint_basis = None;
+            return worked;
+        };
+        let rect = self.tui.metrics.rect();
+        let page = self.tui.page;
+        let basis = HintBasis {
+            view,
+            page: (page.row, page.rows, page.cols),
+            pixels: (rect.width, rect.height),
+            text: self.tui.text_mode,
+            scroll: self.tui.text.place(view).map(|(scroll, _)| scroll),
+        };
+        match self.tui.hint_basis.replace(basis) {
+            Some(before) if before != basis => {
+                self.session
+                    .queue_mut()
+                    .push_back(BrowserEvent::PageAreaChanged);
+                self.run_core();
+                true
+            }
+            _ => worked,
         }
     }
 
@@ -2121,12 +2248,16 @@ impl App {
             .saturating_sub(prefix.len())
             .saturating_sub(suffix.len());
         let image = pixels.image;
+        let layer = self.tui.hint_layer;
         let Some(encoded) = pixels
             .handle
             .with_frame(metrics.epoch(), |frame| match protocol {
-                Protocol::Kitty => {
-                    kitty::encode(frame, image, place, max).map_err(|e| e.to_string())
-                }
+                Protocol::Kitty => kitty::encode(frame, image, place, max)
+                    .map(|bytes| match layer {
+                        true => kitty::below_backgrounds(bytes),
+                        false => bytes,
+                    })
+                    .map_err(|e| e.to_string()),
                 Protocol::Sixel => sixel::encode(frame, place, cell_width, cell_height, max)
                     .map_err(|e| e.to_string()),
                 Protocol::KittyTmux => {
@@ -2167,6 +2298,12 @@ impl App {
                         out.extend_from_slice(&suffix);
                         self.tui.grid.forget_cursor();
                         self.tui.grid.forget_pen();
+                        // The cells the labels were in, which the picture has covered, are
+                        // written again with the next chrome.
+                        if layer && (protocol == Protocol::Sixel || !replaces) {
+                            self.tui.grid.blanked(page.row, page.rows);
+                            self.tui.chrome_dirty = true;
+                        }
                         self.tui.placed = Some((place, metrics.epoch(), print));
                         self.tui.image_queued = true;
                         self.tui.resend = false;
@@ -3240,6 +3377,27 @@ impl Frontend for Tui {
         true
     }
 
+    /// In text mode the shown page's hint targets are the links and controls its text shows,
+    /// in cells of the page rows. In graphics mode the engine finds them.
+    fn hints(
+        &mut self,
+        view: ViewId,
+        request: RequestId,
+        queue: &mut VecDeque<BrowserEvent>,
+    ) -> bool {
+        if !self.text_mode || !self.semantic_on.contains(&view) {
+            return false;
+        }
+        // Before the page's first snapshot there is nothing to label.
+        let targets = self.text.hint_targets(view).unwrap_or_default();
+        queue.push_back(BrowserEvent::HintTargets {
+            view,
+            request,
+            targets: Some(targets),
+        });
+        true
+    }
+
     fn chrome_command(&mut self, action: String, queue: &mut VecDeque<BrowserEvent>) {
         match action.as_str() {
             "toggle-mode" => self.set_mode(!self.text_mode),
@@ -4288,6 +4446,9 @@ mod tests {
             searches: HashMap::new(),
             orphaned: HashSet::new(),
             find_events: Vec::new(),
+            hint_layer: false,
+            hint_seen: None,
+            hint_basis: None,
             shown_view: None,
             line_gen: 0,
             editing_fresh: false,

@@ -26,6 +26,7 @@ mod dump;
 #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
 mod engines;
 pub mod grid;
+pub mod hints;
 pub mod home;
 pub mod input;
 pub mod kitty;
