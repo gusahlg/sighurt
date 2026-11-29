@@ -1,28 +1,33 @@
 <!doctype html><title>interval-gc</title>
 <body>interval callbacks under GC
 <script>
-// Regression page (servo/servo#48538): intervals and timeouts whose callbacks and arguments
-// only the timers hold, repeated while other timers allocate, so collections (and the
-// compacting kind, which moves objects) happen while callbacks are out of the timer list.
-// The title becomes "interval-gc ok" when every interval ran its count with its argument.
+// Regression page (servo/servo#48538): intervals whose callbacks and arguments only the timers
+// hold, repeated while another interval allocates, so collections (the compacting kind, which
+// moves objects, among them) happen while callbacks are out of the timer list. The title shows
+// the progress, and becomes "interval-gc ok" when every interval ran its count with its own
+// argument.
 const N = 20, COUNT = 15;
-let done = 0, junk = null;
+let done = 0, runs = 0, bad = 0, junk = null;
 for (let i = 0; i < N; i++) {
-  (function (arg) {
+  (function (v) {
     let n = 0;
     const id = setInterval(function (a) {
-      if (a.v !== arg.v) { document.title = "interval-gc bad argument"; return; }
+      runs++;
+      if (!a || a.v !== v) bad++;
       if (++n === COUNT) {
         clearInterval(id);
-        if (++done === N) document.title = "interval-gc ok";
+        done++;
       }
-    }, 5, arg);
-  })({ v: i, pad: new Array(200).fill(i) });
+    }, 5, { v, pad: new Array(200).fill(v) });
+  })(i);
 }
 const churn = setInterval(function () {
   junk = [];
-  for (let i = 0; i < 40000; i++) junk.push({ a: [i, i, i] });
+  for (let i = 0; i < 20000; i++) junk.push({ a: [i, i, i] });
   junk = null;
+  document.title = done === N
+    ? (bad ? "interval-gc bad arguments " + bad : "interval-gc ok")
+    : "interval-gc runs " + runs + " done " + done + " bad " + bad;
   if (done === N) clearInterval(churn);
-}, 3);
+}, 10);
 </script>

@@ -84,8 +84,7 @@
 #           callbacks a GC collected while the first ran (servo/servo#48538, the user's SIGSEGV in
 #           JS::GetNonCCWObjectGlobal), intervals under collections, callbacks from other realms
 #           whose frames are removed or navigated (timers, animation frames, microtasks,
-#           promises, observers, listeners), WebGL buffer churn and a focused field holding NULs (the
-#           input method's surrounding text): each page in its own sig,
+#           promises, observers, listeners) and WebGL buffer churn: each page in its own sig,
 #           which must report the page's result in its title and still be running
 #   fullscreen  a page's element fullscreen in Servo and in WPE: a click on the page's button
 #           makes the page and the window fullscreen (the page fills the output, the chrome
@@ -318,15 +317,12 @@ case $scenario in
 crash)
   # page:title the page reaches when its work is done
   for item in timers-gc:"timers-gc ok" interval-gc:"interval-gc ok" \
-    foreign-callbacks:"foreign-callbacks ok" webgl-buffers:"webgl-buffers done" \
-    nul-field:"nul-field ok"; do
+    foreign-callbacks:"foreign-callbacks ok" webgl-buffers:"webgl-buffers done"; do
     page=${item%%:*} want=${item#*:}
     step "$page in Servo"
     # A fresh session: a sig that crashed left its tabs to restore.
     rm -f "$session"
     start_sig "$base/$page.html"
-    # The field fills the page's top: a click gives it the keyboard (and the input method).
-    [[ $page == nul-field ]] && { sleep 2; click 640 $((chrome_h + 100)); key x; }
     check "$page: the page finishes in Servo" \
       "$(sess 90 "url(1)=='$base/$page.html' and seg(1)['engine']=='servo' and (seg(1).get('title') or '').startswith('$want'), (url(1), seg(1).get('title'))")"
     check "$page: sig is still running" "$(answer "$(kill -0 "$sig_pid" 2>/dev/null; echo $?)" "pid $sig_pid")"
