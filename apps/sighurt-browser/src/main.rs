@@ -644,6 +644,7 @@ fn experience_source() -> String {
     not(any(feature = "frontend-gui", feature = "frontend-tui")),
     allow(unused_variables, unused_mut)
 )]
+#[allow(clippy::vec_init_then_push)]
 fn check_config(experience: &Checked, config: Option<&Path>) -> (String, bool) {
     use std::fmt::Write;
     let mut report = format!("experience: {}\n", experience_source());
@@ -673,7 +674,6 @@ fn check_config(experience: &Checked, config: Option<&Path>) -> (String, bool) {
         None => "the built-in configuration".to_owned(),
     };
     // One push per frontend the build has: each is behind its feature.
-    #[allow(clippy::vec_init_then_push)]
     let mut frontends: Vec<(&str, sighurt_core::Environment)> = Vec::new();
     #[cfg(feature = "frontend-gui")]
     frontends.push(("window", sighurt_gui::environment(experience.clone())));

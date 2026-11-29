@@ -28,22 +28,16 @@
 //! Must not own: anything but this experience's data and its three functions, which read only
 //! the `Browser` they are given.
 
-use std::num::NonZeroUsize;
-
 use crate::prelude::*;
 
 /// The default experience.
 pub fn experience() -> Experience {
     let mut sig = Experience::empty();
     let keys = &mut sig.keys;
-    keys.add_mode(
-        Mode::new("normal")
-            .page_text(false)
-            .unmatched(Fallback::Take),
-    )
-    .add_mode(Mode::new("insert").indicator("INSERT MODE"))
-    .initial("normal")
-    .remove_mode(PLAIN_MODE);
+    keys.add_mode(Mode::strict("normal"))
+        .add_mode(Mode::new("insert").indicator("INSERT MODE"))
+        .initial("normal")
+        .remove_mode(PLAIN_MODE);
 
     // The terminal's keys of 0.9.0 for both frontends, the page's own navigation keys, help.
     keys.normal()
@@ -159,47 +153,31 @@ pub fn experience() -> Experience {
 
 /// `page.exit-fullscreen` while the page shown holds an element fullscreen, so Escape leaves
 /// it as on the web; otherwise `input.mode <mode>`.
-fn leave_fullscreen_or(mode: &str, browser: &dyn Browser) -> Outcome {
-    let tab = browser.tab(browser.active_tab());
-    Outcome::run(vec![match tab.is_some_and(|tab| tab.fullscreen) {
+fn leave_fullscreen_or(mode: &str, browser: &dyn Browser) -> Command {
+    match browser.active().is_some_and(|tab| tab.fullscreen) {
         true => Command::PageExitFullscreen,
         false => Command::InputMode(mode.into()),
-    }])
+    }
 }
 
 /// `y y`: copy the selected tab's address. Nothing to copy: the key is taken and nothing runs.
 pub fn copy_address(browser: &dyn Browser) -> Outcome {
-    let url = browser.tab(browser.active_tab()).and_then(|tab| tab.url);
-    Outcome::run(
-        url.map(|url| Command::ClipboardCopy(url.to_owned()))
-            .into_iter()
-            .collect(),
-    )
+    let url = browser.active().and_then(|tab| tab.url);
+    url.map(|url| Command::ClipboardCopy(url.to_owned())).into()
 }
 
 /// `y f`: copy the link the pointer is over in the selected tab. No link: the key is taken and
 /// nothing runs.
 pub fn copy_link(browser: &dyn Browser) -> Outcome {
-    let link = browser.tab(browser.active_tab()).and_then(|tab| tab.link);
-    Outcome::run(
-        link.map(|link| Command::ClipboardCopy(link.to_owned()))
-            .into_iter()
-            .collect(),
-    )
+    let link = browser.active().and_then(|tab| tab.link);
+    link.map(|link| Command::ClipboardCopy(link.to_owned()))
+        .into()
 }
 
 /// `c o`: close every tab but the selected one, highest number first so the numbers of the ones
 /// still to close don't move.
 pub fn close_other_tabs(browser: &dyn Browser) -> Outcome {
-    let active = browser.active_tab();
-    Outcome::run(
-        (0..browser.tab_count())
-            .rev()
-            .filter(|&index| index != active)
-            .filter_map(|index| NonZeroUsize::new(index + 1))
-            .map(|number| Command::TabClose(Some(number)))
-            .collect(),
-    )
+    close_tabs_where(browser, |index, active| index != active).into()
 }
 
 #[cfg(test)]
@@ -212,10 +190,7 @@ mod tests {
             .lines()
             .filter(|line| line.trim_start().starts_with("use "))
             .collect();
-        assert_eq!(
-            uses,
-            ["use std::num::NonZeroUsize;", "use crate::prelude::*;"]
-        );
+        assert_eq!(uses, ["use crate::prelude::*;"]);
         for word in ["sighurt_api", "crate::", "super::", "value_mut"] {
             let outside_use = code
                 .lines()
@@ -227,6 +202,8 @@ mod tests {
 
     #[test]
     fn the_defaults_have_no_problem() {
+        // On their own, in both frontends, with no configuration file: help is theirs.
+        assert_eq!(super::experience().check(), Vec::<String>::new());
         let (keys, problems) = super::experience().finish();
         assert_eq!(problems, Vec::<String>::new());
         let help = ["help".to_owned()];
