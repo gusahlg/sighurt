@@ -27,18 +27,27 @@
 //!   takes `location.focus`, `page.find` and a command's error, and something that shows the
 //!   status line ([`StatusBar`] or the terminal's [`CommandLine`]): a chrome shows `sig`'s
 //!   notices whenever there are any;
-//! - the strips ([`AddressBar`], [`StatusBar`], [`CommandLine`], [`Summary`]) in a column; an
-//!   overlay layer only a [`StatusBar`] (layers are passive: never the page, the editor or the
-//!   tabs); the toolbar's buttons each at most once;
+//! - the strips ([`AddressBar`], [`StatusBar`], [`CommandLine`], [`Summary`], [`Label`]) in a
+//!   column; an overlay layer only a [`StatusBar`] or, in the window, a [`Label`] (layers are
+//!   passive: never the page, the editor or the tabs); the toolbar's buttons each at most once;
+//! - at most [`MAX_LABELS`] labels, each with an id of its own;
 //! - at most [`MAX_CHROME_SURFACES`] chrome surfaces: a maximal run of adjacent components among
-//!   a container's children is one surface, a [`StatusBar`] strip always its own, and each
-//!   overlay layer one;
+//!   a container's children is one surface, a [`StatusBar`] or [`Label`] strip always its own,
+//!   and each overlay layer one;
 //! - in the window: an [`AddressBar`] and a [`StatusBar`], a [`TabBar`] or none; no
 //!   [`CommandLine`] (the
 //!   line look is the line chrome's, `[ui] chrome = "line"`, until it is ported) and no
 //!   [`Summary`] (the terminal's); in the terminal: a single column of components, a
-//!   [`Summary`] and a [`CommandLine`], nothing else yet. No [`Label`] yet in either: no
-//!   interpreter shows one.
+//!   [`CommandLine`], a [`Summary`] or none, and labels of one line (no [`Size::Fixed`]).
+//!
+//! A [`Label`] is text of the experience's: fixed, or computed by a function of a read-only
+//! view of the browser ([`LabelFn`], the answer to "what does this line say now"). The core
+//! evaluates the labels of its frontend's tree after every change of its state and keeps what
+//! they say, bounded and contained ([`contain_spans`]: at most [`MAX_LABEL_SPANS`] spans and
+//! [`MAX_LABEL_CHARS`] characters, no control or bidi characters); a frontend draws a label
+//! again only when that changed. Nothing else re-evaluates a label: no timer, so a label can't
+//! be a clock. A label line is the first line dropped when the page would lose its last room,
+//! as the status strip is.
 //!
 //! The operations are structural and check nothing: a sequence of them is applied together and
 //! the result checked once ([`Interface::change`], [`Node::change`]), so an intermediate tree
@@ -60,12 +69,16 @@ pub const MAX_DEPTH: usize = 4;
 pub const MAX_NODES: usize = 24;
 /// The most overlay layers a tree may have.
 pub const MAX_LAYERS: usize = 2;
-/// The most labels a tree may have, once they are shown.
+/// The most labels a tree may have.
 pub const MAX_LABELS: usize = 3;
 /// The most surfaces a tree's chrome may need; the page area is one more.
 pub const MAX_CHROME_SURFACES: usize = 7;
 /// The longest fixed text of a [`Label`], in bytes.
 pub const MAX_LABEL_TEXT: usize = 256;
+/// The most spans a label shows; [`contain_spans`] drops the rest.
+pub const MAX_LABEL_SPANS: usize = 8;
+/// The most characters a label shows, its spans together; [`contain_spans`] cuts the rest.
+pub const MAX_LABEL_CHARS: usize = 256;
 
 /// The interface of an experience: the window's tree, the terminal's tree, and the window's
 /// density.
@@ -173,7 +186,7 @@ pub enum Node {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layer {
-    /// The component: a [`StatusBar`] (a [`Label`], once labels are shown).
+    /// The component: a [`StatusBar`], or in the window a [`Label`].
     pub component: Component,
     /// The corner of the base it sits in.
     pub anchor: Anchor,
@@ -210,7 +223,8 @@ pub enum Anchor {
 pub enum Show {
     /// Always.
     Always,
-    /// Only while it has something to say (the status line: while there is status), and then
+    /// Only while it has something to say (the status line: while there is status; a label:
+    /// while its text is not empty), and then
     /// it takes no pointer input, so the page under it keeps its hover.
     WhenNeeded,
 }
@@ -287,8 +301,15 @@ impl Kind {
     pub fn is_strip(self) -> bool {
         matches!(
             self,
-            Kind::AddressBar | Kind::StatusBar | Kind::CommandLine | Kind::Summary
+            Kind::AddressBar | Kind::StatusBar | Kind::CommandLine | Kind::Summary | Kind::Label
         )
+    }
+
+    /// Whether a strip of it is a surface of its own, never part of a run: the status strip
+    /// and a label line, which change on their own (a hovered link, a label's function) and
+    /// are the first lines dropped when the page would lose its last room.
+    pub fn stands_alone(self) -> bool {
+        matches!(self, Kind::StatusBar | Kind::Label)
     }
 }
 
@@ -475,7 +496,9 @@ impl PageSlot {
     pub const MAIN: PageSlot = PageSlot(0);
 }
 
-/// Text of the configuration's, fixed or computed from the browser's state.
+/// Text of the configuration's, fixed or computed from the browser's state: a line in a column
+/// (one line high unless [`Size::Fixed`], which only the window takes), or in the window a
+/// layer over the page, shown while it says something when [`Show::WhenNeeded`].
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Label {
@@ -503,7 +526,7 @@ impl Label {
 pub enum LabelText {
     /// This text.
     Fixed(String),
-    /// Computed from the browser's state, again whenever what the chrome shows changes.
+    /// Computed from the browser's state, again whenever that state changes.
     Custom(LabelFn),
 }
 
@@ -513,12 +536,32 @@ impl Default for LabelText {
     }
 }
 
+impl From<&str> for LabelText {
+    fn from(text: &str) -> Self {
+        LabelText::Fixed(text.to_owned())
+    }
+}
+
+impl From<String> for LabelText {
+    fn from(text: String) -> Self {
+        LabelText::Fixed(text)
+    }
+}
+
+impl From<LabelFn> for LabelText {
+    fn from(text: LabelFn) -> Self {
+        LabelText::Custom(text)
+    }
+}
+
 /// The function of a computed label.
 pub type SpansFn = dyn Fn(&dyn Browser) -> Vec<Span> + Send + Sync;
 
 /// A named function of the browser's state that says what a label shows. Like a key's custom
 /// action, it does no I/O, reads no clock, starts no thread and logs nothing; what it reads of a
-/// page is page text, which the chrome contains before it draws it.
+/// page is page text, which the core contains ([`contain_spans`]) before a chrome sees it. It
+/// is called after every change of the browser's state, so it should be quick; one that panics
+/// shows nothing, with a notice naming [`LabelFn::describe`], until the configuration changes.
 #[derive(Clone)]
 pub struct LabelFn {
     /// What it shows, for the documentation ("the tab count").
@@ -586,6 +629,57 @@ pub enum Tone {
     Dim,
     /// Errors.
     Error,
+    /// What stands out: the theme's accent (the colour of links).
+    Accent,
+}
+
+/// `spans` as a chrome may show them: at most [`MAX_LABEL_SPANS`] spans and
+/// [`MAX_LABEL_CHARS`] characters together, the rest cut; control characters and the line and
+/// paragraph separators become spaces and bidi embedding, override, isolate and mark characters
+/// are dropped, as in page titles, so a label that echoes a page's title can't reorder or break
+/// the line; empty spans are dropped. The work is bounded by the characters kept and dropped,
+/// whatever was given.
+pub fn contain_spans(spans: Vec<Span>) -> Vec<Span> {
+    let mut left = MAX_LABEL_CHARS;
+    let mut contained = Vec::new();
+    for span in spans.into_iter().take(MAX_LABEL_SPANS) {
+        if left == 0 {
+            break;
+        }
+        let clean = span.text.len() <= left && span.text.bytes().all(|b| (0x20..0x7f).contains(&b));
+        let text: String = match clean {
+            true => span.text,
+            false => span
+                .text
+                .chars()
+                .filter(|&c| !is_bidi_control(c))
+                .map(
+                    |c| match c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                        true => ' ',
+                        false => c,
+                    },
+                )
+                .take(left)
+                .collect(),
+        };
+        if text.is_empty() {
+            continue;
+        }
+        left -= text.chars().count();
+        contained.push(Span {
+            text,
+            tone: span.tone,
+        });
+    }
+    contained
+}
+
+/// The bidi embedding, override and isolate controls and the directional marks.
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{061c}'
+    )
 }
 
 impl Node {
@@ -933,16 +1027,29 @@ impl Node {
                 note(format!("{n} {kind}s; at most {most}"));
             }
         }
-        if count(Kind::Label) > 0 {
-            note("a Label: no frontend shows labels yet".into());
-        }
-
+        let mut ids = Vec::new();
         for (component, layer) in &components {
             let kind = component.kind();
             if layer.is_some() && !matches!(kind, Kind::StatusBar | Kind::Label) {
                 note(format!(
-                    "a {kind} as an overlay layer; layers are passive, only a StatusBar"
+                    "a {kind} as an overlay layer; layers are passive, only a StatusBar or a \
+                     Label"
                 ));
+            }
+            if let Component::Label(label) = component {
+                if ids.contains(&label.id) {
+                    note(format!(
+                        "two labels with the id {}; each has its own",
+                        label.id
+                    ));
+                }
+                ids.push(label.id);
+                if frontend == Frontend::Terminal && label.size != Size::Auto {
+                    note(format!(
+                        "label {} of a fixed size in the terminal; a label there is one line",
+                        label.id
+                    ));
+                }
             }
             match component {
                 Component::AddressBar(bar) => {
@@ -1081,7 +1188,8 @@ impl Node {
     }
 
     /// How many chrome surfaces the tree needs: each maximal run of adjacent components among
-    /// a container's children, a status strip on its own, and each overlay layer.
+    /// a container's children, a status strip or a label line on its own, and each overlay
+    /// layer.
     pub fn chrome_surfaces(&self) -> usize {
         match self {
             Node::Leaf(component) => usize::from(component.kind() != Kind::PageView),
@@ -1090,7 +1198,7 @@ impl Node {
                 let mut in_run = false;
                 for child in children {
                     match child {
-                        Node::Leaf(c) if c.kind() == Kind::StatusBar => {
+                        Node::Leaf(c) if c.kind().stands_alone() => {
                             surfaces += 1;
                             in_run = false;
                         }
@@ -1512,12 +1620,7 @@ mod tests {
                 GUI,
                 "CommandLine in the window",
             ),
-            // Review 6: a label (no interpreter shows one), bars in a row, a tall terminal label.
-            (
-                Node::Column(vec![label(1, Size::Auto), addr(), page(), status()]),
-                GUI,
-                "a Label",
-            ),
+            // Review 6: bars in a row, a tall terminal label, a label in a row.
             (
                 Node::Row(vec![addr(), page(), status()]),
                 GUI,
@@ -1526,9 +1629,18 @@ mod tests {
             (
                 Node::Column(vec![label(1, Size::Fixed(3)), page(), l(Kind::CommandLine)]),
                 TUI,
-                "a Label",
+                "label 1 of a fixed size in the terminal",
             ),
-            // Review 8: six runs, four of them labels and a summary.
+            (
+                Node::Column(vec![
+                    addr(),
+                    Node::Row(vec![label(1, Size::Auto), page()]),
+                    status(),
+                ]),
+                GUI,
+                "a Label outside a Column",
+            ),
+            // Review 8: labels and a summary in a row, beside a run.
             (
                 Node::Column(vec![
                     label(1, Size::Fixed(10)),
@@ -1540,7 +1652,47 @@ mod tests {
                     tabs(),
                 ]),
                 GUI,
-                "a Label",
+                "a Label outside a Column",
+            ),
+            // Labels: four, two with one id, a layer in the terminal.
+            (
+                Node::Column(vec![
+                    label(1, Size::Auto),
+                    label(2, Size::Auto),
+                    addr(),
+                    page(),
+                    label(3, Size::Auto),
+                    label(4, Size::Auto),
+                    status(),
+                ]),
+                GUI,
+                "4 Labels; at most 3",
+            ),
+            (
+                Node::Column(vec![
+                    addr(),
+                    page(),
+                    label(7, Size::Auto),
+                    label(7, Size::Auto),
+                    status(),
+                ]),
+                GUI,
+                "two labels with the id 7",
+            ),
+            (
+                Node::Column(vec![
+                    Node::Overlay {
+                        base: Box::new(page()),
+                        layers: vec![Layer::new(
+                            Component::Label(Label::new(1, "x".into())),
+                            Anchor::TopRight,
+                            Show::WhenNeeded,
+                        )],
+                    },
+                    l(Kind::CommandLine),
+                ]),
+                TUI,
+                "single Column",
             ),
             // Review 11: two pages.
             (Node::Row(vec![page(), page()]), GUI, "2 PageViews"),
@@ -1580,5 +1732,111 @@ mod tests {
             3,
             "the status strip is a surface of its own"
         );
+    }
+
+    /// Labels where they may go: a line at the top or bottom of either tree (each its own
+    /// surface), and in the window a layer over the page.
+    #[test]
+    fn labels_are_lines_and_layers() {
+        let text = || Component::Label(Label::new(1, "x".into()));
+        let mut window = Node::standard();
+        window
+            .change(GUI, |t| {
+                t.place(text(), Side::Bottom);
+                t.place(Component::Label(Label::new(2, "y".into())), Side::Top);
+                t.overlay(
+                    Component::Label(Label::new(3, "z".into())),
+                    Anchor::TopRight,
+                    Show::WhenNeeded,
+                );
+            })
+            .unwrap();
+        assert_eq!(
+            window,
+            Node::Column(vec![
+                Node::Leaf(Component::Label(Label::new(2, "y".into()))),
+                l(Kind::TabBar),
+                l(Kind::AddressBar),
+                Node::Overlay {
+                    base: Box::new(l(Kind::PageView)),
+                    layers: vec![Layer::new(
+                        Component::Label(Label::new(3, "z".into())),
+                        Anchor::TopRight,
+                        Show::WhenNeeded
+                    )],
+                },
+                Node::Leaf(text()),
+                l(Kind::StatusBar),
+            ])
+        );
+        // The top label, the tabs and toolbar, the bottom label, the status strip, the layer.
+        assert_eq!(window.chrome_surfaces(), 5);
+        // A fixed height is the window's.
+        let mut tall = Node::standard();
+        let mut label = Label::new(1, "x".into());
+        label.size = Size::Fixed(40);
+        tall.change(GUI, |t| t.place(Component::Label(label), Side::Top))
+            .unwrap();
+
+        let mut terminal = Node::terminal();
+        terminal
+            .change(TUI, |t| {
+                t.place(text(), Side::Bottom);
+                t.place(Component::Label(Label::new(2, "y".into())), Side::Top);
+            })
+            .unwrap();
+        assert_eq!(
+            terminal,
+            Node::Column(vec![
+                Node::Leaf(Component::Label(Label::new(2, "y".into()))),
+                l(Kind::Summary),
+                l(Kind::PageView),
+                Node::Leaf(text()),
+                l(Kind::CommandLine),
+            ])
+        );
+        // Removing labels removes them all; the summary may go and the labels stay.
+        let mut gone = terminal.clone();
+        gone.change(TUI, |t| t.remove(Kind::Summary)).unwrap();
+        assert_eq!(
+            gone.components()
+                .iter()
+                .filter(|(c, _)| c.kind() == Kind::Label)
+                .count(),
+            2
+        );
+        gone.change(TUI, |t| t.remove(Kind::Label)).unwrap();
+        assert_eq!(
+            gone,
+            Node::Column(vec![l(Kind::PageView), l(Kind::CommandLine)])
+        );
+    }
+
+    #[test]
+    fn spans_are_bounded_and_contained() {
+        let span = |text: &str| Span::new(text, Tone::Text);
+        assert_eq!(contain_spans(vec![span("plain")]), vec![span("plain")]);
+        // Controls and separators become spaces, bidi controls and marks go, empty spans go.
+        assert_eq!(
+            contain_spans(vec![
+                span("a\u{1b}[31mb\nc\u{2028}d"),
+                span(""),
+                span("\u{202e}evil\u{2066}\u{200f}"),
+                span("\u{202e}"),
+            ]),
+            vec![span("a [31mb c d"), span("evil")]
+        );
+        // At most eight spans.
+        let many: Vec<Span> = (0..20).map(|i| span(&i.to_string())).collect();
+        assert_eq!(contain_spans(many).len(), MAX_LABEL_SPANS);
+        // At most 256 characters together, cut within a span, multibyte or not.
+        let huge = "ä".repeat(1 << 20);
+        let cut = contain_spans(vec![span("12345"), span(&huge), span("after")]);
+        assert_eq!(cut.len(), 2);
+        assert_eq!(cut[1].text.chars().count(), MAX_LABEL_CHARS - 5);
+        let ascii = "x".repeat(1 << 20);
+        let cut = contain_spans(vec![Span::new(ascii, Tone::Accent)]);
+        assert_eq!(cut[0].text.len(), MAX_LABEL_CHARS);
+        assert_eq!(cut[0].tone, Tone::Accent);
     }
 }

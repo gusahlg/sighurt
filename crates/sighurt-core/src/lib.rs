@@ -19,6 +19,7 @@
 //! - [`router`]: which engine opens a URL; turning typed text into a URL.
 //! - [`commands`]: carrying out browser commands.
 //! - [`fullscreen`]: the window's fullscreen and a page's.
+//! - [`guard`]: calling the experience's functions, catching their panics.
 //! - [`keys`]: the `bindings` keymap, and the keys any keymap took.
 //! - [`permissions`]: what pages may ask for.
 //! - [`config`]: the configuration format.
@@ -30,8 +31,10 @@
 pub mod commands;
 pub mod config;
 pub mod fullscreen;
+pub mod guard;
 pub mod interface;
 pub mod keys;
+mod labels;
 pub mod navigation;
 pub mod permissions;
 pub mod router;

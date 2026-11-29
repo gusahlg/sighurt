@@ -105,6 +105,10 @@ pub trait Browser {
     fn active_tab(&self) -> usize;
     /// Tab `index`, or `None` past the end.
     fn tab(&self, index: usize) -> Option<TabInfo<'_>>;
+    /// The key engine's current mode, by name (`normal`); empty where the browser doesn't say.
+    fn mode(&self) -> &str {
+        ""
+    }
 }
 
 /// One tab, as a computed action sees it.

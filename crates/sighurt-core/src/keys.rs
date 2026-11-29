@@ -796,6 +796,11 @@ impl KeyState {
         self.engine.reset();
     }
 
+    /// The engine's current mode, by name.
+    pub(crate) fn mode_name(&self) -> &str {
+        self.engine.mode_name()
+    }
+
     /// What the keymap says about itself, for the chrome.
     pub(crate) fn indicator(&self) -> Option<&str> {
         self.engine.indicator()

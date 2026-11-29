@@ -623,3 +623,45 @@ fn fuzz_interface_changes_are_whole() {
         let _ = random.chrome_surfaces();
     });
 }
+
+/// Whatever a label's function returns, what a chrome sees of it is bounded and contained:
+/// at most 8 spans and 256 characters, no control, line separator or bidi character, no
+/// empty span; and containing it again changes nothing.
+#[test]
+fn fuzz_label_spans_are_contained() {
+    use sighurt_api::ui::{contain_spans, Span, Tone, MAX_LABEL_CHARS, MAX_LABEL_SPANS};
+    run("fuzz_label_spans", iterations(100), LIMIT, |case| {
+        let tones = [
+            Tone::Text,
+            Tone::Muted,
+            Tone::Dim,
+            Tone::Error,
+            Tone::Accent,
+        ];
+        let spans: Vec<Span> = (0..case.rng.below(12))
+            .map(|_| {
+                let len = case.rng.below(400);
+                let mut text = case.rng.string(len);
+                if case.rng.one_in(3) {
+                    text.push_str("\u{1b}[2J\u{202e}\u{2066}\u{200f}\n\u{2028}\u{85}");
+                }
+                Span::new(text, *case.rng.pick(&tones))
+            })
+            .collect();
+        case.note(|| format!("{spans:?}"));
+        let contained = contain_spans(spans);
+        assert!(contained.len() <= MAX_LABEL_SPANS);
+        let chars: usize = contained.iter().map(|s| s.text.chars().count()).sum();
+        assert!(chars <= MAX_LABEL_CHARS);
+        for span in &contained {
+            assert!(!span.text.is_empty());
+            assert!(span.text.chars().all(|c| !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                        | '\u{200e}' | '\u{200f}' | '\u{061c}'
+                )));
+        }
+        assert_eq!(contain_spans(contained.clone()), contained);
+    });
+}
