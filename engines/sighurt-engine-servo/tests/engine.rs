@@ -21,6 +21,8 @@ use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, SeatId, View
 use sighurt_api::input::{
     ButtonState, InputEvent, InputKind, Modifiers, PointerButton, PointerEvent,
 };
+use sighurt_api::prompt::{Answer, Question};
+use sighurt_api::services::{Service, ServiceReply};
 use sighurt_engine_servo::ServoConfig;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -338,6 +340,81 @@ fn fullscreen(state: &State, view: ViewId) -> Vec<(DocumentGeneration, bool)> {
         _ => None,
     });
     reports.collect()
+}
+
+/// The questions `view` asked the browser, with their requests, oldest first.
+fn questions(state: &State, view: ViewId) -> Vec<(RequestId, Question)> {
+    state
+        .events_of(view)
+        .filter_map(|event| match event {
+            EngineEvent::ServiceRequested(request) => match &request.service {
+                Service::Ask(question) => Some((request.id, question.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Opens `ask.html?<what>`, clicks it, waits for the question it asks, answers it with `answer`
+/// and returns the page's title afterwards (`ask.html` writes what it got into it).
+fn ask_and_answer(d: &mut Driver, what: &str, answer: Answer) -> (Question, Option<String>) {
+    let v = d.state.open(&format!("{}?{what}", page("ask.html")), true);
+    d.state.set_focus(Some(v));
+    assert!(d.run_until(WAIT, |s| commit(s, v).is_some() && s.submitted(v) > 0));
+    d.run_for(Duration::from_millis(500));
+    click(&mut d.state, v);
+    assert!(
+        d.run_until(WAIT, |s| !questions(s, v).is_empty()),
+        "the page asks a question for {what}"
+    );
+    let (request, question) = questions(&d.state, v).remove(0);
+    let result = Ok(ServiceReply::Answer(answer));
+    d.state
+        .command(v, EngineCommand::ResolveServiceRequest { request, result });
+    assert!(
+        d.run_until(WAIT, |s| title(s, v).is_some_and(|t| t != "asked")),
+        "the page goes on after the answer for {what}"
+    );
+    let title = title(&d.state, v);
+    d.state.close(v);
+    (question, title)
+}
+
+/// Dialogs and `<select>` are questions for the browser (`Service::Ask`): `confirm` answered Yes
+/// and No, `prompt` answered with text, and a `<select>` answered with a choice.
+fn the_page_asks_the_user(d: &mut Driver) {
+    let (question, title) = ask_and_answer(d, "confirm", Answer::Yes);
+    assert_eq!(
+        question,
+        Question::Confirm {
+            message: "sure?".into()
+        }
+    );
+    assert_eq!(title.as_deref(), Some("yes"));
+    let (_, title) = ask_and_answer(d, "confirm", Answer::No);
+    assert_eq!(title.as_deref(), Some("no"));
+    let (question, title) = ask_and_answer(d, "prompt", Answer::Text("typed".into()));
+    assert_eq!(
+        question,
+        Question::Text {
+            message: "name?".into(),
+            default: "dflt".into()
+        }
+    );
+    assert_eq!(title.as_deref(), Some("typed"));
+    let (_, title) = ask_and_answer(d, "prompt", Answer::No);
+    assert_eq!(title.as_deref(), Some("null"));
+    let (question, title) = ask_and_answer(d, "select", Answer::Choice(2));
+    let Question::Select { options, selected } = question else {
+        panic!("a select asks Select: {question:?}");
+    };
+    assert_eq!(
+        options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
+        ["a", "b", "c"]
+    );
+    assert_eq!(selected, Some(0));
+    assert_eq!(title.as_deref(), Some("c"));
 }
 
 /// Element fullscreen: a page with no user activation can't enter it (Servo refuses); a click
@@ -740,6 +817,7 @@ fn servo_views_navigate_present_and_fail_distinctly() {
     }
 
     the_page_goes_fullscreen(&mut d);
+    the_page_asks_the_user(&mut d);
 
     // Closing a view.
     let closed = |e: &EngineEvent| matches!(e, EngineEvent::ViewClosed { .. });

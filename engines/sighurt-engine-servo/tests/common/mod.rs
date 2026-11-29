@@ -557,6 +557,8 @@ impl State {
                             .map(|()| ServiceReply::Done),
                     ),
                     Service::Permission(_) => Some(Err(ServiceError::Denied)),
+                    // A question is the test's to answer.
+                    Service::Ask(_) => None,
                     _ => Some(Err(ServiceError::Unsupported)),
                 };
                 if let Some(result) = result {
