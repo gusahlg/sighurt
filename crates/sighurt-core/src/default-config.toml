@@ -611,3 +611,10 @@ restore = true
 # storage are separate: to keep nothing, set remember = false and restore = false here, and
 # storage = "ephemeral" for each engine.
 remember = true
+
+[hints]
+# The characters link hints' labels are made of (page.hint, bound to f, F and yf by default):
+# 2 to 32 distinct characters, each written in lower case (a label is typed in either case).
+# Labels are as short as the number of things to click allows, and none starts another, so a
+# label is done the moment it is typed. The home row by default.
+alphabet = "asdfghjkl"

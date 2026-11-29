@@ -64,6 +64,7 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
         hsts: true,
     },
     fullscreen: true,
+    hints: false,
 };
 
 /// The most events one `pump` hands over.
@@ -519,6 +520,7 @@ impl<T: CpuTarget> EngineRuntime for CefRuntime<T> {
                 return Err(EngineError::Unsupported("semantics"));
             }
             EngineCommand::Find(find) => shared.find(find),
+            EngineCommand::Hints { .. } => return Err(EngineError::Unsupported("link hints")),
             EngineCommand::ExitFullscreen => {
                 // Chromium's page leaves it and `OnFullscreenModeChange` says so; with nothing
                 // fullscreen, nothing to do.

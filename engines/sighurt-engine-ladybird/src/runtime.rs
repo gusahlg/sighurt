@@ -50,6 +50,7 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     semantics: false,
     site_data: sighurt_api::engine::SiteDataKinds::NONE,
     fullscreen: false,
+    hints: false,
 };
 
 /// Most events one pump hands over.
@@ -1300,6 +1301,7 @@ impl<T: CpuTarget> EngineRuntime for LadybirdRuntime<T> {
                     view.find.not_asked();
                 }
             }
+            EngineCommand::Hints { .. } => return Err(EngineError::Unsupported("link hints")),
             EngineCommand::ExitFullscreen => return Err(EngineError::Unsupported("fullscreen")),
         }
         Ok(())

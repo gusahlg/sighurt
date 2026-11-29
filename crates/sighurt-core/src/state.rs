@@ -101,7 +101,8 @@ use sighurt_api::input::{
     PointerButton, PointerEvent, ScrollDelta, TextInputState,
 };
 use sighurt_api::keymap::{Browser, KeyBinding, KeyContext, Keys, TabInfo};
-use sighurt_api::semantic::SemanticAction;
+use sighurt_api::hints::HintTargets;
+use sighurt_api::semantic::{NodeId, SemanticAction};
 use sighurt_api::services::{
     PageGrant, PageRequest, Pasted, PastedFile, Permission, PickMode, PtyProgram, Service,
     ServiceError, ServiceReply, ServiceRequest, ServiceResult,
@@ -112,6 +113,7 @@ use url::Url;
 
 use crate::config::{Config, ConfigError, EngineSettings, Storage};
 use crate::fullscreen::Fullscreen;
+use crate::hints::{HintSource, Hints};
 use crate::keys::{KeyOutcome, KeyState};
 use crate::navigation::{
     NavigationKind, Record, Segment, Switch, SwitchInto, MAX_SEGMENTS, RETAINED_VIEWS,
@@ -307,6 +309,22 @@ pub enum BrowserEvent {
         /// When it was pumped.
         at: Instant,
     },
+    /// The targets of hint `request` of `view` ([`Effect::Hints`]), from a frontend that
+    /// answered it itself (the terminal's text mode, from what it shows: rectangles in its
+    /// own units), or `None` from the runtime: neither the frontend nor the view's engine can
+    /// say. An engine's answer comes as [`EngineEvent::HintTargets`]. Dropped unless `request`
+    /// is the hint request of hint mode now ([`crate::hints`]).
+    HintTargets {
+        /// The view.
+        view: ViewId,
+        /// The request, as [`Effect::Hints`] named it.
+        request: RequestId,
+        /// The targets, or `None` when nobody can say.
+        targets: Option<HintTargets>,
+    },
+    /// The page area changed its place or size, or the frontend saw the page scroll: whatever
+    /// was laid over the page no longer lines up with it. Ends hint mode.
+    PageAreaChanged,
     /// `EngineRuntime::open_view` refused to open a view. No events will come for it.
     OpenFailed {
         /// The view.
@@ -457,6 +475,20 @@ pub enum Effect {
         view: ViewId,
         /// What to do.
         command: FindCommand,
+    },
+    /// Ask what one can activate in `view`'s viewport (`page.hint`, [`crate::hints`]): offer
+    /// it to the frontend first (one that shows the page as text answers from that, with
+    /// [`BrowserEvent::HintTargets`]), then to the view's engine as
+    /// [`EngineCommand::Hints`] if it has [`EngineCapabilities::hints`]; with neither, answer
+    /// [`BrowserEvent::HintTargets`] with `targets: None`. The engine's answer is
+    /// [`EngineEvent::HintTargets`].
+    Hints {
+        /// The view.
+        view: ViewId,
+        /// The request, to answer with.
+        request: RequestId,
+        /// The document to look in.
+        document: DocumentGeneration,
     },
     /// The chrome opens its find field (`page.find` without text; `Focus(Chrome)` comes first),
     /// holding `text`, the search the page shown has, if any. Each edit there runs `page.find
@@ -683,6 +715,11 @@ pub struct BrowserState {
     ptys: Ptys,
     /// The file chooser the page shown has open, if any ([`Choice`]).
     choice: Option<Choice>,
+    /// Hint mode, while it is on ([`crate::hints`]).
+    pub(crate) hints: Option<Hints>,
+    /// The node the last hint followed, until the engine refuses it or another is followed:
+    /// what a refusal ([`EngineEvent::SemanticRefused`]) is told the user for.
+    pub(crate) hint_pick: Option<(ViewId, DocumentGeneration, NodeId)>,
     /// The views that may be visible or focused (a superset; [`Self::settle_engines`] keeps it):
     /// only these can need hiding or blurring, so settling does not visit every view of every
     /// background tab.
@@ -709,6 +746,28 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
             | BrowserEvent::Focus(_)
             | BrowserEvent::Semantic { .. }
     );
+    // Anything the user does but type, and the page area moving, ends hint mode first; its own
+    // keys are the keyboard's (`BrowserState::hint_key`), and `page.hint` replaces it.
+    let ends_hints = match &event {
+        BrowserEvent::Command(Command::PageHint(_)) => false,
+        BrowserEvent::Pointer { event, .. } | BrowserEvent::Button { event, .. } => matches!(
+            &event.kind,
+            InputKind::Pointer(
+                PointerEvent::Button {
+                    state: ButtonState::Pressed,
+                    ..
+                } | PointerEvent::Scroll { .. }
+            )
+        ),
+        BrowserEvent::Keyboard { .. }
+        | BrowserEvent::PointerRelease { .. }
+        | BrowserEvent::Engine { .. }
+        | BrowserEvent::HintTargets { .. } => false,
+        _ => by_user || matches!(event, BrowserEvent::PageAreaChanged | BrowserEvent::Fullscreen(_)),
+    };
+    if ends_hints {
+        state.end_hints(&mut fx);
+    }
     match event {
         BrowserEvent::Start { session, open } => state.start(session, open, &mut fx),
         BrowserEvent::Command(command) => state.run_command(command, &mut fx),
@@ -762,6 +821,19 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
         BrowserEvent::Engine { engine, event, at } => {
             state.engine_event(&engine, event, at, &mut fx)
         }
+        BrowserEvent::HintTargets {
+            view,
+            request,
+            targets,
+        } => state.hint_targets(
+            view,
+            None,
+            request,
+            HintSource::Frontend,
+            targets,
+            &mut fx,
+        ),
+        BrowserEvent::PageAreaChanged => {}
         BrowserEvent::OpenFailed { view, error } => {
             if let Some(engine) = state.views.get(&view).map(|v| v.engine.clone()) {
                 let reason = format!("The {engine} engine couldn't open the page: {error}");
@@ -836,6 +908,7 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
     if !by_user && now_front != front && now_front.is_some() {
         state.hold_input(now_front, &mut fx);
     }
+    state.check_hints(&mut fx);
     state.settle(&mut fx);
     if fx.quit {
         // Quitting ends the terminals' programs, as closing their tabs would.
@@ -1260,6 +1333,8 @@ impl BrowserState {
             pressed: HashMap::new(),
             ptys: Ptys::default(),
             choice: None,
+            hints: None,
+            hint_pick: None,
             engaged: BTreeSet::new(),
         }
     }
@@ -2233,6 +2308,15 @@ impl BrowserState {
                         | FindCommand::Next { search }
                         | FindCommand::Previous { search },
                     ) => self.find_result(view, None, search, (false, None, None), false, fx),
+                    // An engine that declared hints but refuses them can't show them after all.
+                    EngineCommand::Hints { request, .. } => self.hint_targets(
+                        view,
+                        None,
+                        request,
+                        HintSource::Engine,
+                        None,
+                        fx,
+                    ),
                     _ => fx.push(Effect::Notice {
                         tab: Some(tab),
                         message,
@@ -2493,6 +2577,22 @@ impl BrowserState {
                 fullscreen,
                 ..
             } => self.page_fullscreen_changed(id, document, fullscreen, at, fx),
+            EngineEvent::HintTargets {
+                document,
+                request,
+                targets,
+                ..
+            } => self.hint_targets(
+                id,
+                Some(document),
+                request,
+                HintSource::Engine,
+                Some(targets),
+                fx,
+            ),
+            EngineEvent::SemanticRefused {
+                document, node, why, ..
+            } => self.semantic_refused(id, document, node, why, fx),
             EngineEvent::ServiceRequested(request) => self.service_requested(request, at, fx),
             EngineEvent::PasteOutcome {
                 request, outcome, ..
@@ -2803,7 +2903,7 @@ impl BrowserState {
     }
 
     /// Who a navigation the page in `view` starts is by: an internal page or another.
-    fn by_page(&self, view: ViewId) -> By<'static> {
+    pub(crate) fn by_page(&self, view: ViewId) -> By<'static> {
         By::Page {
             internal: self.views.get(&view).is_some_and(|v| v.page.is_some()),
         }
@@ -2811,7 +2911,7 @@ impl BrowserState {
 
     /// Whether a page in `view` may not open `url`, telling the user if so: Sighurt's own pages
     /// only from one of them, and local files only from a local page.
-    fn refused(&self, view: ViewId, url: &str, fx: &mut Fx) -> bool {
+    pub(crate) fn refused(&self, view: ViewId, url: &str, fx: &mut Fx) -> bool {
         let v = &self.views[&view];
         let is_file = |url: &str| Url::parse(url).is_ok_and(|url| url.scheme() == "file");
         let why = match Url::parse(url).as_ref().map(Url::scheme) {
@@ -3390,6 +3490,10 @@ impl BrowserState {
 
     fn keyboard(&mut self, event: InputEvent, at: Instant, fx: &mut Fx) {
         self.seat = event.seat;
+        // Hint mode has the keyboard: its keys never reach the key engine or the page.
+        if self.hint_key(&event, at, fx) {
+            return;
+        }
         let went = self.press_went(&event);
         // For a fresh press, the page and document that had the keyboard when it came: the one
         // page it may let start a program (`View::launch`), while its commands stay there.
@@ -3709,7 +3813,7 @@ impl BrowserState {
     /// An action on a node of the shown page's content, chosen in `document`'s snapshot: one the
     /// user's input caused is their activation, as a press in the page is
     /// ([`Self::page_pointer`]), and gives the page the keyboard.
-    fn semantic(
+    pub(crate) fn semantic(
         &mut self,
         view: ViewId,
         document: DocumentGeneration,

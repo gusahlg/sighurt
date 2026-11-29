@@ -163,6 +163,10 @@ pub struct EngineCapabilities {
     /// A document can show an element fullscreen inside the view, reported as
     /// [`EngineEvent::FullscreenChanged`] and left with [`EngineCommand::ExitFullscreen`].
     pub fullscreen: bool,
+    /// Link hints ([`EngineCommand::Hints`]): the things one can activate in the viewport, with
+    /// the nodes [`EngineCommand::Semantic`] takes. Only an engine with
+    /// [`semantics`](Self::semantics) can have it.
+    pub hints: bool,
 }
 
 /// Which kinds of site data an engine keeps, and can list or forget.
@@ -348,6 +352,18 @@ pub enum EngineCommand {
     /// view's current one does nothing. An engine without the capability refuses it, and the
     /// core never sends it one.
     Find(FindCommand),
+    /// Report what one can activate in the view's viewport now
+    /// ([`EngineCapabilities::hints`]), as [`EngineEvent::HintTargets`] with `request` and
+    /// `document`: an answer always comes, empty when the document has nothing visible to
+    /// activate. Dropped if `document` is no longer the view's. Works whether semantics are
+    /// on or off ([`EngineCommand::SetSemantics`]); the nodes it names are the ones
+    /// [`EngineCommand::Semantic`] acts on. An engine without the capability refuses it.
+    Hints {
+        /// Identifies the request in its answer.
+        request: RequestId,
+        /// The document to look in.
+        document: DocumentGeneration,
+    },
     /// Leave element fullscreen ([`EngineCapabilities::fullscreen`]);
     /// [`EngineEvent::FullscreenChanged`] with `fullscreen: false` follows. An engine without
     /// the capability refuses it.

@@ -315,6 +315,8 @@ pub struct Config {
     downloads: Option<PathBuf>,
     restore_session: bool,
     remember_history: bool,
+    /// `[hints] alphabet`: what link hints' labels are made of.
+    hint_alphabet: Vec<char>,
     /// `[tui]`. The windowed frontend leaves it unused.
     tui: TuiConfig,
     /// `[commands]`, by name: the built-in commands each runs, in order.
@@ -422,6 +424,8 @@ struct Raw {
     session: RawSession,
     #[serde(default)]
     history: RawHistory,
+    #[serde(default)]
+    hints: RawHints,
     /// `[commands]`, as TOML parsed it.
     commands: Option<toml::Table>,
     /// `[pages]`.
@@ -458,6 +462,12 @@ struct RawSession {
 #[serde(deny_unknown_fields)]
 struct RawHistory {
     remember: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawHints {
+    alphabet: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -774,6 +784,12 @@ impl Config {
         self.remember_history
     }
 
+    /// `[hints] alphabet`: the characters link hints' labels are made of
+    /// ([`crate::hints::labels`]).
+    pub fn hint_alphabet(&self) -> &[char] {
+        &self.hint_alphabet
+    }
+
     /// `[tui]`: the terminal's settings. The windowed frontend accepts them and does not use
     /// them.
     pub fn tui(&self) -> &TuiConfig {
@@ -917,6 +933,7 @@ fn sections(mut table: toml::Table, problems: &mut Vec<String>) -> Raw {
         downloads: section(&mut table, "downloads", problems).unwrap_or_default(),
         session: section(&mut table, "session", problems).unwrap_or_default(),
         history: section(&mut table, "history", problems).unwrap_or_default(),
+        hints: section(&mut table, "hints", problems).unwrap_or_default(),
         commands: user_table(&mut table, "commands", problems),
         pages: section(&mut table, "pages", problems).unwrap_or_default(),
         tui: user_table(&mut table, "tui", problems).unwrap_or_default(),
@@ -984,6 +1001,9 @@ fn merge(defaults: Raw, user: Raw) -> Raw {
         },
         history: RawHistory {
             remember: user.history.remember.or(defaults.history.remember),
+        },
+        hints: RawHints {
+            alphabet: user.hints.alphabet.or(defaults.hints.alphabet),
         },
         commands: match (defaults.commands, user.commands) {
             (Some(base), Some(user)) => Some(merge_table(base, user)),
@@ -1316,6 +1336,16 @@ fn validate(
             fits
         }),
     };
+    let hint_alphabet = crate::hints::alphabet(
+        raw.hints
+            .alphabet
+            .as_deref()
+            .unwrap_or(crate::hints::DEFAULT_ALPHABET),
+    )
+    .unwrap_or_else(|problem| {
+        problems.push(problem);
+        Vec::new()
+    });
     let downloads = raw.downloads.directory.and_then(|directory| {
         directory_path(&directory, env.home_dir.as_deref())
             .map_err(|e| problems.push(format!("[downloads] directory: {e}")))
@@ -1348,6 +1378,7 @@ fn validate(
         downloads,
         restore_session: raw.session.restore.unwrap_or(true),
         remember_history: raw.history.remember.unwrap_or(true),
+        hint_alphabet,
         tui,
         commands: custom,
         pages,

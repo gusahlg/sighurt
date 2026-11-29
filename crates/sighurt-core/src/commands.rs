@@ -251,6 +251,10 @@ impl BrowserState {
                 self.exit_page_fullscreen(active, fx);
                 None
             }
+            Command::PageHint(action) => {
+                self.start_hints(action, fx);
+                None
+            }
             Command::BrowserFullscreen => {
                 self.toggle_fullscreen(active, fx);
                 None

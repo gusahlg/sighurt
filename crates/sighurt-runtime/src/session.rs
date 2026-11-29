@@ -420,6 +420,11 @@ impl<F: Frontend> Session<F> {
                 self.engine_command(view, command, true);
             }
             Effect::Find { view, command } => self.find(frontend, view, command),
+            Effect::Hints {
+                view,
+                request,
+                document,
+            } => self.hints(frontend, view, request, document),
             Effect::FindField(text) => frontend.find_field(text, &mut self.queue),
             Effect::CloseView { view } => {
                 let engine = self.views.get(&view).map(|entry| entry.engine.clone());
@@ -619,6 +624,34 @@ impl<F: Frontend> Session<F> {
                 });
             }
             FindCommand::Stop { .. } => {}
+        }
+    }
+
+    /// A hint request for `view`'s page: the frontend's if it takes it, else the engine's if
+    /// it has hints, else answered as one nobody can.
+    fn hints(
+        &mut self,
+        frontend: &mut F,
+        view: ViewId,
+        request: RequestId,
+        document: sighurt_api::ids::DocumentGeneration,
+    ) {
+        if frontend.hints(view, request, &mut self.queue) {
+            return;
+        }
+        let hints = self
+            .views
+            .get(&view)
+            .and_then(|entry| self.env.engines.get(&entry.engine))
+            .is_some_and(|capabilities| capabilities.hints);
+        if hints {
+            self.engine_command(view, EngineCommand::Hints { request, document }, true);
+        } else {
+            self.queue.push_back(BrowserEvent::HintTargets {
+                view,
+                request,
+                targets: None,
+            });
         }
     }
 
@@ -832,6 +865,25 @@ impl<F: Frontend> Session<F> {
                         return;
                     }
                 }
+            }
+            // Page data the core labels: an answer over its bounds is dropped, and the user
+            // hears that the page could not be hinted.
+            EngineEvent::HintTargets {
+                view,
+                request,
+                ref targets,
+                ..
+            } if targets.check().is_err() => {
+                let error = targets.check().expect_err("checked");
+                self.diag.error(format!(
+                    "the {engine} engine sent link hints that are not usable: {error}"
+                ));
+                self.queue.push_back(BrowserEvent::HintTargets {
+                    view,
+                    request,
+                    targets: None,
+                });
+                return;
             }
             EngineEvent::SemanticsChanged { view, snapshot } => {
                 if self.views.get(&view).is_some_and(|e| e.engine == engine) {

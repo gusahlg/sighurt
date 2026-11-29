@@ -21,6 +21,8 @@
 //!   default) sends it as a plain Escape, so F12, which every terminal sends, is the key there.
 //! - Three actions computed from the browser: `y y` copies the page's address, `y f` the link
 //!   under the pointer, `c o` closes the other tabs.
+//! - **Link hints**: `f` labels what one can click in the visible page and follows the label
+//!   typed, `F` opens a labelled link in a new tab, `y l` copies a labelled link's address.
 //! - **The interface** is the standard one: tabs at the top, the toolbar, the page and the status
 //!   strip in the window; the summary line, the page and the command line in the terminal.
 //!
@@ -123,6 +125,11 @@ pub fn experience() -> Experience {
         .bind("y y", custom("copy the page's address", copy_address))
         .bind("y f", custom("copy the link under the pointer", copy_link))
         .bind("c o", custom("close the other tabs", close_other_tabs));
+    // Link hints: label what one can click, type a label (docs/rewrite/hints-2026-11-29.md).
+    keys.normal()
+        .bind("f", "page.hint")
+        .bind("F", "page.hint tab")
+        .bind("y l", "page.hint copy");
 
     keys.mode("insert").bind(
         "escape",
