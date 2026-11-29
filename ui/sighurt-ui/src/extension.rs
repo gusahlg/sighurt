@@ -54,6 +54,16 @@
 //! - **The find field is the chrome's** ([`ChromeEvent::FindField`]): it searches as it is
 //!   edited, with `page.find` commands, and shows [`Snapshot::find`] beside it. The core
 //!   carries the search out and keeps its state.
+//! - **The prompt is the chrome's to show** ([`Snapshot::prompt`]): while it is `Some`, a chrome
+//!   lists a surface for it, last so topmost, in fullscreen too, and takes keys, input-method text
+//!   and pastes for it while it has the keyboard: Enter, Escape, Down and Tab, Up and Shift+Tab
+//!   are `prompt.accept`, `prompt.cancel`, `prompt.next` and `prompt.previous`, any other key
+//!   edits the question's input and each change is [`ChromeAction::PromptText`] with the
+//!   prompt's id; a click on a choice is [`ChromeAction::PromptPick`]. The asker is drawn on a
+//!   line of its own in the chrome's colours, and the question's page text only below it. A
+//!   secret input is drawn masked, never copied, and its [`TextField`] is a
+//!   [`TextPurpose::Password`](sighurt_api::input::TextPurpose::Password). [`crate::prompt`] does
+//!   all of it for a chrome that wants to.
 //! - **Chrome commands:** a chrome offers actions ([`ChromeKind::commands`]) that keys and
 //!   `:commands` run as `chrome.<action>`; `sig` hands each to the chrome as
 //!   [`ChromeEvent::Command`]. They take no argument and carry no identity: like keys, they act
@@ -81,10 +91,10 @@ use sighurt_api::commands::Command;
 use sighurt_api::events::Cursor;
 use sighurt_api::geometry::{LogicalSize, SurfaceRect, WindowRect};
 use sighurt_api::ids::{PromptId, RequestId, TabId};
-use sighurt_api::prompt::Secret;
 use sighurt_api::input::{
     FocusEvent, KeyEvent, KeyboardFocus, PointerEvent, TextInputEvent, TextInputState,
 };
+use sighurt_api::prompt::Secret;
 use sighurt_api::settings::Table;
 use sighurt_api::ui::Interface;
 
@@ -118,6 +128,9 @@ pub trait Chrome {
 }
 
 /// What happens to a chrome.
+// A snapshot, which now holds the open prompt, is the one big variant: events are made, handed to
+// the chrome and dropped, never stored, and boxing it would change every frontend's call.
+#[allow(clippy::large_enum_variant)]
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChromeEvent {

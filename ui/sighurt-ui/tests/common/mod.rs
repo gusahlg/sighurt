@@ -10,7 +10,7 @@ use sighurt_api::ids::{LayoutEpoch, TabId};
 use sighurt_render::{
     Backend, CpuBackend, Output, PixelBuffer, RenderError, RenderOutcome, Scene, SurfaceKey,
 };
-use sighurt_ui::chrome::{CHROME, PAGE, STATUS, TABS};
+use sighurt_ui::chrome::{CHROME, PAGE, PROMPT, STATUS, TABS};
 use sighurt_ui::extension::SurfaceName;
 use sighurt_ui::{
     Arrangement, Colors, EngineRow, FontSystemHandle, Fonts, HomeInfo, HomeKey, HomeLink,
@@ -79,6 +79,7 @@ pub fn rect_of(chrome: &Model, surface: SurfaceName) -> WindowRect {
         TABS => layout.tab_list,
         STATUS => layout.status,
         PAGE => layout.page,
+        PROMPT => chrome.prompt_rect(),
         other => panic!("the standard chrome has no surface {other}"),
     }
 }
@@ -125,6 +126,7 @@ pub fn three_tabs() -> Snapshot {
         find: None,
         fullscreen: false,
         commands: Vec::new(),
+        prompt: None,
     }
 }
 

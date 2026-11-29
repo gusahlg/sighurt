@@ -1279,3 +1279,284 @@ fn fullscreen_shows_the_line_only_while_it_is_needed() {
     assert_eq!(names(&*chrome), [LINE]);
     assert_eq!(chrome.layout().page, normal);
 }
+
+// The prompt: sighurt-ui's panel on the line chrome's `prompt` surface.
+
+mod prompt {
+    use sighurt_api::ids::PromptId;
+    use sighurt_api::input::TextPurpose;
+    use sighurt_api::prompt::{Asker, ChoiceView, InputView, PromptView};
+    use sighurt_chrome_line::PROMPT;
+
+    use super::*;
+
+    fn choice(label: &str, detail: Option<&str>) -> ChoiceView {
+        ChoiceView {
+            label: label.into(),
+            detail: detail.map(Into::into),
+            disabled: false,
+        }
+    }
+
+    fn view(asker: Asker, title: &str, message: &str, choices: Vec<ChoiceView>) -> PromptView {
+        PromptView {
+            id: PromptId::next(),
+            asker,
+            title: title.into(),
+            message: message.into(),
+            input: None,
+            selected: (!choices.is_empty()).then_some(0),
+            total: choices.len(),
+            choices,
+            filters: false,
+        }
+    }
+
+    fn input(secret: bool, initial: &str) -> Option<InputView> {
+        Some(InputView {
+            initial: initial.into(),
+            secret,
+        })
+    }
+
+    fn confirm() -> PromptView {
+        view(
+            Asker::Page("mail.example.com".into()),
+            "Confirm",
+            "Delete the 14 selected messages?\nThis cannot be undone.",
+            vec![choice("OK", None), choice("Cancel", None)],
+        )
+    }
+
+    fn text() -> PromptView {
+        let mut prompt = view(
+            Asker::Page("notes.example.org".into()),
+            "Answer the page",
+            "What should the note be called?",
+            vec![choice("OK", None), choice("Cancel", None)],
+        );
+        prompt.input = input(false, "Untitled");
+        prompt
+    }
+
+    fn select() -> PromptView {
+        let choices: Vec<_> = (1..=42)
+            .map(|i| choice(&format!("Option number {i}"), None))
+            .collect();
+        let mut prompt = view(
+            Asker::Page("shop.example.com".into()),
+            "Choose an option",
+            "",
+            choices,
+        );
+        prompt.input = input(false, "");
+        prompt.filters = true;
+        prompt.total = 120;
+        prompt.selected = Some(30);
+        prompt
+    }
+
+    fn password() -> PromptView {
+        let mut prompt = view(
+            Asker::Page("intranet.example.com".into()),
+            "Sign in: password",
+            "The site says: \"Staff area\"",
+            vec![choice("Sign in", None), choice("Cancel", None)],
+        );
+        prompt.input = input(true, "");
+        prompt
+    }
+
+    fn pick() -> PromptView {
+        let tab = |title: &str, url: &str| choice(title, Some(url));
+        let mut choices = vec![
+            tab("Sighurt — a small browser", "https://sighurt.example/"),
+            tab("Blåbärssylt och kanelbullar", "https://recept.example/sylt"),
+            tab("sig://home", "sig://home"),
+        ];
+        choices[2].disabled = true;
+        let mut prompt = view(Asker::Browser, "Pick a tab", "", choices);
+        prompt.input = input(false, "");
+        prompt.filters = true;
+        prompt.selected = Some(1);
+        prompt
+    }
+
+    /// The line showing `prompt`, the keyboard in the chrome.
+    fn asking(prompt: PromptView) -> Box<dyn Chrome> {
+        let mut chrome = line(Table::new(), 800, 600);
+        let snapshot = Snapshot {
+            prompt: Some(prompt),
+            ..five_tabs()
+        };
+        chrome.handle(ChromeEvent::Snapshot(snapshot));
+        chrome.handle(ChromeEvent::Focus(KeyboardFocus::Chrome));
+        chrome
+    }
+
+    /// A confirm from a page: who asks, a two-line message, OK selected.
+    #[test]
+    fn golden_confirm() {
+        let mut chrome = asking(confirm());
+        golden("prompt-confirm-100", &paint(&mut *chrome, PROMPT, 120));
+    }
+
+    /// A text prompt with its starting text replaced by typing.
+    #[test]
+    fn golden_text() {
+        let mut chrome = asking(text());
+        type_text(&mut *chrome, "Räksmörgås");
+        golden("prompt-text-125", &paint(&mut *chrome, PROMPT, 150));
+    }
+
+    /// A long filtered select, scrolled to its selected choice, with a typed filter.
+    #[test]
+    fn golden_filtered_select() {
+        let mut chrome = asking(select());
+        type_text(&mut *chrome, "numb");
+        golden("prompt-select-100", &paint(&mut *chrome, PROMPT, 120));
+    }
+
+    /// A password: one bullet for each character typed, never the text.
+    #[test]
+    fn golden_password() {
+        let mut chrome = asking(password());
+        type_text(&mut *chrome, "hunter2!");
+        golden("prompt-password-150", &paint(&mut *chrome, PROMPT, 180));
+    }
+
+    /// `tab.pick`: the browser asks, choices with their addresses muted, one disabled.
+    #[test]
+    fn golden_pick() {
+        let mut chrome = asking(pick());
+        golden("prompt-pick-200", &paint(&mut *chrome, PROMPT, 240));
+    }
+
+    #[test]
+    fn the_prompt_is_listed_last_and_takes_keys_and_text() {
+        let mut chrome = line(Table::new(), 800, 600);
+        chrome.handle(ChromeEvent::Snapshot(five_tabs()));
+        chrome.handle(ChromeEvent::Focus(KeyboardFocus::Chrome));
+        assert_eq!(names(&*chrome), [LINE]);
+
+        let mut prompt = text();
+        prompt.input = input(true, "");
+        let snapshot = Snapshot {
+            prompt: Some(prompt),
+            ..five_tabs()
+        };
+        let id = snapshot.prompt.as_ref().unwrap().id;
+        let actions = chrome.handle(ChromeEvent::Snapshot(snapshot.clone()));
+        assert_eq!(names(&*chrome), [LINE, PROMPT]);
+        assert!(repaints(&actions).contains(&PROMPT));
+        let field = actions.iter().find_map(|action| match action {
+            ChromeAction::TextInput(field) => Some(field.clone()),
+            _ => None,
+        });
+        let field = field.flatten().expect("the prompt's input has the method");
+        assert_eq!(
+            (field.surface, field.state.purpose),
+            (PROMPT, TextPurpose::Password)
+        );
+        let again = chrome.handle(ChromeEvent::Snapshot(snapshot));
+        assert!(repaints(&again).is_empty());
+
+        // Keys go to the prompt: its text, with its id, and not into the line.
+        let typed = chrome.handle(ChromeEvent::Key(key(
+            Key::Character("s".into()),
+            Some("s"),
+            Modifiers::default(),
+        )));
+        assert_eq!(repaints(&typed), [PROMPT]);
+        assert!(typed.iter().any(|action| matches!(
+            action,
+            ChromeAction::PromptText { prompt, text } if *prompt == id && text.expose() == "s"
+        )));
+        assert!(!format!("{typed:?}").contains("\"s\""));
+        let down = named(&mut *chrome, "ArrowDown");
+        assert_eq!(commands(&down), [Command::PromptNext]);
+        let back = chrome.handle(ChromeEvent::Key(key(
+            Key::Named("Tab".into()),
+            None,
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        )));
+        assert_eq!(commands(&back), [Command::PromptPrevious]);
+        assert_eq!(
+            commands(&named(&mut *chrome, "Enter")),
+            [Command::PromptAccept]
+        );
+        assert_eq!(
+            commands(&named(&mut *chrome, "Escape")),
+            [Command::PromptCancel]
+        );
+        // A password never goes to the clipboard.
+        type_text(&mut *chrome, "pw");
+        let copied = ctrl(&mut *chrome, "c");
+        assert!(!copied.iter().any(|a| matches!(a, ChromeAction::Copy(_))));
+
+        // The prompt gone: the surface is, and the line has the field again.
+        let closed = chrome.handle(ChromeEvent::Snapshot(five_tabs()));
+        assert_eq!(names(&*chrome), [LINE]);
+        assert!(closed.iter().any(|action| matches!(
+            action,
+            ChromeAction::TextInput(Some(field)) if field.surface == LINE
+        )));
+    }
+
+    #[test]
+    fn a_click_on_a_choice_picks_it_and_fullscreen_keeps_the_prompt() {
+        let prompt = confirm();
+        let id = prompt.id;
+        let mut chrome = line(Table::new(), 800, 600);
+        let snapshot = Snapshot {
+            prompt: Some(prompt),
+            fullscreen: true,
+            status: None,
+            ..five_tabs()
+        };
+        chrome.handle(ChromeEvent::Snapshot(snapshot));
+        assert_eq!(names(&*chrome), [PROMPT]);
+        let height = rect(&*chrome, PROMPT).height;
+        let mut picks = Vec::new();
+        for y in 0..height {
+            for action in click(&mut *chrome, PROMPT, (60.0, f64::from(y))) {
+                if let ChromeAction::PromptPick { prompt, choice } = action {
+                    assert_eq!(prompt, id);
+                    if !picks.contains(&choice) {
+                        picks.push(choice);
+                    }
+                }
+            }
+        }
+        assert_eq!(picks, [0, 1]);
+    }
+
+    #[test]
+    fn hostile_text_leaves_the_frame_alone() {
+        let hostile = "W".repeat(3000);
+        let mut prompt = confirm();
+        prompt.message = format!("{hostile}\n{hostile}");
+        prompt.title = hostile.clone();
+        prompt.asker = Asker::Page(hostile.clone());
+        prompt.choices[0].label = hostile.clone();
+        prompt.choices[1].detail = Some(hostile);
+        let mut chrome = asking(prompt);
+        assert!(rect(&*chrome, PROMPT).width <= 560);
+        let image = paint(&mut *chrome, PROMPT, 120);
+        let focus = Colors::default().focus;
+        let frame = [focus.r, focus.g, focus.b];
+        for x in 0..image.width {
+            for y in [0, image.height - 1] {
+                assert_eq!(image.pixel(x, y)[..3], frame, "{x},{y}");
+            }
+        }
+        for y in 0..image.height {
+            for x in [0, image.width - 1] {
+                assert_eq!(image.pixel(x, y)[..3], frame, "{x},{y}");
+            }
+        }
+    }
+}
