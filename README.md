@@ -538,6 +538,7 @@ command, typed into the address line) all run them.
 | `tab.move left`, `tab.move right`, `tab.move <n>` | move the active tab one place (wrapping around), or to position `n` |
 | `tab.reopen` | open the address of the tab closed last again, in the engine you chose for it and at its zoom, without its history (the last 10 closed since `sig` started) |
 | `tab.close [n]` | close the active tab, or tab `n` (tabs count from 1) |
+| `tab.unload [n]` | close the pages of tab `n`, or of every tab but the active one, to free their memory; each tab keeps its history, title and zoom and loads its address again when shown (a tab with a switch in flight, a running terminal program or a request waiting is skipped, with a notice) |
 | `tab.next`, `tab.previous`, `tab.last`, `tab.select <n>` | switch tabs |
 | `page.open <url>` | open an address or a search in the active tab |
 | `page.open-in <engine> [url]` | open the address, or the page shown, in the engine named, whatever the routing says |

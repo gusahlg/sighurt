@@ -1938,6 +1938,61 @@ impl BrowserState {
         self.close_view(view, fx);
     }
 
+    /// `tab.unload [n]`: turns the live views of tab `only` (index), or of every tab but the
+    /// shown one, into records and closes them. Tabs that would lose something with their view
+    /// (the shown one, a switch in flight, a terminal program, a request waiting, a page's
+    /// fullscreen) are skipped, and one notice says which.
+    pub(crate) fn unload_tabs(&mut self, only: Option<usize>, fx: &mut Fx) {
+        let indexes: Vec<usize> = match only {
+            Some(i) if i < self.tabs.len() => vec![i],
+            Some(_) => return,
+            None => (0..self.tabs.len()).filter(|&i| i != self.active).collect(),
+        };
+        let mut skipped = Vec::new();
+        for i in indexes {
+            let views: Vec<(usize, ViewId)> = self.tabs[i]
+                .segments
+                .iter()
+                .enumerate()
+                .filter_map(|(s, segment)| match segment {
+                    Segment::View(view) => Some((s, *view)),
+                    _ => None,
+                })
+                .collect();
+            let busy = i == self.active
+                || self.tabs[i].switch.is_some()
+                || views.iter().any(|&(_, view)| {
+                    self.ptys.any(view)
+                        || self.requests.count(view) > 0
+                        || self.page_fullscreen() == Some(view)
+                });
+            if busy {
+                skipped.push(i + 1);
+                continue;
+            }
+            for (s, _) in views {
+                self.evict(i, s, fx);
+            }
+        }
+        if !skipped.is_empty() {
+            let list: Vec<String> = skipped.iter().map(usize::to_string).collect();
+            let message = match only {
+                Some(n) if n == self.active => "The shown tab stays loaded.".to_owned(),
+                Some(n) => format!(
+                    "Tab {} stays loaded: it is switching, running a program or waiting for an answer.",
+                    n + 1
+                ),
+                _ => format!(
+                    "Tabs {} stay loaded: they are shown, switching, running a program or waiting for an answer.",
+                    list.join(", ")
+                ),
+            };
+            notice(message, fx);
+        }
+        fx.chrome = true;
+        fx.session = true;
+    }
+
     fn close_segments(&mut self, segments: Vec<Segment>, fx: &mut Fx) {
         for segment in segments {
             if let Segment::View(view) = segment {

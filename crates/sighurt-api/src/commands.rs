@@ -43,6 +43,9 @@ pub enum Command {
     TabReopen,
     /// `tab.close [n]`: close tab `n`, or the selected tab.
     TabClose(Option<NonZeroUsize>),
+    /// `tab.unload [n]`: close the pages of tab `n`, or of every tab but the selected one, and
+    /// load them again when shown. Their history, titles and zoom stay.
+    TabUnload(Option<NonZeroUsize>),
     /// `tab.next`: select the next tab, wrapping around.
     TabNext,
     /// `tab.previous`: select the previous tab, wrapping around.
@@ -141,12 +144,13 @@ pub enum Command {
 
 impl Command {
     /// Every command name. The chrome's commands, `chrome.<action>`, depend on the chrome.
-    pub const NAMES: [&'static str; 34] = [
+    pub const NAMES: [&'static str; 35] = [
         "tab.new",
         "tab.duplicate",
         "tab.move",
         "tab.reopen",
         "tab.close",
+        "tab.unload",
         "tab.next",
         "tab.previous",
         "tab.select",
@@ -187,6 +191,7 @@ impl Command {
             Self::TabMove(_) => "tab.move",
             Self::TabReopen => "tab.reopen",
             Self::TabClose(_) => "tab.close",
+            Self::TabUnload(_) => "tab.unload",
             Self::TabNext => "tab.next",
             Self::TabPrevious => "tab.previous",
             Self::TabSelect(_) => "tab.select",
@@ -264,7 +269,7 @@ const fn doc(name: &'static str, argument: &'static str, description: &'static s
 }
 
 /// Every built-in command, in [`Command::NAMES`] order, with what it does.
-pub const DOCS: [CommandDoc; 34] = [
+pub const DOCS: [CommandDoc; 35] = [
     doc(
         "tab.new",
         "[address]",
@@ -282,6 +287,11 @@ pub const DOCS: [CommandDoc; 34] = [
     ),
     doc("tab.reopen", "", "Open the tab closed last again"),
     doc("tab.close", "[n]", "Close tab n, or the selected tab"),
+    doc(
+        "tab.unload",
+        "[n]",
+        "Unload tab n, or every tab but the selected one: its page closes and loads again when shown",
+    ),
     doc("tab.next", "", "Select the next tab"),
     doc("tab.previous", "", "Select the previous tab"),
     doc("tab.select", "<n>", "Select tab n (tabs count from 1)"),
@@ -387,6 +397,8 @@ impl FromStr for Command {
             "" => return Err(CommandError::Empty),
             "tab.close" if argument.is_empty() => return Ok(Self::TabClose(None)),
             "tab.close" => return Ok(Self::TabClose(Some(tab_number()?))),
+            "tab.unload" if argument.is_empty() => return Ok(Self::TabUnload(None)),
+            "tab.unload" => return Ok(Self::TabUnload(Some(tab_number()?))),
             "site.forget" if argument.is_empty() => return Ok(Self::SiteForget(None)),
             "site.forget" => return Ok(Self::SiteForget(Some(argument.to_owned()))),
             "tab.new" if argument.is_empty() => return Ok(Self::TabNew(None)),
@@ -483,7 +495,9 @@ impl fmt::Display for Command {
         }
         f.write_str(self.name())?;
         match self {
-            Self::TabClose(Some(n)) | Self::TabSelect(n) => write!(f, " {n}"),
+            Self::TabClose(Some(n)) | Self::TabUnload(Some(n)) | Self::TabSelect(n) => {
+                write!(f, " {n}")
+            }
             Self::PageOpen(input)
             | Self::ClipboardCopy(input)
             | Self::FileChoose(input)
@@ -833,6 +847,8 @@ mod tests {
     fn arguments() {
         assert_eq!(parse("tab.close"), Ok(Command::TabClose(None)));
         assert_eq!(parse("tab.close 2"), Ok(Command::TabClose(Some(tab(2)))));
+        assert_eq!(parse("tab.unload"), Ok(Command::TabUnload(None)));
+        assert_eq!(parse("tab.unload 3"), Ok(Command::TabUnload(Some(tab(3)))));
         assert_eq!(parse("tab.select 3"), Ok(Command::TabSelect(tab(3))));
         assert_eq!(
             parse(" page.open \t https://a.b "),
@@ -877,6 +893,8 @@ mod tests {
             "tab.new",
             "tab.close",
             "tab.close 4",
+            "tab.unload",
+            "tab.unload 4",
             "file.choose /tmp/a b.txt",
             "tab.select 12",
             "page.open https://example.com/a b",

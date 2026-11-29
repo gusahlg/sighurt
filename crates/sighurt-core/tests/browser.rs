@@ -537,6 +537,70 @@ fn tabs_keep_their_numbering_and_closing_rules() {
     assert!(effects.contains(&Effect::Focus(KeyboardFocus::Page)));
 }
 
+#[test]
+fn tab_unload_closes_background_pages_and_they_load_again_when_shown() {
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/"]);
+    b.apply(command("tab.select 1"));
+    let shown = b.shown();
+    let Content::View(background) = b.tab(1).content else {
+        panic!("tab 2 has a view");
+    };
+    b.engine(EngineEvent::TitleChanged {
+        view: background,
+        title: Some("Bee".into()),
+    });
+    // No argument: every tab but the shown one, with nothing said.
+    let effects = b.apply(command("tab.unload"));
+    assert_eq!(closed(&effects), [background]);
+    assert!(notices(&effects).is_empty());
+    assert_eq!(b.shown(), shown, "the shown tab is left alone");
+    assert!(b.state.view(background).is_none());
+    let tab = b.tab(1);
+    assert!(tab.reloads);
+    assert_eq!((tab.url, &*tab.title), (Some("https://b.test/"), "Bee"));
+    // Showing it opens a new view on the same address.
+    let effects = b.apply(command("tab.select 2"));
+    let opened = opened(&effects);
+    assert_eq!(opened.len(), 1);
+    assert_ne!(opened[0].0, background);
+    assert_eq!(opened[0].1, "servo");
+}
+
+#[test]
+fn tab_unload_names_the_tab_and_skips_the_shown_one_with_a_notice() {
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/"]);
+    b.apply(command("tab.select 1"));
+    let shown = b.shown();
+    let effects = b.apply(command("tab.unload 1"));
+    assert!(closed(&effects).is_empty());
+    assert_eq!(notices(&effects), ["The shown tab stays loaded."]);
+    assert_eq!(b.shown(), shown);
+    let effects = b.apply(command("tab.unload 2"));
+    assert_eq!(closed(&effects).len(), 1);
+    assert!(b.tab(1).reloads);
+}
+
+#[test]
+fn tab_unload_skips_a_tab_with_a_switch_in_flight() {
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/"]);
+    b.apply(command("tab.select 2"));
+    b.update(command("page.open file:///tmp/x.wasm"));
+    assert!(b.active().switching_to.is_some());
+    b.apply(command("tab.select 1"));
+    let effects = b.apply(command("tab.unload"));
+    assert!(closed(&effects).is_empty());
+    assert_eq!(notices(&effects).len(), 1);
+    assert!(!b.tab(1).reloads);
+}
+
+#[test]
+fn tab_unload_of_no_such_tab_does_nothing() {
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/"]);
+    let effects = b.apply(command("tab.unload 99"));
+    assert!(closed(&effects).is_empty() && notices(&effects).is_empty());
+    assert!(!b.tab(0).reloads && !b.tab(1).reloads);
+}
+
 /// The tabs' committed addresses, in order.
 fn urls(b: &Harness) -> Vec<String> {
     b.state
