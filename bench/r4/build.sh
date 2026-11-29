@@ -36,6 +36,7 @@ out=~/sig-out/round-1129/perf/bin/$label-$kind
 mkdir -p "$out"
 start=$(date +%s)
 [[ -n $rustflags ]] && export RUSTFLAGS=$rustflags
+export CARGO_INCREMENTAL=0
 CARGO_TARGET_DIR=$tdir SIG_WHAT="r4-perf $kind $variant release build (servo)" \
   tools/cargo build --release -p sighurt-browser "${feats[@]}" "${cfg[@]}"
 secs=$(( $(date +%s) - start ))

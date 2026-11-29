@@ -22,4 +22,7 @@ pub struct ViewEntry {
     /// When it was last asked to navigate while its tab was the active one, until its next
     /// frame or until another tab becomes active. The session clears it; a frontend does not.
     pub(crate) navigated: Option<Instant>,
+    /// The same request's time, until the view reports it has finished loading (the
+    /// `loaded` diagnostics line) or another tab becomes active.
+    pub(crate) loading_since: Option<Instant>,
 }

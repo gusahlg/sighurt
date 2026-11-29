@@ -25,7 +25,8 @@
 //!   WebRender paint; for the CPU engines the whole `present`) and `present_ms` the `present`
 //!   call; a `renderer` line for each engine at its first frame (`mode=cpu`, or
 //!   `mode=hardware|software gl="<GL_RENDERER>"`); a `first-frame` line for a navigation
-//!   started in the active tab, at the view's first frame after it; a `chrome` line per chrome
+//!   started in the active tab, at the view's first frame after it, and a `loaded` line when that
+//!   view next reports it has finished loading (both with `after_navigate_ms`); a `chrome` line per chrome
 //!   frame, whose `draw_ms` is the whole of it, `scene_ms` the chrome's drawing and `render_ms`
 //!   the renderer's; a `presented` line per frame the compositor reported displayed, with its
 //!   target's role (and engine) and `latency_ms` from submission to display (the window only;
@@ -512,6 +513,19 @@ impl Diagnostics {
         if self.lines {
             self.line(
                 "first-frame",
+                format_args!(
+                    "engine={engine} after_navigate_ms={:.3}",
+                    after.as_secs_f64() * 1e3
+                ),
+            );
+        }
+    }
+
+    /// A view finished loading its document and subresources, `after` it was asked to navigate.
+    pub fn loaded(&self, engine: &str, after: Duration) {
+        if self.lines {
+            self.line(
+                "loaded",
                 format_args!(
                     "engine={engine} after_navigate_ms={:.3}",
                     after.as_secs_f64() * 1e3

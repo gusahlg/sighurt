@@ -397,6 +397,7 @@ impl<F: Frontend> Session<F> {
                         let active = self.in_active_tab(view);
                         if let Some(entry) = self.views.get_mut(&view) {
                             entry.navigated = active.then(Instant::now);
+                            entry.loading_since = entry.navigated;
                         }
                     }
                     // A frontend that shows the page itself may keep the keys from the engine.
@@ -579,6 +580,7 @@ impl<F: Frontend> Session<F> {
                 target: target_id,
                 visible: options.visible,
                 navigated: None,
+                loading_since: None,
             },
         );
         self.by_target.insert(target_id, view);
@@ -856,6 +858,16 @@ impl<F: Frontend> Session<F> {
                 }
                 return;
             }
+            EngineEvent::LoadingChanged {
+                view,
+                loading: false,
+            } => {
+                if let Some(entry) = self.views.get_mut(view).filter(|e| e.engine == engine) {
+                    if let Some(asked) = entry.loading_since.take() {
+                        self.diag.loaded(engine, asked.elapsed());
+                    }
+                }
+            }
             EngineEvent::ViewClosed { view } => {
                 if self.views.get(view).is_some_and(|e| e.engine == engine) {
                     self.forget_view(frontend, *view);
@@ -997,6 +1009,7 @@ impl<F: Frontend> Session<F> {
         for view in stale {
             if let Some(entry) = self.views.get_mut(&view) {
                 entry.navigated = None;
+                entry.loading_since = None;
             }
         }
     }
