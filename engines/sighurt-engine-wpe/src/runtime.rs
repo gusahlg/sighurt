@@ -96,6 +96,7 @@ use sighurt_api::services::{
 use sighurt_wayland::TargetLease;
 
 use crate::clipboard::{self, ClipboardCall};
+use crate::download::{self, Fact, Transfer};
 use crate::ffi;
 use crate::glib_loop::GlibLoop;
 use crate::ime::Ime;
@@ -260,6 +261,9 @@ pub struct WpeRuntime<T: WpeTarget = TargetLease> {
     glib: Option<GlibLoop>,
     platform: Option<Platform>,
     pages: HashMap<ViewId, Page<T>>,
+    /// The downloads WebKit transfers, by the request that started each. They outlive their
+    /// views.
+    downloads: HashMap<RequestId, Transfer>,
     inbox: Shared,
     events: Vec<EngineEvent>,
     /// Our DMA-BUF `wl_buffer`s the compositor holds, with the WebKit buffer to release.
@@ -312,6 +316,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
             pages: HashMap::new(),
             inbox: Shared::default(),
             events: Vec::new(),
+            downloads: HashMap::new(),
             in_flight: HashMap::new(),
             stats: PresentStats::default(),
             stale_frames: 0,
@@ -521,16 +526,21 @@ impl<T: WpeTarget> WpeRuntime<T> {
     /// Turns what WebKit's callbacks recorded into events and view state.
     fn handle_notes(&mut self) {
         loop {
-            let (notes, facts, clipboard) = {
+            let (notes, facts, clipboard, downloads) = {
                 let mut inbox = self.inbox.borrow_mut();
                 (
                     std::mem::take(&mut inbox.notes),
                     std::mem::take(&mut inbox.facts),
                     std::mem::take(&mut inbox.clipboard),
+                    std::mem::take(&mut inbox.downloads),
                 )
             };
-            if notes.is_empty() && facts.is_empty() && clipboard.is_empty() {
+            if notes.is_empty() && facts.is_empty() && clipboard.is_empty() && downloads.is_empty()
+            {
                 return;
+            }
+            for (id, fact) in downloads {
+                self.download_fact(id, fact);
             }
             for (view, note) in notes {
                 self.handle(view, note);
@@ -542,6 +552,64 @@ impl<T: WpeTarget> WpeRuntime<T> {
                 self.clipboard(call);
             }
         }
+    }
+
+    /// Carries out the browser's answer to a download request: WebKit transfers it into the
+    /// file the browser made, or is cancelled.
+    fn start_download(
+        &mut self,
+        id: RequestId,
+        pending: download::Pending,
+        destination: Option<PathBuf>,
+    ) {
+        let Some(path) = destination else {
+            return; // dropped: cancelled
+        };
+        if self.shut_down {
+            return;
+        }
+        match download::start(pending.release(), id, path, &self.inbox) {
+            Ok(transfer) => {
+                self.downloads.insert(id, transfer);
+            }
+            Err(message) => self.push(EngineEvent::DownloadEnded {
+                download: id,
+                result: Err(message),
+            }),
+        }
+    }
+
+    /// What a download's signals said: its progress, or its end.
+    fn download_fact(&mut self, id: RequestId, fact: Fact) {
+        let Some(transfer) = self.downloads.get_mut(&id) else {
+            return;
+        };
+        let result = match fact {
+            Fact::Received => {
+                if transfer.throttle.due(Instant::now()) {
+                    let (received, total) = transfer.progress();
+                    self.events.push(EngineEvent::DownloadProgress {
+                        download: id,
+                        received,
+                        total,
+                    });
+                }
+                return;
+            }
+            Fact::Failed(_) if transfer.cancelled => Err("cancelled".to_owned()),
+            Fact::Failed(message) => Err(message),
+            Fact::Finished if transfer.cancelled => Err("cancelled".to_owned()),
+            Fact::Finished => Ok(()),
+        };
+        let mut transfer = self.downloads.remove(&id).expect("looked up above");
+        transfer.disconnect();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&transfer.partial);
+        }
+        self.events.push(EngineEvent::DownloadEnded {
+            download: id,
+            result,
+        });
     }
 
     fn handle(&mut self, id: ViewId, note: Note) {
@@ -743,12 +811,13 @@ impl<T: WpeTarget> WpeRuntime<T> {
                     },
                 }
             }
-            Note::Download(url, suggested_name) => {
+            Note::Download(pending, url, suggested_name) => {
                 let service = Service::Download {
-                    source: DownloadSource::Url(url),
+                    source: DownloadSource::Engine(url),
                     suggested_name,
                 };
-                if let Some(requests) = page.ask(vec![service], RequestKind::Done) {
+                // Refused (no document, too many requests): `ask` drops it, which cancels it.
+                if let Some(requests) = page.ask(vec![service], RequestKind::Download(pending)) {
                     push_requests(events, requests);
                 }
             }
@@ -2306,6 +2375,9 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                         }
                     }
                     Answer::Pasted(result) => self.pasted(view, request, result),
+                    Answer::Download(pending, destination) => {
+                        self.start_download(request, pending, destination)
+                    }
                 }
             }
             EngineCommand::SetSemantics(on) => {
@@ -2518,6 +2590,15 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
         }
     }
 
+    fn cancel_download(&mut self, download: RequestId) -> Result<(), EngineError> {
+        if let Some(transfer) = self.downloads.get_mut(&download) {
+            transfer.cancelled = true;
+            download::cancel(&transfer.object);
+            self.handle_notes();
+        }
+        Ok(())
+    }
+
     fn close_view(&mut self, view: ViewId) {
         if let Some(left) = self.pages.get_mut(&view).and_then(Page::left_fullscreen) {
             self.push(left);
@@ -2543,6 +2624,13 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
             self.close(view);
         }
         self.in_flight.clear();
+        // Transfers end with the runtime, silently; what this adapter reserved goes with them
+        // (the browser removes its own files).
+        for (_, mut transfer) in self.downloads.drain() {
+            transfer.disconnect();
+            download::cancel(&transfer.object);
+            let _ = std::fs::remove_file(&transfer.partial);
+        }
         // Let WebKit finish tearing its views down (their buffers hold our wl_buffers).
         if let Some(glib) = self.glib.as_mut() {
             for _ in 0..8 {

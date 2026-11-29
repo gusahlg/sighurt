@@ -10,7 +10,8 @@
 //! the browser's own or the user started it, as WebKit's user-gesture flag says) and which of
 //! the page's it holds for the browser's answer first (`asks`: links and forms the user
 //! clicked, as a [`PageNavigation`] that refuses when dropped), that a response it can't
-//! show becomes a download (which the browser performs), that `window.open` and
+//! show becomes a download (WebKit holds it until the browser names its file, then transfers it
+//! itself: `connect_downloads`, `crate::download`), that `window.open` and
 //! `target=_blank` make no WebKit view (the browser opens a tab), that HTTP authentication and
 //! context menus are refused, that a page asking to stay when it is left (`beforeunload`) is
 //! left, and that a failed load shows no WebKit error page (the browser shows the failure).
@@ -37,6 +38,7 @@ use sighurt_api::services::{
 };
 
 use crate::clipboard::ClipboardCall;
+use crate::download::{Fact, Pending};
 use crate::ffi;
 use crate::ime::Ime;
 use crate::input::Input;
@@ -97,8 +99,8 @@ pub enum Note {
     Permission(glib::Object, Vec<Permission>),
     /// A file chooser.
     Files(glib::Object, PickMode, Vec<String>),
-    /// A download WebKit was about to make: its URL and suggested name.
-    Download(String, Option<String>),
+    /// A download WebKit waits to place: it, its URL and suggested name.
+    Download(Pending, String, Option<String>),
     Ime(Ime),
     Script(Result<String, String>),
     /// A semantic script finished.
@@ -128,6 +130,8 @@ pub struct Inbox {
     pub facts: HashMap<ViewId, Facts>,
     /// The clipboard's calls, for the view that had the user's latest input.
     pub clipboard: Vec<ClipboardCall>,
+    /// What the signals of the downloads under way said, by download.
+    pub downloads: Vec<(RequestId, Fact)>,
 }
 
 pub type Shared = Rc<RefCell<Inbox>>;
@@ -155,7 +159,10 @@ pub enum RequestKind {
     ClipboardRead,
     /// The user's paste: the rest is the page's [`Page::paste`].
     Paste,
-    /// Nothing to complete: a clipboard write or a download.
+    /// A download WebKit holds until the browser names its file; refused or dropped, it is
+    /// cancelled.
+    Download(Pending),
+    /// Nothing to complete: a clipboard write.
     Done,
 }
 
@@ -318,6 +325,8 @@ pub enum Answer {
     Pasted(ServiceResult),
     /// Withdraw these requests of the same WebKit request.
     Withdraw(Vec<RequestId>),
+    /// The download's answer: its file, or `None` when the browser gave none.
+    Download(Pending, Option<std::path::PathBuf>),
 }
 
 /// The frame a view submitted last, which it can submit again. At most one per view, dropped
@@ -444,6 +453,21 @@ impl<T: WpeTarget> Page<T> {
         };
         let request = &mut self.requests[index];
         request.ids.retain(|&i| i != id);
+        if matches!(request.kind, RequestKind::Download(_)) {
+            let RequestKind::Download(pending) =
+                std::mem::replace(&mut request.kind, RequestKind::Done)
+            else {
+                unreachable!("matched above")
+            };
+            self.requests.remove(index);
+            return Answer::Download(
+                pending,
+                match result {
+                    Ok(ServiceReply::Destination(path)) => Some(path),
+                    _ => None,
+                },
+            );
+        }
         match (&request.kind, result) {
             (RequestKind::Permission(_), Ok(_)) if !request.ids.is_empty() => Answer::None,
             (RequestKind::Permission(object), Ok(_)) => {
@@ -491,7 +515,7 @@ impl<T: WpeTarget> Page<T> {
                 self.requests.remove(index);
                 Answer::Pasted(result)
             }
-            (RequestKind::ClipboardRead | RequestKind::Done, _) => {
+            (RequestKind::ClipboardRead | RequestKind::Done | RequestKind::Download(_), _) => {
                 self.requests.remove(index);
                 Answer::None
             }
@@ -791,8 +815,10 @@ pub fn connect(web_view: &glib::Object, inbox: &Shared, view: ViewId) {
     });
 }
 
-/// Connects the network session's downloads to `inbox`: each is cancelled and handed to the
-/// browser as a download request of its view. Returns the handler, for `disconnect`.
+/// Connects the network session's downloads to `inbox`: WebKit holds each at its destination
+/// (`decide-destination` answers true and sets none) and it is offered to the browser as a
+/// download request of its view, as a [`Note::Download`]. One whose view is unknown is
+/// cancelled. Returns the handler, for `disconnect`.
 pub fn connect_downloads(session: &glib::Object, inbox: &Shared) -> glib::SignalHandlerId {
     let weak = Rc::downgrade(inbox);
     session.connect_local("download-started", false, move |args| {
@@ -812,16 +838,17 @@ pub fn connect_downloads(session: &glib::Object, inbox: &Shared) -> glib::Signal
                 };
                 (ffi::webkit_download_get_web_view(raw), url)
             };
-            unsafe { ffi::webkit_download_cancel(raw) };
             let web: Option<glib::Object> = (!web.is_null())
                 .then(|| unsafe { from_glib_none(web.cast::<glib::gobject_ffi::GObject>()) });
+            // Cancelled when dropped: an unknown view, or no inbox.
+            let pending = Pending::new(download);
             if let (Some(view), Some(url), Some(inbox)) =
                 (web.as_ref().and_then(view_of), url, weak.upgrade())
             {
                 inbox
                     .borrow_mut()
                     .notes
-                    .push((view, Note::Download(url, name)));
+                    .push((view, Note::Download(pending, url, name)));
             }
             Some(true.to_value())
         });

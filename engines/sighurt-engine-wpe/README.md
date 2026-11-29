@@ -72,7 +72,8 @@ own too; WebKit's thread code takes the signal from it all the same.
   navigations, frames loading, POST forms and the browser's own loads go ahead without asking.
   WebKit doesn't say which frame navigates, so a link clicked in a frame is asked about too.
 - **Requests**: permissions (geolocation, camera, microphone, screen capture), file pickers,
-  downloads and the clipboard are service requests; unanswered or refused, they fail closed.
+  downloads (which WebKit transfers itself into the browser's file) and the clipboard are service
+  requests; unanswered or refused, they fail closed.
   New windows and other schemes go to the browser as `OpenRequested`; `window.close()` as
   `CloseRequested`. HTTP authentication, context menus, `<select>` popups, fullscreen and
   WebKit's own geolocation provider are refused.
