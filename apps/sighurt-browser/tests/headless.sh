@@ -28,6 +28,14 @@
 #               and the page; :tab.new with an address, :tab.move left, u (tab.reopen) after
 #               x; find in page (:page.find, n, N, the find field opened with /, Enter and
 #               Escape); q quits, and the session has the moved tab first
+#   actions     the default keys' page actions against the demo engine: the window's title
+#               (`<page title> — Sighurt`, changing with the tab); :page.scroll down half
+#               and h reach the page as a wheel event of the right size; y s puts the engine's
+#               selection on the clipboard (wl-paste); R reloads past the cache; p opens the
+#               clipboard's address in the tab and P in a new one (wl-copy); Ctrl+wheel zooms
+#               and the page gets no scroll. What the page received is read from the demo
+#               engine's own `demo-status:` lines in sig's log (SIG_DEMO_STATUS_LOG), since the
+#               diagnostics never carry page text
 #   settings    `zoom` for new tabs and page.zoom-reset, kept by open tabs across a reload;
 #               page.open-in, and its errors (an engine the build lacks, a sig: page, the
 #               latter in the status strip over the home page); an engine setting
@@ -105,7 +113,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: headless.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example settings history fullscreen pages home config-page terminal-page renderers)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example actions settings history fullscreen pages home config-page terminal-page renderers)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (with other features); this link keeps the binary these
   # runs use. It is made under the same hold of the machine's lock as the build, so no other
@@ -1785,6 +1793,120 @@ PY
 )
   check "and the page says how to turn it on" "${warned%% *}" "${warned#* }"
   normal
+  key q
+  wait "$sig_pid"
+  ;;
+
+actions)
+  # The default keymap, as `example`. The demo engine prints what it received (scroll, copy,
+  # reload) as `demo-status:` lines on stderr, which is sig.log.
+  cat > "$out/config/sighurt/config.toml" <<'CONF'
+version = 1
+[engines]
+default = "demo"
+[routing.demo]
+schemes = ["demo"]
+CONF
+  export SIG_DEMO_STATUS_LOG=1
+  session=$out/state/sighurt/session.toml
+  # win_title: the sig window's title as the compositor has it.
+  win_title() {
+    swaymsg -t get_tree | python3 -c '
+import json, sys
+def walk(n):
+    yield n
+    for c in n.get("nodes", []) + n.get("floating_nodes", []):
+        yield from walk(c)
+for n in walk(json.load(sys.stdin)):
+    if n.get("app_id") == "sighurt":
+        print(n.get("name")); break'
+  }
+  received() { grep -c "^demo-status: $1" "$out/sig.log"; }
+  run() { key :; key "$1"; key -k Return; }
+  start_sig demo://resize demo://pattern
+  dash=$'—'
+  title=$(win_title)
+  check "the window's title is the shown page's and Sighurt" "$([[ $title == "Demo: resize $dash Sighurt" ]]; echo $?)" "title '$title'"
+  step "tab 2 by :tab.select 2"
+  run 'tab.select 2'
+  sleep 0.3
+  title=$(win_title)
+  check "another tab changes the title" "$([[ $title == "Demo: pattern $dash Sighurt" ]]; echo $?)" "title '$title'"
+  run 'tab.select 1'
+  sleep 0.3
+
+  step ":page.scroll down half over demo://resize (pointer over the page)"
+  point 640 400
+  sleep 0.3
+  half=$(diag "[round(x['height']/2) for x in t if x['role']=='view' and x['shown']][0]")
+  before=$(received "scroll pixels")
+  run 'page.scroll down half'
+  sleep 0.4
+  line=$(grep "^demo-status: scroll pixels" "$out/sig.log" | tail -1)
+  check "page.scroll down half sends a pixel wheel of half the page's height" \
+    "$([[ $(received 'scroll pixels') == $((before + 1)) && $line == "demo-status: scroll pixels 0,$half at "* ]]; echo $?)" "'$line' (half height $half)"
+  shot 01-scroll-down-half
+  key h
+  line=$(grep "^demo-status: scroll wheel" "$out/sig.log" | tail -1)
+  check "h scrolls left by a line (a wheel of -40,0)" "$([[ $line == "demo-status: scroll wheel -40,0 at "* ]]; echo $?)" "'$line'"
+
+  step "y s: the page's selection reaches the clipboard"
+  key y
+  key s
+  sleep 0.5
+  clip=$(timeout 2 wl-paste --no-newline 2>&1)
+  check "y s asks the engine to copy and the clipboard holds its selection" \
+    "$([[ $clip == 'demo selection' && $(received 'copy requested') == 1 ]]; echo $?)" "clipboard '$clip', $(received 'copy requested') copy request(s)"
+  wl-copy cleared
+  key -M ctrl c -m ctrl
+  sleep 0.5
+  clip=$(timeout 2 wl-paste --no-newline 2>&1)
+  check "ctrl-c does the same" "$([[ $clip == 'demo selection' ]]; echo $?)" "clipboard '$clip'"
+
+  step "R: reload past the cache"
+  key -M shift r -m shift
+  sleep 0.4
+  check "R reloads past the cache" "$([[ $(received 'reloaded past the cache') == 1 ]]; echo $?)" \
+    "$(received 'reloaded past the cache') time(s)"
+  key -k F5
+  check "a plain reload does not" "$([[ $(received 'reloaded past the cache') == 1 ]]; echo $?)" \
+    "$(received 'reloaded past the cache') time(s) in all"
+
+  step "wl-copy demo://pattern; p opens it here, P in a new tab"
+  wl-copy demo://pattern
+  key p
+  sleep 0.7
+  check "p opens the clipboard's address in the tab" \
+    "$(diag "0 if d['active_tab']==1 and len(d['tabs'])==2 else 1")" "$(tabs_now)"
+  title=$(win_title)
+  check "and the tab shows it" "$([[ $title == "Demo: pattern $dash Sighurt" ]]; echo $?)" "title '$title'"
+  shot 02-pattern-by-p
+  key -M shift p -m shift
+  sleep 0.7
+  check "P opens it in a new tab" "$(diag "0 if len(d['tabs'])==3 and d['active_tab']==3 else 1")" "$(diag "len(d['tabs']), d['active_tab']") (tabs, active)"
+
+  step "ctrl+wheel over the page: zoom, and no scroll"
+  run 'tab.select 1'
+  run 'page.open demo://resize'
+  sleep 0.5
+  point 640 400
+  sleep 0.2
+  scrolls=$(received 'scroll')
+  wtype -M ctrl -s 1500 -m ctrl &
+  held=$!
+  sleep 0.5
+  echo "scroll -1" >&3
+  sleep 0.5
+  wait "$held"
+  for _ in $(seq 20); do
+    z=$(grep -m1 '^zoom = ' "$session" 2>/dev/null)
+    [[ -n $z && $z != 'zoom = 1.0' ]] && break
+    sleep 0.25
+  done
+  step "session first tab: $z"
+  check "ctrl+wheel up zooms in" "$([[ -n $z && $z != 'zoom = 1.0' ]]; echo $?)" "session first tab: ${z:-no zoom line}"
+  check "and the page gets no scroll" "$([[ $(received 'scroll') == "$scrolls" ]]; echo $?)" "$(received 'scroll') scroll lines (before: $scrolls)"
+  shot 03-ctrl-wheel-zoom
   key q
   wait "$sig_pid"
   ;;
