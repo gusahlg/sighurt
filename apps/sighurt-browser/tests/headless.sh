@@ -82,6 +82,14 @@
 #               page; an editor that ends with nothing else due (its tab closed from another)
 #               has the linked file read again with no input; with [pages.config] enabled = false or no editor found, the page says so
 #               and nothing starts; nvim, if on PATH, writes the file with o, Escape and :wq
+#   supervisor  sig with its crash supervisor (SIG_NO_RESTART unset): two processes, named
+#               sig-supervisor and sig; SIGUSR1 to the supervisor reaches the browser; the
+#               browser killed by SIGSEGV after 10 s comes back with its tabs, the notice in the
+#               status strip and one record in crashes.log (mode 0600); killed again within 10
+#               s, the next shows a home tab and loads none; a third crash within the minute
+#               ends the supervisor by SIGSEGV; then SIGTERM to a new supervisor saves and both
+#               exit 0, SIGKILL to one makes its browser quit by itself, and a normal quit's
+#               exit code passes through
 #   renderers   the chrome's renderers in a GPU compositor (--renderer gles2): the same steps
 #               (tab churn that hides the page surface right after a frame, a resize storm, a
 #               zero-height window and back, scale 1.5, a storm of scales (1.25, 2, 1.75, 1.33)
@@ -105,7 +113,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: headless.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example settings history fullscreen pages home config-page terminal-page renderers)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example settings history fullscreen pages home config-page terminal-page supervisor renderers)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (with other features); this link keeps the binary these
   # runs use. It is made under the same hold of the machine's lock as the build, so no other
@@ -142,6 +150,8 @@ rm -rf "$out"
 mkdir -p "$out/config/sighurt" "$out/state" "$out/downloads"
 export XDG_CONFIG_HOME=$out/config XDG_STATE_HOME=$out/state XDG_DOWNLOAD_DIR=$out/downloads
 export SIG_DIAG=1 RUST_LOG=${RUST_LOG:-info}
+# sig's crash supervisor off: these tests signal and measure the pid they start (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 cat > "$out/config/sighurt/config.toml" <<'CONF'
 version = 1
 [engines]
@@ -1787,6 +1797,72 @@ PY
   normal
   key q
   wait "$sig_pid"
+  ;;
+
+supervisor)
+  unset SIG_NO_RESTART
+  # browser [OLD]: the supervisor's one child other than OLD, waited for up to 10 s.
+  browser() {
+    local pid
+    for _ in $(seq 100); do
+      pid=$(pgrep -P "$sig_pid" | grep -vx "${1:-none}" | head -1)
+      [[ -n $pid ]] && { echo "$pid"; return; }
+      sleep 0.1
+    done
+  }
+  crashes() { wc -l < "$out/state/sighurt/crashes.log" 2>/dev/null || echo 0; }
+  start_sig demo://pattern demo://animation
+  b1=$(browser)
+  check "two processes: sig-supervisor and its browser sig" \
+    "$([[ $(cat /proc/$sig_pid/comm) == sig-supervisor && $(cat /proc/$b1/comm 2>/dev/null) == sig ]]; echo $?)" \
+    "supervisor $sig_pid $(cat /proc/$sig_pid/comm), browser $b1 $(cat /proc/$b1/comm 2>/dev/null)"
+  check "SIGUSR1 to the supervisor is the browser's report" "$(diag "0 if len(d['tabs'])==2 else 1")" "$(tabs_now)"
+  sleep 10
+  step "SIGSEGV to the browser after 10 s"
+  kill -SEGV "$b1"
+  b2=$(browser "$b1")
+  sleep 2
+  shot 01-after-crash 0
+  check "a new browser, the same two tabs, the first shown" \
+    "$(( $([[ -n $b2 ]]; echo $?) + $(diag "0 if len(d['tabs'])==2 and d['active_tab']==1 else 1") ))" "browser $b2; $(tabs_now)"
+  check "the notice in the status strip" "$(diag "0 if d['status']=='notice' else 1")" "$(diag "d['status']")"
+  check "one record in crashes.log, mode 0600, nothing of a page" \
+    "$([[ $(crashes) == 1 && $(stat -c %a "$out/state/sighurt/crashes.log") == 600 ]] && ! grep -q demo "$out/state/sighurt/crashes.log"; echo $?)" \
+    "$(cat "$out/state/sighurt/crashes.log" 2>/dev/null)"
+  step "SIGSEGV again within 10 s of the restart"
+  kill -SEGV "$b2"
+  b3=$(browser "$b2")
+  sleep 2
+  shot 02-quick-crash 0
+  check "the guard: a home tab after the two restored, shown, and no page view" \
+    "$(diag "0 if len(d['tabs'])==3 and d['active_tab']==3 and not any(x['role']=='view' for x in t) else 1")" "$(tabs_now)"
+  step "the third crash within a minute"
+  kill -SEGV "$b3"
+  wait "$sig_pid"; code=$?
+  check "the supervisor gives up and dies by SIGSEGV" "$([[ $code == $((128 + 11)) && $(crashes) == 3 ]]; echo $?)" \
+    "exit $code; $(tail -1 "$out/state/sighurt/crashes.log")"
+  check "and says so on stderr" "$(grep -q 'not started again' "$out/sig.log"; echo $?)" "$(grep 'not started again' "$out/sig.log")"
+  check "no browser left" "$([[ -z $(pgrep -x sig -P "$sig_pid") ]] && ! kill -0 "$b3" 2>/dev/null; echo $?)" "browser $b3"
+
+  start_sig demo://pattern
+  b=$(browser)
+  kill -TERM "$sig_pid"
+  wait "$sig_pid"; code=$?
+  check "SIGTERM to the supervisor: the browser saves, both exit 0" \
+    "$([[ $code == 0 ]] && ! kill -0 "$b" 2>/dev/null && grep -q 'demo://pattern' "$out/state/sighurt/session.toml"; echo $?)" "exit $code"
+
+  start_sig demo://pattern
+  b=$(browser)
+  kill -KILL "$sig_pid"
+  wait "$sig_pid" 2>/dev/null
+  for _ in $(seq 100); do kill -0 "$b" 2>/dev/null || break; sleep 0.1; done
+  check "SIGKILL to the supervisor: its browser quits by itself" "$(! kill -0 "$b" 2>/dev/null; echo $?)" \
+    "browser $b $(cat /proc/$b/status 2>/dev/null | grep State)"
+
+  start_sig demo://pattern
+  key -M ctrl q -m ctrl
+  wait "$sig_pid"; code=$?
+  check "a normal quit: the exit code passes through" "$([[ $code == 0 ]]; echo $?)" "exit $code"
   ;;
 
 disconnect)
