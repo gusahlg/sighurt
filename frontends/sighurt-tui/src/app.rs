@@ -263,6 +263,9 @@ pub struct Options {
     pub open: Vec<OpenRequest>,
     /// Where to write the diagnostics as JSON.
     pub diagnostics: Option<PathBuf>,
+    /// Set when this browser follows one that crashed (`sig`'s supervisor started it again):
+    /// the core's [`sighurt_core::Environment::after_crash`].
+    pub after_crash: Option<sighurt_core::AfterCrash>,
 }
 
 /// `{state_dir}/sighurt/tui.log` (or the data directory's, as for the session file), where the
@@ -752,6 +755,7 @@ impl App {
         let mut registry = crate::engines::build();
         let mut env = registry.environment(chrome_checks(), COLOR_NAMES);
         env.frontend = FrontendKind::Terminal;
+        env.after_crash = options.after_crash.clone();
         // A configuration file that can't be used stops sig before anything starts.
         let config = persistence::startup_config(paths.config.as_deref(), &env)?;
         let servo_wake = ping.clone();

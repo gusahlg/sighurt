@@ -20,6 +20,9 @@ pub struct Options {
     pub open: Vec<OpenRequest>,
     /// Where to write the diagnostics as JSON.
     pub diagnostics: Option<PathBuf>,
+    /// Set when this browser follows one that crashed (`sig`'s supervisor started it again):
+    /// the core's [`sighurt_core::Environment::after_crash`].
+    pub after_crash: Option<sighurt_core::AfterCrash>,
 }
 
 /// What `sig --dump` asks for, as on Unix.

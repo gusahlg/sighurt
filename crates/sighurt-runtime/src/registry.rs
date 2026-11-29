@@ -471,6 +471,7 @@ impl<T: 'static, P: 'static> Registry<T, P> {
             frontend: Frontend::Gui,
             starting_engine: None,
             pages: self.pages(),
+            after_crash: None,
         }
     }
 
