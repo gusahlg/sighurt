@@ -181,6 +181,13 @@ sig.keys.normal().bind("g u", "up");
   page. `define` runs 1 to 8 built-in commands; `define_fn` computes them when the command is
   run, from its argument (`name argument`, the rest of the line, empty when there is none) and
   the `Browser` view.
+- The API as built: `sighurt_api::commands::{Definition, CustomCommand, CommandFn, MAX_DEFINED,
+  MAX_ALIAS_STEPS, MAX_COMPUTED}` (`Definition::Alias(Vec<Command>)`, `Definition::Computed {
+  describe, run }`, `Definition::computed(describe, f)`, `takes_argument`, `describe`);
+  `sighurt_config::commands::{CommandsBuilder, IntoCommands}` (`define`, `define_fn`, `value`,
+  `problems`, `check`), reached as `Experience::commands`; `Environment::commands`;
+  `Config::command(name) -> Option<&Definition>`, `Config::commands()`,
+  `Config::custom_commands() -> Vec<CustomCommand>`.
 - `Command::Custom(name, argument)` carries the argument. Parsing gets descriptors (finding 8): a
   static alias takes no argument (as today), a computed command one optional argument. The
   canonical argument has its edges trimmed and interior whitespace kept, with no quoting and no
@@ -205,10 +212,16 @@ sig.keys.normal().bind("g u", "up");
 ## 6. E: a mode by address
 
 ```rust
-sig.keys.mode("passthrough").auto_on("https://docs.google.com");
+sig.keys.mode("passthrough").auto_on("https://docs.google.com");   // Tables::auto_on
+// sighurt_api::keymap::Mode { auto_on: Vec<UrlPattern>, .. }, at most MAX_AUTO_ON (64)
+// sighurt_core::keys::Engine::reconcile(&mut self, tab: Option<TabId>, address: Option<&str>) -> bool
 ```
 
-`Mode::auto_on` holds `UrlPattern`s, the one address rule. The question is "which mode does this
+`Mode::auto_on` holds `UrlPattern`s, the one address rule. The core calls the key engine's
+`reconcile` in `settle` with the shown tab and its committed address (`shown(..).url`, the
+address a computed action sees as `TabInfo::url`), before it derives the page's text input and
+the indicator; the engine keeps the interval and the ownership by mode name, so a reload of the
+configuration keeps them. The question is "which mode does this
 address start in?":
 
 - The trigger (finding 5) is the shown tab's **committed address** changing, tracked on its own

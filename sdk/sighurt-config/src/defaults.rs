@@ -19,6 +19,7 @@
 //!   and Ctrl+Escape or F12 leaves insert. Ctrl+Escape works in the window and in terminals
 //!   that speak the kitty keyboard protocol; a terminal with legacy key encoding (and tmux by
 //!   default) sends it as a plain Escape, so F12, which every terminal sends, is the key there.
+//! - **help**, a command of this experience: `sig://help` in a new tab (`?`, F1, `:help`).
 //! - Three actions computed from the browser: `y y` copies the page's address, `y f` the link
 //!   under the pointer, `c o` closes the other tabs.
 //! - **The interface** is the standard one: tabs at the top, the toolbar, the page and the status
@@ -68,7 +69,10 @@ pub fn experience() -> Experience {
     keys.tables(["normal", "line"])
         .bind("ctrl-r", "page.reload")
         .bind("f11", "browser.fullscreen");
-    // `help` is the configuration's own command (`[commands]`): sig://help in a new tab.
+    // `help` is this experience's own command (and the built-in file's `[commands]`, with the
+    // same meaning): sig://help in a new tab.
+    sig.commands.define("help", "tab.new sig://help");
+    let keys = &mut sig.keys;
     keys.normal().bind("?", "help");
     keys.tables(["normal", "line"]).bind("f1", "help");
     keys.normal()

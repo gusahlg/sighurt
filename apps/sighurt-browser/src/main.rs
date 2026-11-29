@@ -53,8 +53,9 @@ Opens each URL or file in its own tab, or the home page when none is given. In a
 it opens a Wayland window.
 
 Options:
-      --check-config       Print the experience compiled into sig and every problem of it and of
-                           the configuration file, and exit: 1 when there is one
+      --check-config       Print the experience compiled into sig (the file SIGHURT_EXPERIENCE
+                           named when sig was built) and every problem of it and of the
+                           configuration file, and exit: 1 when there is one
       --default-config     Print the built-in configuration and exit
       --dump URL           Print URL's page as reflowed text with numbered links on stdout and
                            exit, with no terminal or window (needs an engine that gives page
@@ -663,10 +664,16 @@ fn check_config(experience: &Checked, config: Option<&Path>) -> (String, bool) {
             listed(&mut report, experience.problems());
         }
     }
-    let file = config.map_or_else(
-        || "the built-in configuration".to_owned(),
-        |path| path.display().to_string(),
-    );
+    let file = match config {
+        Some(path) if path.exists() => path.display().to_string(),
+        Some(path) => format!(
+            "the built-in configuration ({} does not exist)",
+            path.display()
+        ),
+        None => "the built-in configuration".to_owned(),
+    };
+    // One push per frontend the build has: each is behind its feature.
+    #[allow(clippy::vec_init_then_push)]
     let mut frontends: Vec<(&str, sighurt_core::Environment)> = Vec::new();
     #[cfg(feature = "frontend-gui")]
     frontends.push(("window", sighurt_gui::environment(experience.clone())));
@@ -792,7 +799,7 @@ mod tests {
         // A faulty file, in every frontend the build has.
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.toml");
-        std::fs::write(&file, "[ui]\nnope = 1\n").unwrap();
+        std::fs::write(&file, "version = 1\n[ui]\nnope = 1\n").unwrap();
         let (report, fine) = check_config(&good, Some(&file));
         assert_eq!(fine, !frontends, "{report}");
         if frontends {
@@ -801,7 +808,7 @@ mod tests {
         // A file that names a command the experience lacks but the file defines is fine.
         std::fs::write(
             &file,
-            "[commands]\nup = \"page.back\"\n[keys]\n\"g u\" = \"up\"\n",
+            "version = 1\n[commands]\nup = \"page.back\"\n[keys]\n\"g u\" = \"up\"\n",
         )
         .unwrap();
         let (report, fine) = check_config(&good, Some(&file));

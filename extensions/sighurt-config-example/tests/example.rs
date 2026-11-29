@@ -675,7 +675,7 @@ fn the_shared_table_in_normal_mode() {
 fn question_mark_and_f1_run_the_configurations_help() {
     let b = Fake::new(Frontend::Gui);
     let mut keymap = example();
-    let help = KeyAction::Run(Command::Custom("help".into()));
+    let help = KeyAction::Run(Command::Custom("help".into(), None));
     let question = KeyEvent {
         code: KeyCode(53),
         ..typed('?')

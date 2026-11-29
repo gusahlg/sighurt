@@ -989,6 +989,33 @@ pub fn experience() -> Experience {
 }
 ```
 
+**Commands of your own.** An experience defines commands as `[commands]` does, in Rust: typed on
+the `:` line, bound from `[keys]` in `config.toml` or to a mouse button, and listed on the help
+page. `define` names a list of built-in commands; `define_fn` computes them when the command runs,
+from its argument (the rest of the line) and what the browser shows then. The default experience
+defines `help` this way.
+
+```rust
+sig.commands.define("work", ["tab.new https://example.org", "tab.new https://example.net"]);
+// Typed as `:gh gusahlg/sighurt`; bound below to open the project's own page.
+sig.commands.define_fn("gh", "a GitHub repository", |repository, _browser| {
+    vec![Command::PageOpen(format!("https://github.com/{repository}"))]
+});
+sig.keys.normal().bind("alt-g", "gh gusahlg/sighurt");   // and in config.toml: "alt-w" = "work"
+```
+
+A computed command returns built-in commands only, at most 64; anything else runs nothing and is a
+notice. It runs where it stands among a key's commands, seeing what the commands before it did, and
+a held key never repeats it. `[commands]` in `config.toml` overrides a command of the experience of
+the same name.
+
+**A mode by address.** `sig.keys.mode("passthrough").auto_on("https://docs.google.com")` starts
+that mode when the shown tab's address comes to match, and goes back to the mode it left when the
+address stops matching, unless you left the mode yourself meanwhile. It is the same switch as
+`input.mode`: it lifts no hold and grants a page nothing. The most specific pattern wins; two modes
+with the same pattern are a problem of the experience. The help page lists the patterns with the
+mode.
+
 `sig` checks the experience once when it starts, for both frontends: its keys go to the core and
 its interface to the chromes. An experience with any problem (a bad key or command, a mode that
 doesn't exist, a key that starts another) is not used: `sig` says what is wrong and runs the

@@ -35,36 +35,48 @@ pub fn experience() -> Experience {
     //         .unbind("escape")
     //         .bind("f12", "input.mode normal");
     //
-    // A mode of your own, entered with a key and left with Escape; it takes every key it
-    // doesn't bind:
+    // A mode of your own, entered with a key and left with Escape; `strict` gives the page no
+    // text and takes every key it doesn't bind:
     //
-    //     sig.keys.add_mode(Mode::new("zoom").indicator("ZOOM").unmatched(Fallback::Take));
+    //     sig.keys.add_mode(Mode::strict("zoom").indicator("ZOOM"));
     //     sig.keys.normal().bind("z", "input.mode zoom");
     //     sig.keys.mode("zoom")
     //         .bind("i", "page.zoom-in")
     //         .bind("o", "page.zoom-out")
     //         .bind("escape", "input.mode normal");
     //
+    // Several commands at once, as the configuration file writes them:
+    //
+    //     sig.keys.normal().bind("D", ["tab.duplicate", "tab.move left"]);
+    //
     // An action computed from what the browser shows (it reads only the view it is given and
-    // passes page data on only as a command's operand):
+    // passes page data on only as a command's operand). `None` takes the key and runs nothing:
     //
-    //     fn duplicate_left(browser: &dyn Browser) -> Outcome {
-    //         let commands = match browser.active_tab() {
-    //             0 => vec![Command::TabDuplicate],
-    //             _ => vec![Command::TabDuplicate, "tab.move left".parse().unwrap()],
-    //         };
-    //         Outcome::run(commands)
+    //     fn copy_title(browser: &dyn Browser) -> Option<Command> {
+    //         Some(Command::ClipboardCopy(browser.active()?.title?.to_owned()))
     //     }
-    //     sig.keys.normal().bind("D", custom("duplicate the tab", duplicate_left));
+    //     sig.keys.normal().bind("y t", custom("copy the page's title", copy_title));
     //
-    // A gentler normal mode, which gives the page the keys it doesn't bind (its fields are
-    // public data):
+    // Commands of your own, typed as `:work` or `:gh owner/name`, bound here or in the file's
+    // `[keys]`; a computed one gets the rest of the line and what the browser shows then:
     //
-    //     for mode in &mut sig.keys.value_mut().modes {
-    //         if mode.name == "normal" {
-    //             mode.unmatched = Fallback::Pass;
-    //         }
-    //     }
+    //     sig.commands.define("work", ["tab.new https://example.org", "tab.new https://example.net"]);
+    //     sig.commands.define_fn("gh", "a GitHub repository", |repository, _browser| {
+    //         vec![Command::PageOpen(format!("https://github.com/{repository}"))]
+    //     });
+    //     sig.keys.normal().bind("alt-w", "work");
+    //
+    // A mode that starts by itself on some addresses, and gives way to the one you were in when
+    // you leave them (unless you switched mode meanwhile):
+    //
+    //     sig.keys.add_mode(Mode::new("passthrough").indicator("PASSTHROUGH"));
+    //     sig.keys.mode("passthrough")
+    //         .auto_on("https://docs.google.com")
+    //         .bind("f12", "input.mode normal");
+    //
+    // A gentler normal mode, which gives the page the keys it doesn't bind:
+    //
+    //     sig.keys.normal().unmatched(Fallback::Pass);
     //
     // Or start from nothing at all, as `keymap = "bindings"` does: `Experience::empty()`.
 

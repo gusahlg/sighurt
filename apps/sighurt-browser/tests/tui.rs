@@ -2603,6 +2603,85 @@ fn dump_prints_the_page_as_text_to_a_pipe() {
     assert!(!out.contains('\x1b'), "escape sequences in the dump");
 }
 
+/// The experience's commands from the `:` line, a `[keys]` binding and a mouse button, with
+/// the tree's experience: the default one's `help` (a new tab with sig://help).
+#[test]
+fn the_experiences_help_runs_from_the_line_a_toml_binding_and_a_mouse_button() {
+    let config = "[keys]\n\"ctrl-g\" = \"help\"\n[input.buttons]\nback = \"help\"\n";
+    let mut term = Terminal::start_in("experience-help", &["demo://pattern"], REPLIES, config);
+    let shown = term.wait(0, Duration::from_secs(15), |got| has(got, b"[1/1]"));
+    assert!(shown, "the page did not show\n{}", term.context());
+    for (how, bytes, tabs) in [
+        ("the line", &b":help\r"[..], 2),
+        ("a [keys] binding", &b"\x07"[..], 3),
+        (
+            "the back button",
+            &b"\x1b[<128;10;10M\x1b[<128;10;10m"[..],
+            4,
+        ),
+    ] {
+        term.type_bytes(bytes);
+        let start = Instant::now();
+        while term.tabs().1 != tabs {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "help from {how} opened no tab\n{}",
+                term.context()
+            );
+        }
+        // Back to the first tab, whose page has the keyboard, for the next way in.
+        term.type_bytes(b"\x1b1");
+        let start = Instant::now();
+        while term.tabs().0 != 1 {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{}",
+                term.context()
+            );
+        }
+    }
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+}
+
+/// A computed command typed with its argument, bound from `[keys]`, and a mode by address,
+/// with `tests/fixtures/experience.rs` compiled in. It runs only in a `sig` built so, in a
+/// target directory of its own (a `sig` built with another experience must not land in the
+/// shared one):
+///
+/// ```sh
+/// SIGHURT_EXPERIENCE=$PWD/apps/sighurt-browser/tests/fixtures/experience.rs \
+/// CARGO_TARGET_DIR=<a directory of its own> tools/cargo test -p sighurt-browser \
+///     --no-default-features --features frontend-tui,engine-demo --test tui a_compiled_in
+/// ```
+#[test]
+fn a_compiled_in_experience_computes_commands_and_starts_modes_by_address() {
+    let fixture = option_env!("SIGHURT_EXPERIENCE").unwrap_or_default();
+    if !fixture.ends_with("tests/fixtures/experience.rs") {
+        eprintln!("skipped: sig was not built with tests/fixtures/experience.rs");
+        return;
+    }
+    let config = "[keys]\n\"ctrl-g\" = \"demo resize\"\n";
+    let mut term = Terminal::start_in("experience-fixture", &["demo://pattern"], REPLIES, config);
+    let shown = term.wait(0, Duration::from_secs(15), |got| has(got, b"[1/1]"));
+    assert!(shown, "the page did not show\n{}", term.context());
+    let indicator = |report: &str| report_value(report, "keymap_indicator");
+    // Typed with its argument: the resize page, which starts RESIZING.
+    term.type_bytes(b":demo resize\r");
+    let report = term.report_until(|r| indicator(r) == "\"RESIZING\"");
+    assert_eq!(indicator(&report), "\"RESIZING\"", "{report}");
+    // Leaving the address hands back the mode it left.
+    term.type_bytes(b":demo pattern\r");
+    let report = term.report_until(|r| indicator(r) == "null");
+    assert_eq!(indicator(&report), "null", "{report}");
+    // Bound from the file, with its argument.
+    term.type_bytes(b"\x07");
+    let report = term.report_until(|r| indicator(r) == "\"RESIZING\"");
+    assert_eq!(indicator(&report), "\"RESIZING\"", "{report}");
+    term.type_bytes(b":browser.quit\r");
+    assert!(term.exit().success(), "{}", term.context());
+}
+
 /// `sig --check-config` with `config` as the configuration file: a good one, and a faulty one.
 /// The compiled-in experience is the tree's (a faulty one is `main`'s unit test,
 /// `check_config_reports_the_experience_and_the_file`: the experience is `run`'s argument).

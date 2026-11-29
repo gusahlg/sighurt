@@ -224,6 +224,7 @@ pub fn claim_logger() -> bool {
 pub struct Checked {
     keys: Keys,
     interface: Interface,
+    commands: BTreeMap<String, sighurt_api::commands::Definition>,
     problems: Vec<String>,
 }
 
@@ -236,10 +237,12 @@ impl Checked {
             false => sighurt_config::Experience::default(),
         };
         let (interface, _) = used.interface();
+        let commands = used.commands.value().clone();
         let (keys, _) = used.finish();
         Self {
             keys,
             interface,
+            commands,
             problems,
         }
     }
@@ -252,6 +255,11 @@ impl Checked {
     /// The interface the core gets.
     pub fn interface(&self) -> &Interface {
         &self.interface
+    }
+
+    /// The experience's own commands the core gets.
+    pub fn commands(&self) -> &BTreeMap<String, sighurt_api::commands::Definition> {
+        &self.commands
     }
 
     /// The problems of the experience that was passed in, even though the default runs in its
@@ -512,6 +520,7 @@ impl<T: 'static, P: 'static> Registry<T, P> {
             keys: experience.keys.clone(),
             notices: experience.notices(),
             interface: experience.interface.clone(),
+            commands: experience.commands.clone(),
             chromes,
             color_names,
             renderers: sighurt_core::config::RENDERERS,

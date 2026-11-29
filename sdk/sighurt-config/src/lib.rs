@@ -57,6 +57,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod commands;
 pub mod defaults;
 pub mod ui;
 
@@ -67,10 +68,12 @@ use sighurt_api::keymap::{
 };
 use sighurt_api::ui::Interface;
 
+use crate::commands::CommandsBuilder;
 use crate::ui::UiBuilder;
 
 /// What a configuration imports.
 pub mod prelude {
+    pub use crate::commands::{CommandsBuilder, IntoCommands};
     pub use crate::defaults::{close_other_tabs, copy_address, copy_link};
     pub use crate::ui::UiBuilder;
     pub use crate::{close_tabs_where, custom, Experience, IntoAction, KeysBuilder, Tables};
@@ -89,6 +92,8 @@ pub mod prelude {
 pub struct Experience {
     /// The keys: modes, the line's table, and the bindings of each.
     pub keys: KeysBuilder,
+    /// Its own commands, as `[commands]` defines them, and computed ones ([`commands`]).
+    pub commands: CommandsBuilder,
     /// The interface: where the window's components go, and the terminal's lines ([`ui`]).
     pub ui: UiBuilder,
 }
@@ -109,6 +114,7 @@ impl Experience {
                 keys: Keys::plain(),
                 problems: Vec::new(),
             },
+            commands: CommandsBuilder::default(),
             ui: UiBuilder::default(),
         }
     }
@@ -125,13 +131,14 @@ impl Experience {
     }
 
     /// Everything wrong with this experience on its own, one line each; empty if `sig` can use
-    /// it: the problems noted while it was written, its interface's, and its keys' in both
-    /// frontends (`Keys::check`). A command of `[commands]`' form that it names but does not
+    /// it: the problems noted while it was written, its interface's, its keys' in both
+    /// frontends (`Keys::check`) and its commands' (`CommandsBuilder::check`). A command of `[commands]`' form that it names but does not
     /// define is not a problem here: the configuration file may define it, and is checked
     /// when it loads.
     pub fn check(&self) -> Vec<String> {
         let (_, mut problems) = self.interface();
         problems.extend(self.keys.problems.iter().cloned());
+        problems.extend(self.commands.check(&self.keys.keys));
         for frontend in [Frontend::Gui, Frontend::Terminal] {
             for problem in self.keys.keys.check(&CommandSet::ANY, frontend) {
                 if !problems.contains(&problem) {
@@ -323,6 +330,27 @@ impl Tables<'_> {
     /// (`Mode::unmatched`).
     pub fn unmatched(&mut self, unmatched: Fallback) -> &mut Self {
         self.each_mode("unmatched", |mode| mode.unmatched = unmatched.clone())
+    }
+
+    /// Makes each mode of the handle start on the addresses `url` matches (`scheme://host` and
+    /// an optional path, `*.` hosts): when the shown tab's committed address comes to match,
+    /// the key engine enters the mode, and when it stops matching goes back to the mode it
+    /// left, unless you switched mode since. The most specific pattern of all modes wins; two
+    /// modes with the same pattern are a problem. It grants the page nothing.
+    pub fn auto_on(&mut self, url: &str) -> &mut Self {
+        let written = format!("auto_on({url:?})");
+        let pattern = match url.parse::<UrlPattern>() {
+            Ok(pattern) => pattern,
+            Err(e) => {
+                self.builder.problems.push(format!("{written}: {e}"));
+                return self;
+            }
+        };
+        self.each_mode(&written, |mode| {
+            if !mode.auto_on.contains(&pattern) {
+                mode.auto_on.push(pattern.clone());
+            }
+        })
     }
 
     /// Changes each mode the handle names. The line is no mode, and a mode's properties don't

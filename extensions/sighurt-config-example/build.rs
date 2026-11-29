@@ -19,7 +19,7 @@ fn main() {
         panic!("SIGHURT_EXPERIENCE={}: {why}", path.display());
     };
     if !path.is_absolute() {
-        fail("the experience is named by an absolute path");
+        fail("the path must be absolute");
     }
     if !path.is_file() {
         fail("there is no such file");

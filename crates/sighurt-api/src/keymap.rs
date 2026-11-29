@@ -60,8 +60,8 @@ mod keys;
 
 pub use keys::{
     bind, unbind, Action, Binding, Custom, CustomFn, Fallback, FallbackFn, Found, KeySeq, KeyTable,
-    Keys, Mode, Outcome, Situation, When, LINE, MAX_ACTION_COMMANDS, MAX_BINDINGS, MAX_INDICATOR,
-    MAX_KEYS, MAX_MODES, PLAIN_MODE,
+    Keys, Mode, Outcome, Situation, When, LINE, MAX_ACTION_COMMANDS, MAX_AUTO_ON, MAX_BINDINGS,
+    MAX_INDICATOR, MAX_KEYS, MAX_MODES, PLAIN_MODE,
 };
 
 /// What a key press happens in.

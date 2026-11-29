@@ -51,10 +51,12 @@
 //! the executable's, checked here.
 //!
 //! `[commands]` defines the configuration's own commands ([`Command::Custom`]): a bare
-//! kebab-case word that runs one to [`MAX_COMMAND_STEPS`] built-in commands
-//! ([`Config::command`]), with no argument. They are checked whole when the file loads, and
-//! `[keys]`, `[keymap.<name>]`, `[tui.keys]` and `[input.buttons]` may bind them; a bare word
-//! the table doesn't define is an unknown command there. `[pages.terminal]` holds
+//! kebab-case word that runs one to [`MAX_COMMAND_STEPS`] built-in commands, with no
+//! argument. The experience defines some too ([`Environment::commands`], computed ones taking
+//! an argument); by name the built-in file's yield to the experience's, and those to the user's
+//! file's ([`Config::command`], [`Config::custom_commands`]). They are checked whole when the
+//! file loads, and `[keys]`, `[keymap.<name>]`, `[tui.keys]` and `[input.buttons]` may bind
+//! them; a bare word defined nowhere is an unknown command there. `[pages.terminal]` holds
 //! `sig://terminal`'s settings: `enabled`, whether it may start programs, and `command`, the
 //! shell it runs. `[pages.config]` holds `sig://config`'s: `enabled`, whether it may run the
 //! editor (on unless the file turns it off), and `editor`, the editor it runs.
@@ -70,7 +72,7 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use sighurt_api::commands::{Command, CommandSet};
+use sighurt_api::commands::{Command, CommandSet, CustomCommand, Definition};
 use sighurt_api::input::PointerButton;
 use sighurt_api::keymap::{Frontend as KeyFrontend, Keys};
 use sighurt_api::settings::{Table, Value};
@@ -317,8 +319,9 @@ pub struct Config {
     remember_history: bool,
     /// `[tui]`. The windowed frontend leaves it unused.
     tui: TuiConfig,
-    /// `[commands]`, by name: the built-in commands each runs, in order.
-    commands: BTreeMap<String, Vec<Command>>,
+    /// The configuration's own commands, by name: the built-in file's `[commands]`, the
+    /// experience's over them, the user's file's over both.
+    commands: BTreeMap<String, Definition>,
     /// `[pages]`.
     pages: PagesConfig,
     /// The internal pages this build has ([`Environment::pages`]), which routing opens.
@@ -422,8 +425,12 @@ struct Raw {
     session: RawSession,
     #[serde(default)]
     history: RawHistory,
-    /// `[commands]`, as TOML parsed it.
+    /// `[commands]`, as TOML parsed it: the user's file's, once the built-in file's are split
+    /// out into `bundled_commands`.
     commands: Option<toml::Table>,
+    /// The built-in file's `[commands]`, which the experience's commands override.
+    #[serde(skip)]
+    bundled_commands: Option<toml::Table>,
     /// `[pages]`.
     #[serde(default)]
     pages: RawPages,
@@ -593,6 +600,7 @@ impl Config {
             }
         }
         let mut defaults: Raw = toml::from_str(DEFAULT_CONFIG).map_err(toml_error)?;
+        defaults.bundled_commands = defaults.commands.take();
         let builtin_keys = take_keys(&mut defaults.tui);
         let Some(user) = user else {
             return validate(
@@ -792,14 +800,20 @@ impl Config {
         &self.keys
     }
 
-    /// The built-in commands `[commands]` runs for `name`, if it defines it.
-    pub fn command(&self, name: &str) -> Option<&[Command]> {
-        self.commands.get(name).map(Vec::as_slice)
+    /// What the command `name` of the configuration's own runs, if there is one.
+    pub fn command(&self, name: &str) -> Option<&Definition> {
+        self.commands.get(name)
     }
 
-    /// `[commands]`: every command the configuration defines, by name.
-    pub fn commands(&self) -> &BTreeMap<String, Vec<Command>> {
+    /// Every command of the configuration's own, by name: the built-in file's `[commands]`,
+    /// the experience's over them ([`Environment::commands`]), the user's file's over both.
+    pub fn commands(&self) -> &BTreeMap<String, Definition> {
         &self.commands
+    }
+
+    /// The configuration's own commands as a parser knows them ([`CommandSet::with_custom_commands`]).
+    pub fn custom_commands(&self) -> Vec<CustomCommand> {
+        descriptors(&self.commands)
     }
 
     /// `[pages]`: the internal pages' settings.
@@ -918,6 +932,7 @@ fn sections(mut table: toml::Table, problems: &mut Vec<String>) -> Raw {
         session: section(&mut table, "session", problems).unwrap_or_default(),
         history: section(&mut table, "history", problems).unwrap_or_default(),
         commands: user_table(&mut table, "commands", problems),
+        bundled_commands: None,
         pages: section(&mut table, "pages", problems).unwrap_or_default(),
         tui: user_table(&mut table, "tui", problems).unwrap_or_default(),
     };
@@ -985,10 +1000,8 @@ fn merge(defaults: Raw, user: Raw) -> Raw {
         history: RawHistory {
             remember: user.history.remember.or(defaults.history.remember),
         },
-        commands: match (defaults.commands, user.commands) {
-            (Some(base), Some(user)) => Some(merge_table(base, user)),
-            (base, user) => user.or(base),
-        },
+        commands: user.commands,
+        bundled_commands: defaults.bundled_commands,
         pages: RawPages {
             terminal: RawTerminalPage {
                 enabled: user
@@ -1215,14 +1228,24 @@ fn validate(
     // `[keys]` and the buttons use the running frontend's chrome. `[tui.keys]` is the
     // terminal's in either frontend, so it is checked against the terminal chrome. Both may
     // bind the commands `[commands]` defines, which run built-in ones only.
-    let custom = check_commands(
-        raw.commands.unwrap_or_default(),
-        &running_commands(env, &ui.chrome),
+    // Provenance (decision of 1.2.0, customization-2026-11-29.md D): the built-in file's
+    // `[commands]` < the experience's < the user's file's, by name, arity included.
+    let builtin = running_commands(env, &ui.chrome);
+    let bundled = check_commands(
+        raw.bundled_commands.unwrap_or_default(),
+        &builtin,
         &mut problems,
     );
-    let names: Vec<String> = custom.keys().cloned().collect();
-    let commands = running_commands(env, &ui.chrome).with_custom(&names);
-    let terminal = CommandSet::new("terminal", TERMINAL_CHROME_COMMANDS).with_custom(&names);
+    let user_commands = check_commands(raw.commands.unwrap_or_default(), &builtin, &mut problems);
+    let mut custom: BTreeMap<String, Definition> = (bundled.into_iter())
+        .map(|(name, run)| (name, Definition::Alias(run)))
+        .collect();
+    custom.extend(env.commands.clone());
+    custom.extend((user_commands.into_iter()).map(|(name, run)| (name, Definition::Alias(run))));
+    let known = descriptors(&custom);
+    let commands = running_commands(env, &ui.chrome).with_custom_commands(&known);
+    let terminal =
+        CommandSet::new("terminal", TERMINAL_CHROME_COMMANDS).with_custom_commands(&known);
     // The built-in file no longer ships a key table. One that appears is still checked, and
     // not installed: the experience owns the default keys.
     let _ = read_keys(builtin_keys, &terminal, &mut problems);
@@ -1272,7 +1295,10 @@ fn validate(
         Command::InputMode(name) if keys.mode(name).is_none() => Some(name.clone()),
         _ => None,
     };
-    for (alias, run) in &custom {
+    for (alias, definition) in &custom {
+        let Definition::Alias(run) = definition else {
+            continue;
+        };
         for command in run {
             if let Some(mode) = missing_mode(command) {
                 problems.push(format!(
@@ -1463,6 +1489,17 @@ fn check_commands(
         commands.insert(name, parsed);
     }
     commands
+}
+
+/// The configuration's own commands as a parser knows them: an alias takes no argument, a
+/// computed command one.
+fn descriptors(commands: &BTreeMap<String, Definition>) -> Vec<CustomCommand> {
+    (commands.iter())
+        .map(|(name, definition)| CustomCommand {
+            name: name.clone(),
+            argument: definition.takes_argument(),
+        })
+        .collect()
 }
 
 /// The commands `[keys]` and `[input.buttons]` may bind for the frontend that is running.
@@ -2158,6 +2195,7 @@ mod tests {
             keys: experience(),
             notices: Vec::new(),
             interface: Interface::standard(),
+            commands: BTreeMap::new(),
             chromes: vec![STANDARD],
             color_names: &COLORS,
             renderers: RENDERERS,

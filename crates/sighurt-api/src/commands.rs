@@ -9,9 +9,11 @@
 //!
 //! A configuration's commands are parsed with a [`CommandSet`]: the built-in commands, the
 //! `chrome.<action>` commands of the chrome the configuration selects, and the configuration's
-//! own commands (`[commands]`), which are bare kebab-case words such as `help`
-//! ([`Command::Custom`]). The core resolves a configuration's command into the built-in
-//! commands it stands for; the browser itself defines none.
+//! own commands, which are bare kebab-case words such as `help` ([`Command::Custom`]): the
+//! `[commands]` aliases of the file and the commands of the experience ([`Definition`]). An
+//! alias takes no argument; a computed command takes one, the rest of the line
+//! ([`CustomCommand`]). The core resolves a configuration's command into the built-in commands
+//! it stands for when it runs; the browser itself defines none.
 //!
 //! [`DOCS`] says what each built-in command does, for help pages; a test holds it to
 //! [`Command::NAMES`].
@@ -131,12 +133,15 @@ pub enum Command {
     /// `chrome.<action>`: one of the chrome's own commands, such as `chrome.toggle-tabs`. Holds
     /// the action. Each chrome has its own ([`CommandSet`]); they take no argument.
     Chrome(String),
-    /// `<name>`: a command of the configuration's `[commands]` table, a bare word of 1 to 32
-    /// lower-case letters, digits and dashes with no dot, such as `help`. Only a
-    /// [`CommandSet`] that knows the table's names makes one ([`CommandSet::with_custom`]);
+    /// `<name> [argument]`: a command of the configuration's own (a `[commands]` alias, or a
+    /// command of the experience, [`Definition`]), a bare word of 1 to 32 lower-case letters,
+    /// digits and dashes with no dot, such as `help`, and its argument: the rest of the line,
+    /// its edges trimmed and its inside kept, never empty (`None` when there is none). Only a
+    /// [`CommandSet`] that knows the names makes one ([`CommandSet::with_custom`],
+    /// [`CommandSet::with_custom_commands`]), and only a computed command takes an argument;
     /// parsing a string alone ([`FromStr`]) calls a bare word unknown, as it always did. The
-    /// core runs the built-in commands it stands for, in order. It takes no argument.
-    Custom(String),
+    /// core runs the built-in commands it stands for, in order, when it gets to it.
+    Custom(String, Option<String>),
 }
 
 impl Command {
@@ -217,7 +222,7 @@ impl Command {
             Self::ClipboardCopy(_) => "clipboard.copy",
             Self::FileChoose(_) => "file.choose",
             Self::Chrome(_) => "chrome",
-            Self::Custom(_) => "custom",
+            Self::Custom(..) => "custom",
         }
     }
 }
@@ -478,8 +483,12 @@ impl FromStr for Command {
 
 impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Self::Custom(name) = self {
-            return f.write_str(name);
+        if let Self::Custom(name, argument) = self {
+            f.write_str(name)?;
+            return match argument {
+                Some(argument) => write!(f, " {argument}"),
+                None => Ok(()),
+            };
         }
         f.write_str(self.name())?;
         match self {
@@ -737,9 +746,114 @@ pub struct CommandSet<'a> {
     chrome: &'a str,
     /// The chrome's actions; `None` leaves them unchecked.
     actions: Option<&'a [&'static str]>,
-    /// The names of `[commands]`; `None` takes any name of their form unchecked.
-    custom: Option<&'a [String]>,
+    /// The configuration's own commands; `None` takes any name of their form, with or without
+    /// an argument, unchecked.
+    custom: Option<Customs<'a>>,
 }
+
+/// The configuration's own commands a [`CommandSet`] knows.
+#[derive(Clone, Copy, Debug)]
+enum Customs<'a> {
+    /// Names, each taking no argument (`[commands]` aliases, as they always were).
+    Names(&'a [String]),
+    /// Names, each saying whether it takes an argument.
+    Described(&'a [CustomCommand]),
+}
+
+/// A command of the configuration's own as a parser knows it: its name, and whether it takes
+/// an argument (a computed command of the experience does; an alias does not).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CustomCommand {
+    /// Its name.
+    pub name: String,
+    /// Whether it takes an argument.
+    pub argument: bool,
+}
+
+/// The most commands an experience defines ([`Definition`]), as `[commands]` may.
+pub const MAX_DEFINED: usize = 64;
+/// The most built-in commands a [`Definition::Alias`] runs, as a `[commands]` alias.
+pub const MAX_ALIAS_STEPS: usize = 8;
+/// The most built-in commands a [`Definition::Computed`] may return.
+pub const MAX_COMPUTED: usize = 64;
+
+/// The function of a [`Definition::Computed`]: the built-in commands to run for the argument
+/// (empty when none was given), from what the browser shows when the command runs.
+pub type CommandFn = dyn Fn(&str, &dyn crate::keymap::Browser) -> Vec<Command> + Send + Sync;
+
+/// What a command of the configuration's own runs.
+#[derive(Clone)]
+pub enum Definition {
+    /// These built-in commands, in order (1 to [`MAX_ALIAS_STEPS`]): what a `[commands]` alias
+    /// writes. It takes no argument.
+    Alias(Vec<Command>),
+    /// Built-in commands computed when the command runs, from its argument and what the
+    /// browser shows then: a question the browser asks, answered with data. Described as
+    /// `describe` on the help page. It does no I/O; a panic in it is a notice.
+    Computed {
+        /// What it does, for the help page.
+        describe: String,
+        /// The function.
+        run: std::sync::Arc<CommandFn>,
+    },
+}
+
+impl Definition {
+    /// A computed command described as `describe`.
+    pub fn computed(
+        describe: impl Into<String>,
+        run: impl Fn(&str, &dyn crate::keymap::Browser) -> Vec<Command> + Send + Sync + 'static,
+    ) -> Self {
+        Self::Computed {
+            describe: describe.into(),
+            run: std::sync::Arc::new(run),
+        }
+    }
+
+    /// Whether it takes an argument.
+    pub fn takes_argument(&self) -> bool {
+        matches!(self, Self::Computed { .. })
+    }
+
+    /// What it runs, for the help page: the commands as written, or the description.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Alias(commands) => {
+                let texts: Vec<String> = commands.iter().map(ToString::to_string).collect();
+                texts.join(" ; ")
+            }
+            Self::Computed { describe, .. } => describe.clone(),
+        }
+    }
+}
+
+impl fmt::Debug for Definition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Alias(commands) => f.debug_tuple("Alias").field(commands).finish(),
+            Self::Computed { describe, .. } => write!(f, "Computed({describe:?})"),
+        }
+    }
+}
+
+/// Equal when they run the same commands, or are the same function with the same description.
+impl PartialEq for Definition {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Alias(a), Self::Alias(b)) => a == b,
+            (
+                Self::Computed { describe, run },
+                Self::Computed {
+                    describe: other_describe,
+                    run: other_run,
+                },
+            ) => describe == other_describe && std::sync::Arc::ptr_eq(run, other_run),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Definition {}
 
 impl<'a> CommandSet<'a> {
     /// Every command, with no chrome and no `[commands]` to check against: for reading a table
@@ -757,15 +871,26 @@ impl<'a> CommandSet<'a> {
         Self {
             chrome,
             actions: Some(actions),
-            custom: Some(&[]),
+            custom: Some(Customs::Names(&[])),
         }
     }
 
-    /// This set, with the configuration's own commands (`[commands]`) named `names`: a bare
-    /// word among them is a [`Command::Custom`]; any other stays an unknown command.
+    /// This set, with the configuration's own commands named `names`, none taking an argument
+    /// (`[commands]` aliases): a bare word among them is a [`Command::Custom`]; any other stays
+    /// an unknown command.
     pub fn with_custom(self, names: &'a [String]) -> Self {
         Self {
-            custom: Some(names),
+            custom: Some(Customs::Names(names)),
+            ..self
+        }
+    }
+
+    /// This set, with the configuration's own commands `commands`, each saying whether it
+    /// takes an argument: a word among them is a [`Command::Custom`], with the rest of the text
+    /// as its argument where it takes one; any other stays an unknown command.
+    pub fn with_custom_commands(self, commands: &'a [CustomCommand]) -> Self {
+        Self {
+            custom: Some(Customs::Described(commands)),
             ..self
         }
     }
@@ -775,10 +900,14 @@ impl<'a> CommandSet<'a> {
     /// chrome.toggle-tab; it has chrome.toggle-tabs"), or a name `[commands]` doesn't have.
     pub fn parse(&self, text: &str) -> Result<Command, String> {
         let command = match text.parse() {
-            Err(CommandError::Unknown(name)) if self.is_custom(&name) => {
-                return match text.trim() == name {
-                    true => Ok(Command::Custom(name)),
-                    false => Err(format!("{name} takes no argument")),
+            Err(CommandError::Unknown(name)) if self.custom_command(&name).is_some() => {
+                let takes_argument = self.custom_command(&name) == Some(true);
+                // The argument as `FromStr` takes one: after the name, edges trimmed.
+                let argument = text.trim()[name.len()..].trim();
+                return match (argument, takes_argument) {
+                    ("", _) => Ok(Command::Custom(name, None)),
+                    (argument, true) => Ok(Command::Custom(name, Some(argument.to_owned()))),
+                    (_, false) => Err(format!("{name} takes no argument")),
                 };
             }
             parsed => parsed.map_err(|error: CommandError| error.to_string())?,
@@ -798,12 +927,20 @@ impl<'a> CommandSet<'a> {
         Ok(command)
     }
 
-    /// Whether `name` is a command of `[commands]` here.
-    fn is_custom(&self, name: &str) -> bool {
-        is_custom_name(name)
-            && self
-                .custom
-                .is_none_or(|names| names.iter().any(|known| known == name))
+    /// Whether `name` is a command of the configuration's own here, and if so whether it
+    /// takes an argument.
+    fn custom_command(&self, name: &str) -> Option<bool> {
+        if !is_custom_name(name) {
+            return None;
+        }
+        match self.custom {
+            None => Some(true),
+            Some(Customs::Names(names)) => names.iter().any(|known| known == name).then_some(false),
+            Some(Customs::Described(commands)) => commands
+                .iter()
+                .find(|command| command.name == name)
+                .map(|command| command.argument),
+        }
     }
 }
 
@@ -1084,8 +1221,14 @@ mod tests {
         assert_eq!(parse("help"), Err(CommandError::Unknown("help".into())));
         let names = ["help".to_owned(), "open-2".to_owned()];
         let set = CommandSet::new("standard", &[]).with_custom(&names);
-        assert_eq!(set.parse(" help "), Ok(Command::Custom("help".into())));
-        assert_eq!(set.parse("open-2"), Ok(Command::Custom("open-2".into())));
+        assert_eq!(
+            set.parse(" help "),
+            Ok(Command::Custom("help".into(), None))
+        );
+        assert_eq!(
+            set.parse("open-2"),
+            Ok(Command::Custom("open-2".into(), None))
+        );
         assert_eq!(set.parse("help").unwrap().name(), "custom");
         assert_eq!(set.parse("help").unwrap().to_string(), "help");
         assert_eq!(set.parse("help keys"), Err("help takes no argument".into()));
@@ -1097,7 +1240,7 @@ mod tests {
         // Unchecked: any name of the form, for tables checked at load.
         assert_eq!(
             CommandSet::ANY.parse("nope"),
-            Ok(Command::Custom("nope".into()))
+            Ok(Command::Custom("nope".into(), None))
         );
         // Areas, dots, upper case and other forms are never one.
         for bad in [
@@ -1107,6 +1250,66 @@ mod tests {
         }
         assert!(CommandSet::ANY.parse(&"a".repeat(33)).is_err());
         assert!(CommandSet::ANY.parse(&"a".repeat(32)).is_ok());
+    }
+
+    #[test]
+    fn a_computed_command_takes_the_rest_of_the_line_an_alias_nothing() {
+        let custom = |name: &str, argument| CustomCommand {
+            name: name.into(),
+            argument,
+        };
+        let known = [custom("help", false), custom("gh", true)];
+        let set = CommandSet::new("standard", &[]).with_custom_commands(&known);
+        let gh =
+            |argument: Option<&str>| Ok(Command::Custom("gh".into(), argument.map(Into::into)));
+        assert_eq!(set.parse("gh"), gh(None));
+        assert_eq!(set.parse(" gh   "), gh(None), "an empty argument is none");
+        assert_eq!(
+            set.parse("gh  a/b  c "),
+            gh(Some("a/b  c")),
+            "the inside is kept"
+        );
+        assert_eq!(
+            set.parse("gh räksmörgås ; tab.new"),
+            gh(Some("räksmörgås ; tab.new"))
+        );
+        assert_eq!(set.parse("help"), Ok(Command::Custom("help".into(), None)));
+        assert_eq!(set.parse("help keys"), Err("help takes no argument".into()));
+        assert_eq!(set.parse("nope x"), Err("unknown command \"nope\"".into()));
+        // Built-ins first, and areas are never one, whatever the set says.
+        let shadow = [custom("tab", true)];
+        let set = CommandSet::ANY.with_custom_commands(&shadow);
+        assert_eq!(set.parse("tab.new"), Ok(Command::TabNew(None)));
+        assert!(set.parse("tab x").is_err());
+        // Round trip through `Display` with the same set: what `Keys::check` does.
+        let set = CommandSet::ANY.with_custom_commands(&known);
+        for text in ["gh", "gh a  b", "gh ä", "help"] {
+            let command = set.parse(text).unwrap();
+            assert_eq!(command.to_string(), text);
+            assert_eq!(set.parse(&command.to_string()), Ok(command));
+        }
+        // Unchecked, any name of the form takes an argument.
+        assert_eq!(
+            CommandSet::ANY.parse("up 2"),
+            Ok(Command::Custom("up".into(), Some("2".into())))
+        );
+    }
+
+    #[test]
+    fn a_definition_says_what_it_runs_and_whether_it_takes_an_argument() {
+        let alias = Definition::Alias(vec![Command::TabNew(Some("sig://help".into()))]);
+        assert!(!alias.takes_argument());
+        assert_eq!(alias.describe(), "tab.new sig://help");
+        let computed = Definition::computed("a repository", |argument, _| {
+            vec![Command::PageOpen(argument.into())]
+        });
+        assert!(computed.takes_argument());
+        assert_eq!(computed.describe(), "a repository");
+        assert_eq!(computed, computed.clone());
+        assert_ne!(
+            computed,
+            Definition::computed("a repository", |_, _| Vec::new())
+        );
     }
 
     #[test]
