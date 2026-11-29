@@ -608,8 +608,8 @@ fn terminal_bindings_exist_only_in_the_terminal() {
     let gui = Fake::new(Frontend::Gui);
     let term = Fake::new(Frontend::Terminal);
     let mut keymap = example();
-    // Unbound in the window, so taken there, as any key no binding has.
-    assert_eq!(keymap.press(&ctrl('c'), PAGE, &gui), KeyAction::Take);
+    // Copying the page's selection in the window; unbound keys are taken there.
+    assert_eq!(keymap.press(&ctrl('c'), PAGE, &gui), run("page.copy"));
     assert_eq!(keymap.press(&typed('m'), PAGE, &gui), KeyAction::Take);
     assert_eq!(keymap.press(&ctrl('l'), PAGE, &gui), KeyAction::Take);
     assert_eq!(keymap.press(&ctrl('c'), PAGE, &term), run("browser.quit"));
@@ -654,10 +654,18 @@ fn the_shared_table_in_normal_mode() {
         (typed('r'), "page.reload"),
         (typed('e'), "page.switch-engine"),
         (typed('k'), "page.send-key up"),
-        (ctrl('d'), "page.send-key pagedown"),
-        (ctrl('u'), "page.send-key pageup"),
-        (typed('g'), "page.send-key home"),
-        (typed('G'), "page.send-key end"),
+        (ctrl('d'), "page.scroll down half"),
+        (ctrl('u'), "page.scroll up half"),
+        (typed('h'), "page.scroll left"),
+        (typed('l'), "page.scroll right"),
+        (typed('G'), "page.scroll bottom"),
+        (typed('R'), "page.reload hard"),
+        (typed('s'), "page.stop"),
+        (typed('D'), "tab.duplicate"),
+        (typed('<'), "tab.move left"),
+        (typed('>'), "tab.move right"),
+        (typed('p'), "page.open-clipboard"),
+        (typed('P'), "tab.open-clipboard"),
         (typed('+'), "page.zoom-in"),
         (typed('-'), "page.zoom-out"),
         (typed('='), "page.zoom-reset"),
@@ -728,8 +736,16 @@ fn describe_lists_every_binding_of_the_frontend_by_mode() {
         assert!(described.iter().any(|b| b.mode == "INSERT"
             && b.keys == "escape"
             && b.applies == "in the page, except on sig://terminal, sig://config"));
-        let terminal_only = described.iter().any(|b| b.keys == "ctrl-c");
-        assert_eq!(terminal_only, frontend == Frontend::Terminal);
+        let quits = described
+            .iter()
+            .any(|b| b.keys == "ctrl-c" && b.action == "browser.quit");
+        assert_eq!(quits, frontend == Frontend::Terminal);
+        let copies = described
+            .iter()
+            .any(|b| b.keys == "ctrl-c" && b.action == "page.copy");
+        assert_eq!(copies, frontend == Frontend::Gui);
+        assert_eq!(find("y t").action, "copy the page's title");
+        assert_eq!(find("g g").action, "page.scroll top");
     }
 }
 

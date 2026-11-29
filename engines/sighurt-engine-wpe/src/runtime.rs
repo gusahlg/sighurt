@@ -122,6 +122,8 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     semantics: true,
     site_data: sighurt_api::engine::SiteDataKinds::NONE,
     fullscreen: true,
+    copy: true,
+    reload_bypass_cache: true,
 };
 
 /// The `log` target of the timing lines: `RUST_LOG=sighurt_engine_wpe::timing=debug`.
@@ -2208,14 +2210,20 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                 page.navigator.load(navigation, url);
                 unsafe { ffi::webkit_web_view_load_uri(web, address.as_ptr()) };
             }
-            EngineCommand::Reload { navigation } => {
+            EngineCommand::Reload {
+                navigation,
+                bypass_cache,
+            } => {
                 if page.navigator.document().is_none() {
                     // Nothing to reload: WebKit would do nothing.
                     self.push(cancelled(view, navigation));
                     return Ok(());
                 }
                 page.navigator.request(navigation);
-                unsafe { ffi::webkit_web_view_reload(web) };
+                match bypass_cache {
+                    true => unsafe { ffi::webkit_web_view_reload_bypass_cache(web) },
+                    false => unsafe { ffi::webkit_web_view_reload(web) },
+                }
             }
             EngineCommand::Stop => {
                 unsafe { ffi::webkit_web_view_stop_loading(web) };
@@ -2377,6 +2385,11 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                     }
                 }
             }
+            // WebKit's own copy: the page's `copy` event, then the selection through its
+            // clipboard (`ClipboardCall::Written`), a request like any of the page's.
+            EngineCommand::Copy => unsafe {
+                ffi::webkit_web_view_execute_editing_command(web, c"Copy".as_ptr())
+            },
             EngineCommand::ExitFullscreen => {
                 // The toplevel leaving fullscreen asks the page to leave; `leave-fullscreen`
                 // reports it. With nothing fullscreen, nothing to do.

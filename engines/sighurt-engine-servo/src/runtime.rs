@@ -168,6 +168,10 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     semantics: true,
     site_data: sighurt_api::engine::SiteDataKinds::NONE,
     fullscreen: true,
+    copy: true,
+    // Servo 0.7's reload (`WebView::reload`, the constellation's and the script thread's
+    // `Reload`) has no cache mode: a hard reload is a normal one, and the core says so.
+    reload_bypass_cache: false,
 };
 
 /// What the executable decides for the Servo runtime.
@@ -1506,7 +1510,7 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                     push(&mut self.events, cancelled(id, given_up));
                 }
             }
-            EngineCommand::Reload { navigation } => match &view.webview {
+            EngineCommand::Reload { navigation, .. } => match &view.webview {
                 Some(_) if view.crashed => {
                     match view.navigator.url().and_then(|url| Url::parse(url).ok()) {
                         Some(url) => self.restart(id, navigation, url),
@@ -1697,6 +1701,15 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                 }
             }
             EngineCommand::Find(_) => return Err(EngineError::Unsupported("find in page")),
+            // Servo's own copy: the page's `copy` event, then the selection through the
+            // clipboard delegate (`Note::ClipboardWrite`), a request like any of the page's.
+            EngineCommand::Copy => {
+                if let Some(webview) = &view.webview {
+                    webview.notify_input_event(servo::InputEvent::EditingAction(
+                        servo::ClipboardAction::Copy,
+                    ));
+                }
+            }
             EngineCommand::ExitFullscreen => {
                 // Servo's page leaves it and says so; with nothing fullscreen, nothing to do.
                 if let (Some(_), Some(webview)) = (view.fullscreen, &view.webview) {

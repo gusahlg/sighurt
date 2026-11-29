@@ -17,7 +17,7 @@
 //! [`Command::NAMES`].
 
 use std::fmt;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::str::FromStr;
 
 use crate::input::{ButtonState, Key, KeyCode, KeyEvent, KeyLocation, Modifiers};
@@ -70,6 +70,10 @@ pub enum Command {
     PageSwitchEngine,
     /// `page.reload`.
     PageReload,
+    /// `page.reload hard`: reload the page and everything it loads from the network, past the
+    /// engine's cache. An engine that can't bypass its cache reloads it normally and the user is
+    /// told.
+    PageReloadHard,
     /// `page.stop`: stop loading.
     PageStop,
     /// `page.back`.
@@ -86,6 +90,18 @@ pub enum Command {
     /// `page.send-key <key>`: press and release a named key in the page, while the page has
     /// the keyboard: `down`, `pageup`, `shift-space`, ...
     PageSendKey(SentKey),
+    /// `page.copy`: copy what is selected in the page shown, as the engine's own copy does (the
+    /// page's `copy` event included), in any mode.
+    PageCopy,
+    /// `page.scroll <direction> [amount]`: scroll the page shown, while the page has the
+    /// keyboard: `up`, `down`, `left` or `right` by lines (1 when no amount is given), `half` a
+    /// page or a `page`; or to its `top` or `bottom`.
+    PageScroll(Scroll),
+    /// `page.open-clipboard`: open the clipboard's text in the selected tab as `page.open`
+    /// would (an address, or a search).
+    PageOpenClipboard,
+    /// `tab.open-clipboard`: open the clipboard's text in a new tab as `tab.new <text>` would.
+    TabOpenClipboard,
     /// `location.focus [text]`: focus the address line with its address selected; with
     /// `text`, the line holds `text` instead, the caret at its end (`location.focus :` opens
     /// the command line). The text is kept as given (trimmed, never empty).
@@ -141,7 +157,7 @@ pub enum Command {
 
 impl Command {
     /// Every command name. The chrome's commands, `chrome.<action>`, depend on the chrome.
-    pub const NAMES: [&'static str; 34] = [
+    pub const NAMES: [&'static str; 38] = [
         "tab.new",
         "tab.duplicate",
         "tab.move",
@@ -151,6 +167,7 @@ impl Command {
         "tab.previous",
         "tab.select",
         "tab.last",
+        "tab.open-clipboard",
         "page.open",
         "page.open-in",
         "page.switch-engine",
@@ -162,6 +179,9 @@ impl Command {
         "page.zoom-out",
         "page.zoom-reset",
         "page.send-key",
+        "page.copy",
+        "page.scroll",
+        "page.open-clipboard",
         "page.find",
         "page.find-next",
         "page.find-previous",
@@ -191,10 +211,11 @@ impl Command {
             Self::TabPrevious => "tab.previous",
             Self::TabSelect(_) => "tab.select",
             Self::TabLast => "tab.last",
+            Self::TabOpenClipboard => "tab.open-clipboard",
             Self::PageOpen(_) => "page.open",
             Self::PageOpenIn { .. } => "page.open-in",
             Self::PageSwitchEngine => "page.switch-engine",
-            Self::PageReload => "page.reload",
+            Self::PageReload | Self::PageReloadHard => "page.reload",
             Self::PageStop => "page.stop",
             Self::PageBack => "page.back",
             Self::PageForward => "page.forward",
@@ -202,6 +223,9 @@ impl Command {
             Self::PageZoomOut => "page.zoom-out",
             Self::PageZoomReset => "page.zoom-reset",
             Self::PageSendKey(_) => "page.send-key",
+            Self::PageCopy => "page.copy",
+            Self::PageScroll(_) => "page.scroll",
+            Self::PageOpenClipboard => "page.open-clipboard",
             Self::PageFind(_) => "page.find",
             Self::PageFindNext => "page.find-next",
             Self::PageFindPrevious => "page.find-previous",
@@ -264,7 +288,7 @@ const fn doc(name: &'static str, argument: &'static str, description: &'static s
 }
 
 /// Every built-in command, in [`Command::NAMES`] order, with what it does.
-pub const DOCS: [CommandDoc; 34] = [
+pub const DOCS: [CommandDoc; 38] = [
     doc(
         "tab.new",
         "[address]",
@@ -287,6 +311,11 @@ pub const DOCS: [CommandDoc; 34] = [
     doc("tab.select", "<n>", "Select tab n (tabs count from 1)"),
     doc("tab.last", "", "Select the last tab"),
     doc(
+        "tab.open-clipboard",
+        "",
+        "Open the clipboard's text (an address, or a search) in a new tab",
+    ),
+    doc(
         "page.open",
         "<address>",
         "Open an address, or search for the text, in this tab",
@@ -301,7 +330,11 @@ pub const DOCS: [CommandDoc; 34] = [
         "",
         "Open this page again in the next web engine",
     ),
-    doc("page.reload", "", "Reload the page"),
+    doc(
+        "page.reload",
+        "[hard]",
+        "Reload the page (hard: past the engine's cache)",
+    ),
     doc("page.stop", "", "Stop loading"),
     doc("page.back", "", "Go back"),
     doc("page.forward", "", "Go forward"),
@@ -312,6 +345,17 @@ pub const DOCS: [CommandDoc; 34] = [
         "page.send-key",
         "<key>",
         "Press a named key in the page: down, pageup, shift-space, ...",
+    ),
+    doc("page.copy", "", "Copy what is selected in the page"),
+    doc(
+        "page.scroll",
+        "<up|down|left|right [n|half|page]|top|bottom>",
+        "Scroll the page by n lines (1), half a page or a page, or to its top or bottom",
+    ),
+    doc(
+        "page.open-clipboard",
+        "",
+        "Open the clipboard's text (an address, or a search) in this tab",
     ),
     doc(
         "page.find",
@@ -445,11 +489,22 @@ impl FromStr for Command {
                 let key = required("page.send-key")?.parse();
                 return key.map(Self::PageSendKey).map_err(CommandError::InvalidKey);
             }
+            "page.scroll" => {
+                let scroll = required("page.scroll")?.parse();
+                return scroll.map(Self::PageScroll).map_err(CommandError::InvalidScroll);
+            }
+            "page.reload" if argument == "hard" => return Ok(Self::PageReloadHard),
+            "page.reload" if !argument.is_empty() => {
+                return Err(CommandError::InvalidReload(argument.to_owned()))
+            }
             "tab.duplicate" => Self::TabDuplicate,
             "tab.reopen" => Self::TabReopen,
             "tab.next" => Self::TabNext,
             "tab.previous" => Self::TabPrevious,
             "tab.last" => Self::TabLast,
+            "tab.open-clipboard" => Self::TabOpenClipboard,
+            "page.copy" => Self::PageCopy,
+            "page.open-clipboard" => Self::PageOpenClipboard,
             "page.reload" => Self::PageReload,
             "page.stop" => Self::PageStop,
             "page.back" => Self::PageBack,
@@ -497,6 +552,8 @@ impl fmt::Display for Command {
                 None => write!(f, " {engine}"),
             },
             Self::PageSendKey(key) => write!(f, " {key}"),
+            Self::PageScroll(scroll) => write!(f, " {scroll}"),
+            Self::PageReloadHard => f.write_str(" hard"),
             Self::SiteForget(Some(host)) => write!(f, " {host}"),
             Self::Chrome(action) => write!(f, ".{action}"),
             _ => Ok(()),
@@ -551,6 +608,10 @@ pub enum CommandError {
     InvalidKey(String),
     /// `page.open-in`'s engine is not an engine's name.
     InvalidEngine(String),
+    /// `page.scroll`'s argument is not a direction and amount; says why.
+    InvalidScroll(String),
+    /// `page.reload`'s argument is not `hard`.
+    InvalidReload(String),
     /// `input.mode`'s argument is not a mode's name.
     InvalidMode(String),
     /// A `chrome.<action>` command whose action isn't 1 to 32 lower-case letters, digits and
@@ -575,7 +636,10 @@ impl fmt::Display for CommandError {
             Self::TooLong { command, max } => {
                 write!(f, "{command} takes at most {max} bytes of text")
             }
-            Self::InvalidKey(why) => f.write_str(why),
+            Self::InvalidKey(why) | Self::InvalidScroll(why) => f.write_str(why),
+            Self::InvalidReload(argument) => {
+                write!(f, "page.reload takes nothing or hard, not {argument:?}")
+            }
             Self::InvalidEngine(name) => write!(
                 f,
                 "{name:?} is not an engine's name (lower-case letters, digits and dashes, \
@@ -724,6 +788,116 @@ impl fmt::Display for SentKey {
         match &self.key {
             Key::Named(name) => f.write_str(name),
             _ => f.write_str("space"),
+        }
+    }
+}
+
+/// Where `page.scroll` scrolls the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Scroll {
+    /// `up`, `down`, `left` or `right`, by `amount`.
+    By {
+        /// Which way.
+        direction: ScrollDirection,
+        /// How far.
+        amount: ScrollAmount,
+    },
+    /// `top`: to the start of the page.
+    Top,
+    /// `bottom`: to its end.
+    Bottom,
+}
+
+/// A way `page.scroll` scrolls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScrollDirection {
+    /// `up`.
+    Up,
+    /// `down`.
+    Down,
+    /// `left`.
+    Left,
+    /// `right`.
+    Right,
+}
+
+/// How far `page.scroll` scrolls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScrollAmount {
+    /// `<n>` lines, 1 to [`MAX_SCROLL_LINES`]: a third of a wheel notch each in a page shown as
+    /// pixels, a row in a page shown as text.
+    Lines(NonZeroU16),
+    /// `half`: half the page area's height (or width, scrolling sideways).
+    Half,
+    /// `page`: the page area's height (or width).
+    Page,
+}
+
+/// The most lines one `page.scroll` scrolls.
+pub const MAX_SCROLL_LINES: u16 = 1000;
+
+impl FromStr for Scroll {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let mut words = text.split_whitespace();
+        let (direction, amount) = (words.next().unwrap_or(""), words.next());
+        let direction = match direction {
+            "top" | "bottom" if amount.is_some() => {
+                return Err(format!("page.scroll {direction} takes no amount"))
+            }
+            "top" => return Ok(Self::Top),
+            "bottom" => return Ok(Self::Bottom),
+            "up" => ScrollDirection::Up,
+            "down" => ScrollDirection::Down,
+            "left" => ScrollDirection::Left,
+            "right" => ScrollDirection::Right,
+            other => {
+                return Err(format!(
+                    "page.scroll scrolls up, down, left, right, top or bottom, not {other:?}"
+                ))
+            }
+        };
+        if words.next().is_some() {
+            return Err(format!("page.scroll takes a direction and an amount, not {text:?}"));
+        }
+        let amount = match amount {
+            None => ScrollAmount::Lines(NonZeroU16::MIN),
+            Some("half") => ScrollAmount::Half,
+            Some("page") => ScrollAmount::Page,
+            Some(n) => match n.parse::<NonZeroU16>() {
+                Ok(n) if n.get() <= MAX_SCROLL_LINES => ScrollAmount::Lines(n),
+                _ => {
+                    return Err(format!(
+                        "page.scroll scrolls 1 to {MAX_SCROLL_LINES} lines, half or page, not \
+                         {n:?}"
+                    ))
+                }
+            },
+        };
+        Ok(Self::By { direction, amount })
+    }
+}
+
+impl fmt::Display for Scroll {
+    /// `down`, `down 3`, `left half`, `top`: one line is written without its amount.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (direction, amount) = match self {
+            Self::Top => return f.write_str("top"),
+            Self::Bottom => return f.write_str("bottom"),
+            Self::By { direction, amount } => (direction, amount),
+        };
+        f.write_str(match direction {
+            ScrollDirection::Up => "up",
+            ScrollDirection::Down => "down",
+            ScrollDirection::Left => "left",
+            ScrollDirection::Right => "right",
+        })?;
+        match amount {
+            ScrollAmount::Lines(n) if n.get() == 1 => Ok(()),
+            ScrollAmount::Lines(n) => write!(f, " {n}"),
+            ScrollAmount::Half => f.write_str(" half"),
+            ScrollAmount::Page => f.write_str(" page"),
         }
     }
 }
@@ -887,6 +1061,17 @@ mod tests {
             "page.send-key ArrowDown",
             "page.send-key shift-space",
             "page.send-key ctrl-alt-F5",
+            "page.reload",
+            "page.reload hard",
+            "page.copy",
+            "page.scroll down",
+            "page.scroll up 3",
+            "page.scroll left half",
+            "page.scroll right page",
+            "page.scroll top",
+            "page.scroll bottom",
+            "page.open-clipboard",
+            "tab.open-clipboard",
             "location.focus",
             "location.focus :",
             "location.focus /",
@@ -1196,6 +1381,47 @@ mod tests {
             parse("page.send-key"),
             Err(CommandError::MissingArgument("page.send-key"))
         );
+    }
+
+    #[test]
+    fn scroll_takes_a_direction_and_an_amount() {
+        let by = |direction, amount| Command::PageScroll(Scroll::By { direction, amount });
+        let lines = |n| ScrollAmount::Lines(NonZeroU16::new(n).unwrap());
+        use ScrollDirection::*;
+        assert_eq!(parse("page.scroll down"), Ok(by(Down, lines(1))));
+        assert_eq!(parse(" page.scroll  up  12 "), Ok(by(Up, lines(12))));
+        assert_eq!(parse("page.scroll down half"), Ok(by(Down, ScrollAmount::Half)));
+        assert_eq!(parse("page.scroll right page"), Ok(by(Right, ScrollAmount::Page)));
+        assert_eq!(parse("page.scroll top"), Ok(Command::PageScroll(Scroll::Top)));
+        assert_eq!(parse("page.scroll bottom"), Ok(Command::PageScroll(Scroll::Bottom)));
+        assert_eq!(parse("page.scroll down 1").unwrap().to_string(), "page.scroll down");
+        assert_eq!(parse("page.scroll down 1000"), Ok(by(Down, lines(1000))));
+        assert_eq!(
+            parse("page.scroll"),
+            Err(CommandError::MissingArgument("page.scroll"))
+        );
+        for bad in [
+            "sideways", "Down", "down 0", "down -1", "down 1001", "down two", "down 3 4",
+            "top 2", "bottom page", "half",
+        ] {
+            let error = parse(&format!("page.scroll {bad}")).unwrap_err();
+            assert!(matches!(error, CommandError::InvalidScroll(_)), "{bad}: {error:?}");
+            assert!(error.to_string().starts_with("page.scroll"), "{error}");
+        }
+    }
+
+    #[test]
+    fn reload_may_be_hard() {
+        assert_eq!(parse("page.reload"), Ok(Command::PageReload));
+        assert_eq!(parse(" page.reload  hard "), Ok(Command::PageReloadHard));
+        assert_eq!(parse("page.reload hard").unwrap().name(), "page.reload");
+        for bad in ["Hard", "soft", "hard now"] {
+            assert_eq!(
+                parse(&format!("page.reload {bad}")),
+                Err(CommandError::InvalidReload(bad.into()))
+            );
+        }
+        assert_eq!(parse("page.copy x"), Err(CommandError::UnexpectedArgument("page.copy")));
     }
 
     #[test]

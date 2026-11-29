@@ -18,6 +18,8 @@
 //! - [`navigation`]: navigations and cross-engine history segments.
 //! - [`router`]: which engine opens a URL; turning typed text into a URL.
 //! - [`commands`]: carrying out browser commands.
+//! - [`actions`]: copying, scrolling, hard reload, wheel zoom, the clipboard's address, links
+//!   for other programs.
 //! - [`fullscreen`]: the window's fullscreen and a page's.
 //! - [`keys`]: the `bindings` keymap, and the keys any keymap took.
 //! - [`permissions`]: what pages may ask for.
@@ -27,6 +29,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod actions;
 pub mod commands;
 pub mod config;
 pub mod fullscreen;

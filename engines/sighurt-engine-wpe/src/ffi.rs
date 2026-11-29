@@ -536,6 +536,7 @@ functions! {
     pub fn webkit_web_view_get_settings(web_view: *mut WebKitWebView) -> *mut GObject;
     pub fn webkit_web_view_load_uri(web_view: *mut WebKitWebView, uri: *const c_char);
     pub fn webkit_web_view_reload(web_view: *mut WebKitWebView);
+    pub fn webkit_web_view_reload_bypass_cache(web_view: *mut WebKitWebView);
     pub fn webkit_web_view_stop_loading(web_view: *mut WebKitWebView);
     pub fn webkit_web_view_get_back_forward_list(
         web_view: *mut WebKitWebView,
