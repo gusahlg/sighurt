@@ -17,6 +17,8 @@ mkdir -p "$out"
 home=$(mktemp -d /tmp/sig-lb.XXXXXX)
 export XDG_CONFIG_HOME=$home/config XDG_DATA_HOME=$home/data XDG_STATE_HOME=$home/state XDG_CACHE_HOME=$home/cache
 export FONTCONFIG_FILE=${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}
+# sig's crash supervisor off: these tests signal and measure the pid they start (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 mkdir -p "$XDG_CONFIG_HOME/sighurt"
 # MODE=engine: Ladybird is the default engine (sig --engine ladybird). MODE=route: the demo engine
 # is, and [routing.ladybird] gives Ladybird the host of the URL.

@@ -21,6 +21,8 @@
 #
 # SIG is a `sig` built with `--features frontend-gui,engine-servo,engine-demo,render-wgpu,render-vulkan`.
 set -u
+# sig's crash supervisor off: this script samples and signals the pid it starts (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 sig=$(realpath "${1:?usage: servo.sh SIG OUT [REPS]}")
 out=$(realpath -m "${2:?usage: servo.sh SIG OUT [REPS]}")
 reps=${3:-3}

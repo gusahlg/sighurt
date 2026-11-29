@@ -208,6 +208,8 @@ def run(sig, work, args, config):
         for key in ("WAYLAND_DISPLAY", "DISPLAY") + LEAKY:
             env.pop(key, None)
         env["TERM"] = "xterm-kitty"
+        # sig's crash supervisor off: this test reads the pid it starts (docs/rewrite/recover-2026-11-29.md)
+        env["SIG_NO_RESTART"] = "1"
         env["XDG_CONFIG_HOME"] = config_home
         env["XDG_STATE_HOME"] = os.path.join(work, "state")
         env["XDG_DATA_HOME"] = os.path.join(work, "data")

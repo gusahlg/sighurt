@@ -17,6 +17,8 @@
 #   key ARGS / cmd COMMAND     wtype; a command typed into the address line (":COMMAND")
 
 tests=$repo/apps/sighurt-browser/tests
+# sig's crash supervisor off: these tests signal and measure the pid they start (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 failures=0
 check() {
   if [[ $2 == 0 ]]; then echo "PASS $scenario: $1 ($3)"; else echo "FAIL $scenario: $1 ($3)"; failures=$((failures + 1)); fi

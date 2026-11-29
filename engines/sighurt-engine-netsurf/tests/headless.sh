@@ -47,6 +47,8 @@ mkdir -p "$out/config/sighurt" "$out/state" "$out/data" "$out/cache" "$out/downl
 export XDG_CONFIG_HOME=$out/config XDG_STATE_HOME=$out/state XDG_DATA_HOME=$out/data
 export XDG_CACHE_HOME=$out/cache XDG_DOWNLOAD_DIR=$out/downloads HOME=$out
 export SIG_DIAG=1 RUST_LOG=${RUST_LOG:-info}
+# sig's crash supervisor off: these tests signal and measure the pid they start (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 cat > "$out/config/sighurt/config.toml" <<CONF
 version = 1
 [engines]
