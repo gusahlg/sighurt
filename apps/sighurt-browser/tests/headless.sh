@@ -943,11 +943,11 @@ labels)
       "$(python3 -c "a=$after; b=$zoomed; print(0 if b[0]>a[0] and b[1:]==a[1:] else 1)")" \
       "$after → $zoomed (all, chrome, status, page)"
     shot "$renderer-02-zoomed"
-    key Escape
+    key -k Escape
     shot "$renderer-03-insert"
     check "$renderer: the insert layer shows in insert" \
       "$([[ $(diag "$roles") == "['label-1', 'label-2', 'label-3']" ]]; echo $?)" "$(diag "$roles")"
-    key Escape
+    key -k Escape
     sleep 0.5
     check "$renderer: and goes with it" \
       "$([[ $(diag "$roles") == "['label-1', 'label-3']" ]]; echo $?)" "$(diag "$roles")"
@@ -961,6 +961,7 @@ labels)
     grep -q panicked "$out/sig.log" && check "$renderer: no panic" 1 "see $renderer.log"
     mv "$out/sig.log" "$out/$renderer.log"
   done
+  : > "$out/sig.log"
   ;;
 
 renderers)
