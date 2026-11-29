@@ -1085,6 +1085,28 @@ a crash loses at most that; WebKit saves them as they change and refuses third-p
 Servo 0.7 doesn't enforce SameSite yet. Per-site controls (`site.forget` and a strict mode that
 keeps only the sites you name) are planned ([site-data.md](./docs/rewrite/site-data.md)).
 
+## When sig crashes
+
+The engines run in `sig`'s process, so a crash in one ends the browser. On Linux and macOS the
+`sig` you started is a small supervisor (`sig-supervisor` in the process list), and the browser
+is its child: when the browser is killed by SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE, SIGTRAP or
+SIGSYS, the supervisor puts the terminal back (for `sig --tui`), records the crash, and starts
+the browser again with your tabs restored and a notice saying so. If it crashed within 10
+seconds of starting, the next one loads no page: your tabs are there and a home tab is shown,
+so a page that crashes `sig` as it loads can't do it again at once. The third crash within a
+minute ends the supervisor by the same signal, with a line on stderr.
+
+Each crash is one line in `crashes.log` beside the session (`~/.local/state/sighurt/crashes.log`,
+mode 0600, the last 200): the time, the version, the frontend, the signal, the browser's pid,
+how long it ran and which restart it was; never an address or anything of a page. Signals sent
+to the `sig` you started (SIGTERM, SIGINT, SIGHUP, SIGUSR1, SIGUSR2, SIGQUIT) are passed on to
+the browser, and `sig` exits as the browser did; killing the supervisor with SIGKILL makes the
+browser quit by itself on Linux. `pkill -x sig` reaches the browser only. `--no-restart` or
+`SIG_NO_RESTART=1` runs without the supervisor (under a debugger, say). For a backtrace of a
+crash, `coredumpctl list sig` then `coredumpctl debug <pid>` (the browser's pid is in
+`crashes.log`). The supervisor is not a sandbox: it contains nothing, it only starts the browser
+again. Windows has none ([PORTING.md](./docs/rewrite/PORTING.md)).
+
 ## Development
 
 [CONTRIBUTING.md](./CONTRIBUTING.md) covers the checks, the end-to-end tests and how to add an
