@@ -92,6 +92,9 @@ authors = ["Nikhil Ranjan <niklabh>", "The Sighurt contributors"]
 # The `multiprocess` feature is on by default and only compiles the IPC path;
 # `Opts.multiprocess` stays false, so pages stay in this process.
 servo = { version = "0.7", features = ["webgl", "webcrypto", "brotli-compression-stream"] }
+# Servo's own allocator crate: it holds the process's `#[global_allocator]` wherever it is
+# linked. `alloc-jemalloc` on sighurt-browser turns its `use-jemalloc` on.
+servo-allocator = "0.7"
 surfman = "0.14"
 wasmtime = "36"
 wayland-client = { version = "0.31", features = ["system"] }

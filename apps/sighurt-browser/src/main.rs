@@ -31,6 +31,9 @@
 //!
 //! Sighurt is based on Oxide by Nikhil Ranjan (<https://github.com/niklabh/oxide>).
 
+// The `#[global_allocator]` is servo-allocator's (jemalloc with `alloc-jemalloc`).
+#[cfg(feature = "alloc-jemalloc")]
+use servo_allocator as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
