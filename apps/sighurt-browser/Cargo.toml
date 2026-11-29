@@ -61,6 +61,10 @@ sighurt-tui = { path = "../../frontends/sighurt-tui", optional = true, default-f
 # The panic hook asks Servo whether it caught the panic (decision 26). Linking the engine
 # itself is sighurt-gui's.
 sighurt-engine-servo = { path = "../../engines/sighurt-engine-servo", optional = true }
+# The experience `sig` runs: the configuration crate's `configure()`, `run`'s argument
+# (docs/rewrite/customization-2026-11-29.md, B).
+sighurt-config = { path = "../../sdk/sighurt-config" }
+sighurt-config-example = { path = "../../extensions/sighurt-config-example" }
 log = "0.4"
 # `sig` installs the TLS provider before anything builds a TLS configuration (decision 26).
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }

@@ -272,6 +272,27 @@ impl Outcome {
     }
 }
 
+/// Taken, and the command runs.
+impl From<Command> for Outcome {
+    fn from(command: Command) -> Self {
+        Self::run(vec![command])
+    }
+}
+
+/// Taken, and the commands run.
+impl From<Vec<Command>> for Outcome {
+    fn from(commands: Vec<Command>) -> Self {
+        Self::run(commands)
+    }
+}
+
+/// Taken, and the command runs if there is one: `None` takes the key and runs nothing.
+impl From<Option<Command>> for Outcome {
+    fn from(command: Option<Command>) -> Self {
+        Self::run(command.into_iter().collect())
+    }
+}
+
 /// The function of a [`Custom`] action.
 pub type CustomFn = dyn Fn(&dyn Browser) -> Outcome + Send + Sync;
 
@@ -416,6 +437,12 @@ impl Mode {
             unmatched: Fallback::Pass,
             bindings: Vec::new(),
         }
+    }
+
+    /// A mode called `name` that gives the page no text and takes every key it doesn't bind,
+    /// as normal does: `Mode::new(name).page_text(false).unmatched(Fallback::Take)`.
+    pub fn strict(name: impl Into<String>) -> Self {
+        Self::new(name).page_text(false).unmatched(Fallback::Take)
     }
 
     /// This mode, showing `indicator`.

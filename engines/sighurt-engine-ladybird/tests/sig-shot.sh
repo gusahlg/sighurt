@@ -9,6 +9,9 @@
 # MODE=find: find in page through sig (:page.find, next, previous, no match, stop), read from
 # sig's diagnostics (each tab's search: found, current, total, never its text).
 set -u
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 out=$(realpath -m "${1:?usage: sig-shot.sh OUT [URL]}")
 url=${2:-https://example.com/}
 repo=$(cd "$(dirname "$0")/../../.." && pwd)

@@ -926,57 +926,77 @@ Every chrome shows what pages say (titles, status text, addresses) contained to 
 
 ## Writing your own experience or chrome
 
-The keys, the modes and what a key computes are the experience: Rust that changes one value, and
-the defaults are written with the same API. A chrome is one small trait. Both are compiled into
-`sig`: there is no plugin loading. The API has no stability promise yet;
+Sighurt is a library and one value. `sig`'s `main` is one line, `run(configure())`, and the
+experience is yours: an ordinary Rust value, compiled into your `sig`, that holds the keys and
+modes, the commands and the interface. It is data and pure functions. A function of an experience
+is always the answer to a question the browser asks (what does this key do, what does this command
+run); it reads a read-only view and returns commands, and holds nothing of the browser, so
+everything the browser does is still a named command, however it was reached. The default
+experience is written with the same public API as yours; nothing in it is privileged. The
+configuration file is not a second system: it holds the plain settings and applies the same
+operations to the same value's data, live, for what you want to change without a rebuild. What the
+value cannot say, a chrome can: the drawing API the standard chrome is itself written against.
+There is no plugin loading. The API has no stability promise yet;
 [`docs/rewrite/extension-api.md`](./docs/rewrite/extension-api.md) is its design, with a changelog
-of breaking changes, and [`docs/rewrite/experience-2026-11-15.md`](./docs/rewrite/experience-2026-11-15.md)
-is the design of the experience.
+of breaking changes, [`docs/rewrite/experience-2026-11-15.md`](./docs/rewrite/experience-2026-11-15.md)
+is the design of the experience and
+[`docs/rewrite/customization-2026-11-29.md`](./docs/rewrite/customization-2026-11-29.md) what 1.2.0
+added to it.
 
-**A configuration in Rust.** `extensions/sighurt-config-example` is the configuration compiled
-into `sig`. Its `configure()` returns `Experience::default()`, the default experience of
-[`sighurt-config`](sdk/sighurt-config/) (depending on `sighurt-api` alone; its licence is
-[below](#credits-and-license)). Edit it, or
-point the build at a copy of the crate, and change that value with the SDK. A binding replaces only
-what it binds, so changing one key keeps the rest. The crate's comments show each kind of change:
+**Your experience in Rust.** Write a file with `pub fn experience() -> Experience` that changes
+`Experience::default()`, the default experience of [`sighurt-config`](sdk/sighurt-config/)
+(depending on `sighurt-api` alone; its licence is [below](#credits-and-license)), and build `sig`
+with the file's absolute path in `SIGHURT_EXPERIENCE`:
+
+```sh
+SIGHURT_EXPERIENCE=$HOME/.config/sighurt/experience.rs cargo build -p sighurt-browser --release
+sig --check-config      # which experience is compiled in, and every problem of it and of config.toml
+```
+
+Changing the file rebuilds only the configuration crate and `sig` itself. Without the variable,
+`sig` runs `extensions/sighurt-config-example/src/experience.rs`, which changes nothing and shows
+each kind of change in comments. A binding replaces only what it binds, so changing one key keeps
+the rest:
 
 ```rust
 use sighurt_config::prelude::*;
 
-pub fn configure() -> Experience {
+pub fn experience() -> Experience {
     let mut sig = Experience::default();
 
     // Bind a key and unbind another; every other key stays.
     sig.keys.normal().bind("e", "page.switch-engine").unbind("x");
 
-    // A mode of your own, entered with a key and left with Escape.
-    sig.keys.add_mode(Mode::new("zoom").indicator("ZOOM").unmatched(Fallback::Take));
+    // A mode of your own, entered with a key and left with Escape. `strict` gives the page no
+    // text and takes every key the mode doesn't bind, as normal does.
+    sig.keys.add_mode(Mode::strict("zoom").indicator("ZOOM"));
     sig.keys.normal().bind("z", "input.mode zoom");
     sig.keys.mode("zoom")
         .bind("i", "page.zoom-in")
         .bind("o", "page.zoom-out")
         .bind("escape", "input.mode normal");
 
-    // An action computed from what the browser shows.
-    fn duplicate_left(browser: &dyn Browser) -> Outcome {
-        let commands = match browser.active_tab() {
-            0 => vec![Command::TabDuplicate],
-            _ => vec![Command::TabDuplicate, "tab.move left".parse().unwrap()],
-        };
-        Outcome::run(commands)
+    // Several commands, written as the configuration file writes them.
+    sig.keys.normal().bind("D", ["tab.duplicate", "tab.move left"]);
+
+    // An action computed from what the browser shows. `None` takes the key and runs nothing.
+    fn copy_title(browser: &dyn Browser) -> Option<Command> {
+        Some(Command::ClipboardCopy(browser.active()?.title?.to_owned()))
     }
-    sig.keys.normal().bind("D", custom("duplicate the tab", duplicate_left));
+    sig.keys.normal().bind("y t", custom("copy the page's title", copy_title));
 
     sig
 }
 ```
 
-`sig` takes the experience apart when it starts: its keys go to the core. An experience with any
-problem (a bad key or command, a mode that doesn't exist, a key that starts another) is not used:
-`sig` says what is wrong and runs the default experience. The configuration file's `[keys]` tables
-then apply over it. `Experience::empty()` starts from nothing, as `[input] keymap = "bindings"`
-does. The tests of `sighurt-config`, `sighurt-config-example` and `sighurt-core` use the API from
-outside.
+`sig` checks the experience once when it starts, for both frontends: its keys go to the core and
+its interface to the chromes. An experience with any problem (a bad key or command, a mode that
+doesn't exist, a key that starts another) is not used: `sig` says what is wrong and runs the
+default experience, and `sig --check-config` lists the problems and exits with 1, so a build can
+fail on them. A function of the experience that panics is caught: its key is taken, nothing runs,
+and a notice names the function. The configuration file's `[keys]` tables then apply over the
+keys. `Experience::empty()` starts from nothing, as `[input] keymap = "bindings"` does. The tests
+of `sighurt-config`, `sighurt-config-example` and `sighurt-core` use the API from outside.
 
 **A chrome** implements `sighurt_ui::extension::Chrome`: it handles events (its configuration, the
 window's size, a snapshot of the browser's state whenever something it could show changes, focus,

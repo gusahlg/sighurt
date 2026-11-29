@@ -3704,6 +3704,43 @@ fn a_keymap_reads_the_tabs_it_decides_with() {
 }
 
 #[test]
+fn a_panicking_action_is_a_notice_and_the_browser_goes_on() {
+    use sighurt_api::commands::Command;
+    use sighurt_api::keymap::{Action, Custom, Outcome};
+    // The classic: a title cut inside a multibyte character.
+    let cut = Action::Custom(Custom::new("the first byte of the title", |browser| {
+        let title = browser.active().and_then(|tab| tab.title).unwrap_or("");
+        Outcome::run(vec![Command::ClipboardCopy(title[..1].to_owned())])
+    }));
+    let keys = script::keys(vec![
+        script::bind("x", cut),
+        script::bind("t", script::run(&["tab.new"])),
+    ]);
+    let mut b = Harness::start_keys(keys, "", &["https://a.test/"]);
+    let view = b.shown();
+    b.engine(EngineEvent::TitleChanged {
+        view,
+        title: Some("ärger".into()),
+    });
+    let press = typed("x");
+    let effects = b.key(press.clone());
+    let said = notices(&effects);
+    assert_eq!(said.len(), 1, "{effects:?}");
+    assert!(
+        said[0].contains("\"the first byte of the title\" panicked"),
+        "{said:?}"
+    );
+    assert!(!effects
+        .iter()
+        .any(|e| matches!(e, Effect::ClipboardWrite(_) | Effect::Engine { .. })));
+    // The key was taken: its release goes nowhere either.
+    assert!(!delivers(&b.key(release(&press)), view));
+    // And the browser carries on.
+    b.key(typed("t"));
+    assert_eq!(b.state.tabs().len(), 2);
+}
+
+#[test]
 fn a_keymap_reads_the_hovered_link() {
     let keys = script::keys(vec![script::bind("y", script::custom(script::copy_link))]);
     let mut b = Harness::start_keys(keys, "", &["https://a.test/"]);

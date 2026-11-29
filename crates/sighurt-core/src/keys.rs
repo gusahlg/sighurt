@@ -49,6 +49,8 @@ use sighurt_api::keymap::{
 };
 use sighurt_api::settings::{Table, Value};
 
+use crate::guard::{guard, Panicked};
+
 /// The most `[keys.url."<pattern>"]` tables in one key table (and in each
 /// `[keys.mode.<name>.url]`).
 pub const MAX_SITES: usize = 64;
@@ -370,6 +372,8 @@ pub struct Engine {
     pending: Option<Pending>,
     held: Option<Held>,
     indicator: String,
+    /// The experience's functions that panicked since [`Engine::take_panics`] (`crate::guard`).
+    panicked: Vec<Panicked>,
 }
 
 impl Engine {
@@ -381,6 +385,7 @@ impl Engine {
             pending: None,
             held: None,
             indicator: String::new(),
+            panicked: Vec::new(),
         };
         engine.show();
         engine
@@ -458,6 +463,30 @@ impl Engine {
         self.keys.describe(frontend)
     }
 
+    /// The experience's functions that panicked in the presses since the last call, which took
+    /// their keys and ran nothing: for a notice each.
+    pub fn take_panics(&mut self) -> Vec<Panicked> {
+        std::mem::take(&mut self.panicked)
+    }
+
+    /// What `binding` does now. A custom action is called guarded: a panic takes the key.
+    fn act(&mut self, binding: &Binding, browser: &dyn Browser) -> Outcome {
+        match &binding.action {
+            Action::Run(commands) => Outcome::run(commands.clone()),
+            Action::RunThenPass(commands) => Outcome {
+                commands: commands.clone(),
+                pass: true,
+            },
+            Action::Custom(custom) => guard(&custom.describe, || (custom.run)(browser))
+                .unwrap_or_else(|panicked| {
+                    self.panicked.push(panicked);
+                    Outcome::take()
+                }),
+            // `Keys::resolve` never completes on a tombstone.
+            Action::Unbound => Outcome::take(),
+        }
+    }
+
     fn show(&mut self) {
         let mode = &self.keys.modes[self.mode].indicator;
         let keys = self.pending.as_ref().map_or("", |p| p.shown.as_str());
@@ -503,14 +532,25 @@ impl Engine {
         (found, index)
     }
 
-    /// What a key no binding has does in `place`.
-    fn unmatched(&self, place: Place, key: &KeyEvent, browser: &dyn Browser) -> Outcome {
+    /// What a key no binding has does in `place`. A mode's own function is called guarded: a
+    /// panic takes the key.
+    fn unmatched(&mut self, place: Place, key: &KeyEvent, browser: &dyn Browser) -> Outcome {
         match place {
             Place::Line => Outcome::pass(),
             Place::Mode(index) => match &self.keys.modes[index].unmatched {
                 Fallback::Pass => Outcome::pass(),
                 Fallback::Take => Outcome::take(),
-                Fallback::Custom(decide) => decide(key, browser),
+                Fallback::Custom(decide) => {
+                    let describe =
+                        format!("the {} mode's unmatched keys", self.keys.modes[index].name);
+                    match guard(&describe, || decide(key, browser)) {
+                        Ok(outcome) => outcome,
+                        Err(panicked) => {
+                            self.panicked.push(panicked);
+                            Outcome::take()
+                        }
+                    }
+                }
             },
         }
     }
@@ -537,7 +577,7 @@ impl Engine {
                         place,
                         index,
                     });
-                    act(&binding, browser)
+                    self.act(&binding, browser)
                 }
                 _ => self.unmatched(place, key, browser),
             };
@@ -568,7 +608,7 @@ impl Engine {
                         index,
                     });
                 }
-                act(&binding, browser)
+                self.act(&binding, browser)
             }
             Found::Start(binding) => {
                 let shown = binding.keys.written(typed.len());
@@ -638,20 +678,6 @@ fn repeats(binding: &Binding) -> bool {
 
 fn is_mode_switch(command: &Command) -> bool {
     matches!(command, Command::InputMode(_))
-}
-
-/// What `binding` does now.
-fn act(binding: &Binding, browser: &dyn Browser) -> Outcome {
-    match &binding.action {
-        Action::Run(commands) => Outcome::run(commands.clone()),
-        Action::RunThenPass(commands) => Outcome {
-            commands: commands.clone(),
-            pass: true,
-        },
-        Action::Custom(custom) => (custom.run)(browser),
-        // `Keys::resolve` never completes on a tombstone.
-        Action::Unbound => Outcome::take(),
-    }
 }
 
 /// What to do with one key event.
@@ -764,6 +790,16 @@ impl KeyState {
     /// release go nowhere.
     pub(crate) fn take(&mut self, seat: SeatId, code: KeyCode) {
         self.taken.insert((seat, code));
+    }
+
+    /// The current mode's name.
+    pub(crate) fn mode_name(&self) -> &str {
+        self.engine.mode_name()
+    }
+
+    /// The experience's functions that panicked since the last call ([`Engine::take_panics`]).
+    pub(crate) fn take_panics(&mut self) -> Vec<Panicked> {
+        self.engine.take_panics()
     }
 
     /// `input.mode <name>`: switches the engine's mode. `false`, changing nothing, when there

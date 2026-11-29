@@ -140,6 +140,16 @@ pub struct Options {
     pub open: Vec<OpenRequest>,
     /// Where to write the diagnostics as JSON.
     pub diagnostics: Option<PathBuf>,
+    /// The experience `sig` runs, built and checked once by the executable.
+    pub experience: sighurt_runtime::registry::Checked,
+}
+
+/// What the window checks a configuration against, running `experience`: for `sig
+/// --check-config`. Nothing starts.
+pub fn environment(experience: sighurt_runtime::registry::Checked) -> sighurt_core::Environment {
+    let (mut registry, _) = engines::build();
+    registry.use_experience(experience);
+    registry.environment(chrome::checks_all(), &Colors::NAMES)
 }
 
 /// The Wayland window: the host, the chrome and the targets. The session is beside it, so the
@@ -859,6 +869,7 @@ impl App {
     fn new(mut host: Host, ping: calloop::ping::Ping, options: Options) -> Result<Self, String> {
         let paths = Paths::from_env();
         let (mut registry, modes) = engines::build();
+        registry.use_experience(options.experience);
         let env = registry.environment(chrome::checks_all(), &Colors::NAMES);
         // A configuration file that can't be used stops sig before anything starts.
         let config = persistence::startup_config(paths.config.as_deref(), &env)?;

@@ -1184,9 +1184,15 @@ struct CoreBrowser<'a> {
     env: &'a Environment,
     /// The view whose element is fullscreen, if any.
     fullscreen: Option<ViewId>,
+    /// The key engine's mode.
+    mode: &'a str,
 }
 
 impl Browser for CoreBrowser<'_> {
+    fn mode(&self) -> &str {
+        self.mode
+    }
+
     fn frontend(&self) -> Frontend {
         self.env.frontend
     }
@@ -3408,6 +3414,7 @@ impl BrowserState {
                 // ends before any command of this press changes them.
                 let context = self.key_context();
                 let outcome = {
+                    let mode = self.keys.mode_name().to_owned();
                     let browser = CoreBrowser {
                         tabs: &self.tabs,
                         views: &self.views,
@@ -3415,11 +3422,15 @@ impl BrowserState {
                         context,
                         env: &self.env,
                         fullscreen: self.page_fullscreen(),
+                        mode: &mode,
                     };
                     let aliases = self.config.commands();
                     self.keys
                         .handle(context, event.seat, key, &browser, aliases)
                 };
+                for panicked in self.keys.take_panics() {
+                    notice(panicked.to_string(), fx);
+                }
                 let (commands, pass) = match outcome {
                     KeyOutcome::Consumed => return,
                     KeyOutcome::Deliver => (Vec::new(), true),

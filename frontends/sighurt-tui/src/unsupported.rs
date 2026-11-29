@@ -20,6 +20,8 @@ pub struct Options {
     pub open: Vec<OpenRequest>,
     /// Where to write the diagnostics as JSON.
     pub diagnostics: Option<PathBuf>,
+    /// The experience `sig` runs, built and checked once by the executable.
+    pub experience: sighurt_runtime::registry::Checked,
 }
 
 /// What `sig --dump` asks for, as on Unix.
@@ -30,6 +32,18 @@ pub struct DumpOptions {
     pub width: u16,
     /// How long to wait for the page before giving up.
     pub timeout: Duration,
+    /// The experience `sig` runs, built and checked once by the executable.
+    pub experience: sighurt_runtime::registry::Checked,
+}
+
+/// What a configuration is checked against here, running `experience`: this build's engines,
+/// and no chrome (nothing runs on this system).
+pub fn environment(experience: sighurt_runtime::registry::Checked) -> sighurt_core::Environment {
+    let mut registry = crate::engines::build();
+    registry.use_experience(experience);
+    let mut env = registry.environment(Vec::new(), &[]);
+    env.frontend = sighurt_core::Frontend::Terminal;
+    env
 }
 
 /// Refuses: no terminal frontend here.

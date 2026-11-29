@@ -2603,6 +2603,53 @@ fn dump_prints_the_page_as_text_to_a_pipe() {
     assert!(!out.contains('\x1b'), "escape sequences in the dump");
 }
 
+/// `sig --check-config` with `config` as the configuration file: a good one, and a faulty one.
+/// The compiled-in experience is the tree's (a faulty one is `main`'s unit test,
+/// `check_config_reports_the_experience_and_the_file`: the experience is `run`'s argument).
+#[test]
+fn check_config_names_the_experience_and_every_problem() {
+    let check = |name: &str, config: &str| {
+        let dir = std::env::temp_dir().join(format!("sig-check-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("config/sighurt")).unwrap();
+        fs::write(dir.join("config/sighurt/config.toml"), config).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_sig"))
+            .arg("--check-config")
+            .env("HOME", dir.join("home"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        (
+            output.status,
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+    let (status, out) = check("good", "version = 1\n[engines]\ndefault = \"demo\"\n");
+    assert!(status.success(), "{status:?}\n{out}");
+    assert!(
+        out.starts_with(
+            "experience: sighurt-config-example's configure()\nexperience: no problems\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("config.toml, in the terminal: no problems"),
+        "{out}"
+    );
+    let (status, out) = check("bad", "version = 1\n[keys]\n\"g u\" = \"up\"\n");
+    assert_eq!(status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("config.toml, in the terminal: 1 problems:"),
+        "{out}"
+    );
+    assert!(out.contains("up"), "{out}");
+}
+
 /// `--help`, `--version` and `--default-config` into a pipe nobody reads (`| head -1` once
 /// it has its line): sig ends normally, without a panic's message.
 #[test]

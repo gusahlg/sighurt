@@ -11,6 +11,9 @@
 #
 #   apps/sighurt-browser/tests/cef.sh [OUT]       (default /data/sig-builds/test-out/cef/e2e)
 set -uo pipefail
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 cd "$(dirname "$0")/../../.."
 export SIGHURT_CEF_PREFIX=${SIGHURT_CEF_PREFIX:-/data/sig-builds/deps/cef-150.0.22}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/data/sig-builds/targets/cef}

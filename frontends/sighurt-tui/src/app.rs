@@ -263,6 +263,18 @@ pub struct Options {
     pub open: Vec<OpenRequest>,
     /// Where to write the diagnostics as JSON.
     pub diagnostics: Option<PathBuf>,
+    /// The experience `sig` runs, built and checked once by the executable.
+    pub experience: sighurt_runtime::registry::Checked,
+}
+
+/// What the terminal checks a configuration against, running `experience`: for `sig
+/// --check-config`. Nothing starts.
+pub fn environment(experience: sighurt_runtime::registry::Checked) -> sighurt_core::Environment {
+    let mut registry = crate::engines::build();
+    registry.use_experience(experience);
+    let mut env = registry.environment(chrome_checks(), COLOR_NAMES);
+    env.frontend = FrontendKind::Terminal;
+    env
 }
 
 /// `{state_dir}/sighurt/tui.log` (or the data directory's, as for the session file), where the
@@ -750,6 +762,7 @@ impl App {
 
         let paths = Paths::from_env();
         let mut registry = crate::engines::build();
+        registry.use_experience(options.experience);
         let mut env = registry.environment(chrome_checks(), COLOR_NAMES);
         env.frontend = FrontendKind::Terminal;
         // A configuration file that can't be used stops sig before anything starts.
