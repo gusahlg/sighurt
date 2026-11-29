@@ -389,36 +389,34 @@ fn die(signal: i32) -> ! {
 }
 
 /// The terminal on stdout as it was before the first browser: its `termios` and file flags.
+/// Read and written with rustix's calls, as the terminal frontend does: the C library's
+/// `tcgetattr` and `tcsetattr` translate the speeds, and their round trip need not give the
+/// kernel back what it had.
 struct Terminal {
-    termios: libc::termios,
-    flags: libc::c_int,
+    termios: rustix::termios::Termios,
+    flags: rustix::fs::OFlags,
 }
 
 impl Terminal {
     fn save() -> Option<Self> {
-        // SAFETY: reads of stdout's state into a local value.
-        unsafe {
-            let mut termios: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(libc::STDOUT_FILENO, &mut termios) != 0 {
-                return None;
-            }
-            let flags = libc::fcntl(libc::STDOUT_FILENO, libc::F_GETFL);
-            (flags != -1).then_some(Self { termios, flags })
-        }
+        let stdout = std::io::stdout();
+        let termios = rustix::termios::tcgetattr(&stdout).ok()?;
+        let flags = rustix::fs::fcntl_getfl(&stdout).ok()?;
+        Some(Self { termios, flags })
     }
 
     /// Writes the terminal frontend's leave sequences, then puts the saved state back.
     fn restore(&self) {
+        use std::os::fd::AsFd;
+        let stdout = std::io::stdout();
         #[cfg(feature = "frontend-tui")]
-        // SAFETY: stdout stays open for the whole process.
-        sighurt_tui::term::leave(unsafe {
-            std::os::fd::BorrowedFd::borrow_raw(libc::STDOUT_FILENO)
-        });
-        // SAFETY: writes back what `save` read.
-        unsafe {
-            libc::tcsetattr(libc::STDOUT_FILENO, libc::TCSANOW, &self.termios);
-            libc::fcntl(libc::STDOUT_FILENO, libc::F_SETFL, self.flags);
-        }
+        sighurt_tui::term::leave(stdout.as_fd());
+        let _ = rustix::termios::tcsetattr(
+            &stdout,
+            rustix::termios::OptionalActions::Now,
+            &self.termios,
+        );
+        let _ = rustix::fs::fcntl_setfl(&stdout, self.flags);
     }
 }
 

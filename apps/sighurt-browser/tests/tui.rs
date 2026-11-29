@@ -4257,6 +4257,9 @@ fn supervised_sig_guards_against_a_crash_loop_and_gives_up_at_the_third() {
         image(got, 80, 22, 800, 440)
     });
     assert!(shown, "the page did not show\n{}", term.context());
+    // The session is saved a second after a change: wait for it, still well within 10 s.
+    let since = term.got.len();
+    term.wait(since, Duration::from_millis(1500), |_| false);
     let first = term.browser(None);
     // SAFETY: kill(2) on the browser.
     unsafe { libc::kill(first, libc::SIGSEGV) };

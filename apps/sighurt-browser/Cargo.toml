@@ -67,7 +67,8 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] 
 
 # The self-pipe for signals.
 [target.'cfg(unix)'.dependencies]
-rustix.workspace = true
+# termios and fs: the crash supervisor saves and restores the terminal's state.
+rustix = { workspace = true, features = ["termios", "fs"] }
 # SIGUSR1 (diagnostics), SIGTERM and SIGINT (a clean quit), each handled by writing to a pipe.
 signal-hook-registry = "1.4"
 libc = "0.2"
