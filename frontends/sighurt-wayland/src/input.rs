@@ -237,7 +237,7 @@ impl Xkb {
     /// it is an auto-repeat. Also returns whether the press may auto-repeat: presses that only
     /// advance or finish a composition don't.
     pub fn key(&mut self, code: u32, state: ButtonState, repeat: bool) -> (KeyEvent, bool) {
-        let keycode = xkb::Keycode::new(code + 8);
+        let keycode = xkb::Keycode::new(code.saturating_add(8));
         let sym = self.state.key_get_one_sym(keycode);
         let modifiers = self.modifiers();
         let consumed = self.mods_where(|index| {

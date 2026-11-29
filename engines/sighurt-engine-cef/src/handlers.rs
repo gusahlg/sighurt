@@ -38,7 +38,13 @@ type View = Arc<ViewShared>;
 /// Runs a callback body, turning a panic into the default answer: unwinding into CEF's C++
 /// would abort the browser.
 fn guard<R: Default>(body: impl FnOnce() -> R) -> R {
-    catch_unwind(AssertUnwindSafe(body)).unwrap_or_default()
+    guard_or(R::default(), body)
+}
+
+/// [`guard`] with the answer a panic gives: `1` for a handler whose default (0) would let
+/// Chromium go ahead with what a page started (a popup, a navigation), which refuses it.
+fn guard_or<R>(refused: R, body: impl FnOnce() -> R) -> R {
+    catch_unwind(AssertUnwindSafe(body)).unwrap_or(refused)
 }
 
 /// The handlers of one view, held by its client; their references are dropped with it.
@@ -445,7 +451,7 @@ unsafe extern "C" fn on_before_popup(
     _no_javascript_access: *mut i32,
 ) -> i32 {
     own!(browser, frame);
-    guard(|| {
+    guard_or(1, || {
         // SAFETY: as above. The popup is never created: the browser decides where the URL goes.
         // One the page opened on its own, with no click or key press of the user's behind it
         // (Chromium's transient activation, consumed by the popup it allows), is refused here,
@@ -807,7 +813,7 @@ unsafe extern "C" fn on_before_browse(
     is_redirect: i32,
 ) -> i32 {
     own!(browser);
-    guard(|| {
+    guard_or(1, || {
         // SAFETY: as above.
         let frame = Ref::adopt(frame);
         let request = Ref::adopt(request);
