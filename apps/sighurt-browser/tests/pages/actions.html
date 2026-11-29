@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>actions: copy</title>
+<!-- Selects a known paragraph at load; says what it selected and, with ?sneak, whether its own
+     navigator.clipboard.writeText from a timer (no click, no key) was refused, in its address. -->
+<style>body { font: 24px sans-serif; margin: 0; background: #fdfaf0; }
+#target { position: fixed; left: 20px; top: 60px; }</style>
+<p id="target">The quick brown fox jumps over the lazy dog 42</p>
+<script>
+  const say = (m) => history.replaceState(null, "", location.pathname + location.search + "#" + encodeURIComponent(m));
+  addEventListener("load", () => {
+    getSelection().selectAllChildren(document.getElementById("target"));
+    say("selected " + getSelection().toString());
+    if (new URLSearchParams(location.search).has("sneak")) {
+      setTimeout(() => {
+        if (!navigator.clipboard || !navigator.clipboard.writeText) return say("sneak none");
+        navigator.clipboard.writeText("sneaky page text").then(() => say("sneak done"), () => say("sneak refused"));
+      }, 1000);
+    }
+  });
+</script>

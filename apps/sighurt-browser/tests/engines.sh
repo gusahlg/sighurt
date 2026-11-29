@@ -85,6 +85,13 @@
 #           hides); Escape (unbound: the core's own) leaves both and the page sees it; a click
 #           enters again; tab.next leaves; f11 during it leaves both; a page asking at load is
 #           refused; in WPE, the window losing the keyboard (another workspace) leaves it
+#   actions  the browser actions, in Servo and in WPE: :page.copy puts the page's selection on the
+#           clipboard (read back with wl-paste) while a page's own writeText from a timer does
+#           not; :page.scroll down half, down 3, right, bottom and top move the page by the
+#           amounts the page reports; :page.reload revalidates and :page.reload hard doesn't
+#           in WPE (the server logs conditional requests), in Servo it shows the notice that it
+#           can't and reloads; a click on a mailto: link hands the address to xdg-open (a fake
+#           one first on sig's PATH) and a script's navigation to mailto: doesn't
 #
 # Exits with the number of failed checks.
 set -u
@@ -99,7 +106,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: engines.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo wasm cross settings links wpe showcase labels switch find fullscreen paste choose)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo wasm cross settings links wpe showcase labels switch find fullscreen paste choose actions)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (the demo engine's tests build it with other
   # features); this link keeps the binary these runs use. It is made under the same hold of the
@@ -1581,6 +1588,122 @@ CONF
   }
   choose_checks servo "$base/choose.html"
   choose_checks wpe "$lh/choose.html"
+  ;;
+
+actions)
+  lh=http://localhost:$(cat "$out/port")
+  cat >> "$out/config/sighurt/config.toml" <<CONF
+[routing.wpe]
+hosts = ["localhost"]
+CONF
+  # A fake xdg-open first on sig's PATH: it appends its argument to a file.
+  mkdir -p "$out/bin"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/xdg-open.log"\n' "$out" > "$out/bin/xdg-open"
+  chmod +x "$out/bin/xdg-open"
+  export PATH="$out/bin:$PATH"
+  # clip_is WANT SECONDS: the clipboard's text becomes WANT within SECONDS (or it is its last).
+  clip_is() {
+    local end=$((SECONDS + $2)) got
+    while :; do
+      got=$(timeout 3 wl-paste --no-newline 2>/dev/null)
+      [[ $got == "$1" || $SECONDS -ge $end ]] && break
+      sleep 0.3
+    done
+    answer "$([[ $got == "$1" ]]; echo $?)" "clipboard: '$got'"
+  }
+  # pos: "x y innerHeight maxY" as scroll.html says them.
+  pos() { python3 "$probe" session "$session" "True, ' '.join(url(1).split('#')[1].split(','))" | cut -c3-; }
+  # moved EXPR: waits for EXPR over p (the page's four numbers).
+  moved() { sess 10 "(lambda p: ($1, p))(list(map(int, url(1).split('#')[1].split(','))))"; }
+  actions_checks() {
+    local engine=$1 b=$2 want='The quick brown fox jumps over the lazy dog 42' x y ih maxy y0
+    rm -f "$session" "$out/xdg-open.log"
+    step "$engine: actions.html?sneak, with another text on the clipboard"
+    wl-copy -n 'seed text'
+    sleep 0.3
+    start_sig "$b/actions.html?sneak"
+    check "$engine: actions.html opens in $engine" "$(sess 30 "url(1).startswith('$b/actions.html?sneak#') and seg(1)['engine']=='$engine', (seg(1)['engine'], url(1))")"
+    check "$engine: the page selected its paragraph" "$(sess 10 "'selected The quick brown fox' in url(1), url(1)")"
+    check "$engine: the page's writeText from a timer ended (refused, absent or done)" \
+      "$(sess 10 "'#sneak' in url(1), url(1)")"
+    sleep 1
+    check "$engine: that writeText without a click left the clipboard alone" "$(clip_is 'seed text' 1)"
+    open ":page.copy"
+    check "$engine: :page.copy puts exactly the selection on the clipboard" "$(clip_is "$want" 6)"
+    shot "$engine-01-copy"
+
+    step "$engine: scroll.html"
+    open "$b/scroll.html"
+    check "$engine: scroll.html opens" "$(sess 15 "url(1).startswith('$b/scroll.html#'), url(1)")"
+    sleep 1
+    click 600 $((chrome_h + 400))
+    read -r x y ih maxy <<< "$(pos)"
+    info "$engine: at rest: x=$x y=$y innerHeight=$ih maxY=$maxy"
+    open ":page.scroll down half"
+    sleep 1
+    read -r x y ih maxy <<< "$(pos)"
+    check "$engine: scroll down half moves between 30 % and 70 % of the viewport ($ih)" \
+      "$(answer "$([[ $y -ge $((ih * 30 / 100)) && $y -le $((ih * 70 / 100)) ]]; echo $?)" "scrollY=$y of innerHeight=$ih")"
+    y0=$y
+    open ":page.scroll down 3"
+    check "$engine: scroll down 3 moves further down" "$(moved "p[1] > $y0")"
+    open ":page.scroll right"
+    check "$engine: scroll right moves scrollX > 0" "$(moved "p[0] > 0")"
+    open ":page.scroll bottom"
+    check "$engine: scroll bottom reaches the bottom" "$(moved "p[3] > 0 and p[1] >= p[3] - 2")"
+    open ":page.scroll top"
+    check "$engine: scroll top returns to 0" "$(moved "p[1] == 0")"
+    shot "$engine-02-scrolled"
+
+    step "$engine: cached.html reloads"
+    open "$b/cached.html"
+    sleep 1.5
+    local u c u2 c2
+    u=$(served /cached.html); c=$(grep -c ' GET /cached.html conditional$' "$out/server.log")
+    info "$engine: after the load: $u unconditional, $c conditional requests (all engines so far)"
+    open ":page.reload"
+    sleep 1.5
+    u2=$(served /cached.html); c2=$(grep -c ' GET /cached.html conditional$' "$out/server.log")
+    info "$engine: after :page.reload: $((u2 - u)) unconditional, $((c2 - c)) conditional"
+    if [[ $engine == wpe ]]; then
+      check "wpe: :page.reload makes a conditional request" "$(answer "$([[ $((c2 - c)) == 1 && $u2 == "$u" ]]; echo $?)" "unconditional +$((u2 - u)), conditional +$((c2 - c))")"
+    fi
+    u=$u2 c=$c2
+    open ":page.reload hard"
+    if [[ $engine == servo ]]; then
+      check "servo: :page.reload hard shows a notice (it can't reload past its cache)" "$(dg 5 "d['status']=='notice', d['status']")"
+    fi
+    sleep 1.5
+    u2=$(served /cached.html); c2=$(grep -c ' GET /cached.html conditional$' "$out/server.log")
+    info "$engine: after :page.reload hard: $((u2 - u)) unconditional, $((c2 - c)) conditional"
+    if [[ $engine == wpe ]]; then
+      check "wpe: :page.reload hard makes an unconditional request" "$(answer "$([[ $((u2 - u)) == 1 && $c2 == "$c" ]]; echo $?)" "unconditional +$((u2 - u)), conditional +$((c2 - c))")"
+    else
+      check "servo: :page.reload hard reloads (a request reaches the server)" "$(answer "$([[ $((u2 - u + c2 - c)) -ge 1 ]]; echo $?)" "unconditional +$((u2 - u)), conditional +$((c2 - c))")"
+    fi
+
+    step "$engine: mailto.html?auto, no click"
+    open "$b/mailto.html?auto"
+    check "$engine: mailto.html?auto opens" "$(sess 15 "url(1).startswith('$b/mailto.html?auto'), url(1)")"
+    check "$engine: a notice shows when the page navigates to mailto: itself" "$(dg 8 "d['status']=='notice', d['status']")"
+    sleep 2
+    check "$engine: that navigation did not reach xdg-open" \
+      "$(answer "$([[ ! -s $out/xdg-open.log ]]; echo $?)" "xdg-open.log: $(cat "$out/xdg-open.log" 2>/dev/null)")"
+    step "$engine: a click on the mailto: link"
+    open "$b/mailto.html"
+    check "$engine: mailto.html opens" "$(sess 15 "url(1)=='$b/mailto.html#load', url(1)")"
+    sleep 1
+    click 100 $((chrome_h + 130))
+    for _ in $(seq 20); do [[ -s $out/xdg-open.log ]] && break; sleep 0.25; done
+    check "$engine: the click hands mailto:someone@example.com to xdg-open" \
+      "$(answer "$([[ $(cat "$out/xdg-open.log" 2>/dev/null) == 'mailto:someone@example.com' ]]; echo $?)" "xdg-open.log: $(cat "$out/xdg-open.log" 2>/dev/null)")"
+    shot "$engine-03-mailto"
+    key -M ctrl q -m ctrl
+    wait_sig; code=$?
+    check "$engine: ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
+  }
+  actions_checks servo "$base"
+  actions_checks wpe "$lh"
   ;;
 
 switch)
