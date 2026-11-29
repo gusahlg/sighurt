@@ -26,6 +26,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::ids::{DocumentGeneration, PtySession, RequestId, ViewId};
+use crate::prompt::{Answer, Question};
 
 /// A view asking for a privileged service.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -112,6 +113,10 @@ pub enum Service {
     /// Use a sensitive capability. Answered with [`ServiceReply::Done`] when granted; any
     /// error means not granted.
     Permission(Permission),
+    /// Ask the user something: a JavaScript dialog, a `<select>`'s options, HTTP
+    /// authentication. Answered with [`ServiceReply::Answer`], or [`ServiceError::Cancelled`]
+    /// when it ended without the user's answer ([`Question`] says what that means for each).
+    Ask(Question),
     /// What only Sighurt's own pages (`sig://help`, `sig://config`, `sig://terminal`) may ask
     /// for. The core grants it from its own record of which page the view is, fixed when the
     /// view opened, and that page's [`PageGrant`]s; never from the request's `origin` or a URL
@@ -381,6 +386,8 @@ pub enum ServiceReply {
     Paste(Pasted),
     /// Text an internal page asked for ([`PageRequest`]).
     Text(String),
+    /// The user's answer to [`Service::Ask`].
+    Answer(Answer),
     /// The terminal an internal page started runs ([`PageRequest::PtyOpen`]): its session.
     Pty(PtySession),
     /// The program of an answered [`PageRequest::PtyOpen`] has ended and was reaped: its exit

@@ -489,21 +489,6 @@ impl<F: Frontend> Session<F> {
                 self.services().cancel(frontend, request);
                 self.ptys.cancel(request);
             }
-            Effect::Prompt {
-                request,
-                origin,
-                permission,
-                ..
-            } => {
-                let who = origin.unwrap_or_else(|| "A page".into());
-                frontend.notice(format!(
-                    "{who} asked for {permission:?}; sig can't ask you yet, so it was refused."
-                ));
-                self.queue.push_back(BrowserEvent::PermissionAnswered {
-                    request,
-                    allow: false,
-                });
-            }
             Effect::SiteData { engine, request } => self.site_data(engine.as_deref(), request),
             Effect::ClipboardWrite(text) => {
                 if text.len() > crate::services::MAX_CLIPBOARD {

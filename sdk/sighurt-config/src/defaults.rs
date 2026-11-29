@@ -64,7 +64,9 @@ pub fn experience() -> Experience {
         .bind("K", "tab.previous")
         .bind("H", "page.back")
         .bind("L", "page.forward")
-        .bind("r", "page.reload");
+        .bind("r", "page.reload")
+        // The tabs as a list to choose from: typing filters it.
+        .bind("b", "tab.pick");
     keys.tables(["normal", "line"])
         .bind("ctrl-r", "page.reload")
         .bind("f11", "browser.fullscreen");

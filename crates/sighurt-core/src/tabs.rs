@@ -241,6 +241,8 @@ pub struct View {
     /// Its engine said an element is fullscreen and has not been told to leave it since
     /// (`ExitFullscreen`), nor said it left.
     pub(crate) fullscreen: bool,
+    /// The dialogs its document opened: the prompt's loop guard.
+    pub(crate) dialogs: crate::state::Dialogs,
 }
 
 impl View {
@@ -275,6 +277,7 @@ impl View {
             find: None,
             visit: None,
             fullscreen: false,
+            dialogs: Default::default(),
         }
     }
 

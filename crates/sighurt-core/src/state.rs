@@ -33,7 +33,7 @@
 //!   [`crate::fullscreen`]);
 //! - what its own calls and services produced: [`BrowserEvent::OpenFailed`],
 //!   [`BrowserEvent::CommandFailed`], [`BrowserEvent::FindResult`], [`BrowserEvent::ServiceDone`],
-//!   [`BrowserEvent::ChoiceRejected`], [`BrowserEvent::PermissionAnswered`],
+//!   [`BrowserEvent::ChoiceRejected`], [`BrowserEvent::PromptText`], [`BrowserEvent::PromptPick`],
 //!   [`BrowserEvent::ConfigReloaded`],
 //!   [`BrowserEvent::VisitsForgotten`].
 //!
@@ -95,7 +95,10 @@ use sighurt_api::events::{
     Cursor, EngineEvent, HistoryEffect, NavigationError, OpenDisposition, PasteOutcome,
     SiteDataOutcome,
 };
-use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, SeatId, TabId, ViewId};
+use sighurt_api::ids::{
+    DocumentGeneration, NavigationId, PromptId, RequestId, SeatId, TabId, ViewId,
+};
+use sighurt_api::prompt::Secret;
 use sighurt_api::input::{
     ButtonState, FocusEvent, InputEvent, InputKind, Key, KeyCode, KeyEvent, KeyboardFocus,
     PointerButton, PointerEvent, ScrollDelta, TextInputState,
@@ -103,7 +106,7 @@ use sighurt_api::input::{
 use sighurt_api::keymap::{Browser, KeyBinding, KeyContext, Keys, TabInfo};
 use sighurt_api::semantic::SemanticAction;
 use sighurt_api::services::{
-    PageGrant, PageRequest, Pasted, PastedFile, Permission, PickMode, PtyProgram, Service,
+    PageGrant, PageRequest, Pasted, PastedFile, PickMode, PtyProgram, Service,
     ServiceError, ServiceReply, ServiceRequest, ServiceResult,
 };
 use sighurt_api::settings::Table;
@@ -111,6 +114,10 @@ use sighurt_api::ui::Interface;
 use url::Url;
 
 use crate::config::{Config, ConfigError, EngineSettings, Storage};
+
+mod prompt;
+pub(crate) use prompt::Dialogs;
+pub use prompt::{DIALOG_WINDOW, MAX_DIALOGS, MAX_QUEUED};
 use crate::fullscreen::Fullscreen;
 use crate::keys::{KeyOutcome, KeyState};
 use crate::navigation::{
@@ -380,12 +387,21 @@ pub enum BrowserEvent {
         /// Why it is no good, for the user.
         reason: String,
     },
-    /// The user answered a permission prompt ([`Effect::Prompt`]).
-    PermissionAnswered {
-        /// The request the prompt was for.
-        request: RequestId,
-        /// Whether the user allowed it.
-        allow: bool,
+    /// The input of prompt `prompt` ([`BrowserState::prompt`]) holds `text` now: the chrome
+    /// reports each edit. Ignored unless that prompt is open.
+    PromptText {
+        /// The prompt it was typed for.
+        prompt: PromptId,
+        /// What the input holds; perhaps a password.
+        text: Secret,
+    },
+    /// A click on the choice shown at `choice` of prompt `prompt`: it is selected and accepted.
+    /// Ignored unless that prompt is open.
+    PromptPick {
+        /// The prompt it was shown in.
+        prompt: PromptId,
+        /// Its index among the prompt's choices shown.
+        choice: usize,
     },
     /// The configuration file was read again and parsed ([`Config::parse`]). An error keeps
     /// the configuration in use.
@@ -515,18 +531,6 @@ pub enum Effect {
     /// Stop working on `request` and don't report it: its page withdrew it or is gone. Dismiss
     /// its prompt if one shows.
     CancelService(RequestId),
-    /// Ask the user whether the page in `tab` may use `permission`, and report the answer with
-    /// [`BrowserEvent::PermissionAnswered`].
-    Prompt {
-        /// The request.
-        request: RequestId,
-        /// The tab that asks.
-        tab: TabId,
-        /// Who asks, as its engine defines it.
-        origin: Option<String>,
-        /// What it asks for.
-        permission: Permission,
-    },
     /// List or forget site data ([`EngineRuntime::site_data`](sighurt_api::engine::EngineRuntime::site_data)).
     /// `engine` is `None` to ask every engine that keeps any kind, or one engine's name. The
     /// runtime starts an engine that has not started. The outcome comes back as
@@ -683,6 +687,10 @@ pub struct BrowserState {
     ptys: Ptys,
     /// The file chooser the page shown has open, if any ([`Choice`]).
     choice: Option<Choice>,
+    /// The question open to the user, if any ([`prompt`]).
+    prompt: Option<prompt::Open>,
+    /// Questions of the open prompt's document waiting behind it.
+    asking: VecDeque<prompt::Queued>,
     /// The views that may be visible or focused (a superset; [`Self::settle_engines`] keeps it):
     /// only these can need hiding or blurring, so settling does not visit every view of every
     /// background tab.
@@ -753,6 +761,11 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
         BrowserEvent::ChromePagePress if state.chrome_page_shown() => state.release_input(),
         BrowserEvent::ChromePagePress => {}
         BrowserEvent::Focus(focus) => {
+            // The chrome gave the page the keyboard: a way out of the prompt.
+            if focus == KeyboardFocus::Page {
+                state.focus = focus;
+                state.end_prompt(&mut fx);
+            }
             state.focus = focus;
             state.line_moved();
             fx.chrome = true;
@@ -820,8 +833,9 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
             path,
             reason,
         } => state.choice_rejected(request, &path, reason, &mut fx),
-        BrowserEvent::PermissionAnswered { request, allow } => {
-            state.permission_answered(request, allow, &mut fx)
+        BrowserEvent::PromptText { prompt, text } => state.prompt_text(prompt, text, &mut fx),
+        BrowserEvent::PromptPick { prompt, choice } => {
+            state.prompt_pick(prompt, choice, &mut fx)
         }
         BrowserEvent::ConfigReloaded(Ok(config)) => state.reconfigure(*config, &mut fx),
         BrowserEvent::ConfigReloaded(Err(error)) => fx.push(Effect::Notice {
@@ -838,6 +852,7 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
     }
     state.settle(&mut fx);
     if fx.quit {
+        state.end_prompt(&mut fx);
         // Quitting ends the terminals' programs, as closing their tabs would.
         for request in state.ptys.close(|_| true) {
             fx.push(Effect::CancelService(request));
@@ -1260,6 +1275,8 @@ impl BrowserState {
             pressed: HashMap::new(),
             ptys: Ptys::default(),
             choice: None,
+            prompt: None,
+            asking: VecDeque::new(),
             engaged: BTreeSet::new(),
         }
     }
@@ -2952,6 +2969,7 @@ impl BrowserState {
         let v = self.views.get_mut(&view).expect("checked above");
         let allowed = match permissions::requirement(&service) {
             Requirement::Refused => false,
+            Requirement::Ask => true,
             Requirement::Activation { consume: true } => {
                 permissions::take_activation(&mut v.activation, at)
             }
@@ -2973,20 +2991,10 @@ impl BrowserState {
                     (Some(true), _) if known => fx.push(answer(view, id, Ok(ServiceReply::Done))),
                     (Some(false), _) | (_, true) => fx.push(refuse(ServiceError::Denied)),
                     (Some(true) | None, false) => {
-                        fx.push(Effect::Prompt {
-                            request: id,
-                            tab: self.tabs[tab].id,
-                            origin: origin.clone(),
-                            permission,
-                        });
-                        let pending = Pending {
-                            view,
-                            document,
-                            origin,
-                            prompt: Some(permission),
-                            paste: None,
-                        };
+                        let asked = prompt::Asked::Permission(permission);
+                        let pending = prompt::pending((view, document), origin.clone(), &asked);
                         self.requests.insert(id, pending);
+                        self.ask((id, view, document), origin.as_deref(), asked, at, fx);
                     }
                 }
                 return;
@@ -3016,6 +3024,12 @@ impl BrowserState {
         }
         if let Service::PickFiles { mode, .. } = service {
             return self.choose_requested((id, view, document, origin), tab, mode, fx);
+        }
+        if let Service::Ask(question) = service {
+            let asked = prompt::Asked::Question(question);
+            let pending = prompt::pending((view, document), origin.clone(), &asked);
+            self.requests.insert(id, pending);
+            return self.ask((id, view, document), origin.as_deref(), asked, at, fx);
         }
         if let Service::Page(PageRequest::PtyOpen { program, .. }) = service {
             let state = PtyState::Opening;
@@ -3540,7 +3554,10 @@ impl BrowserState {
             self.key_ran(&command, origin, at);
             match command {
                 // A repeat sends a repeat, so the page can tell it from a press.
-                Command::PageSendKey(sent) => self.send_key(&sent, key.repeat, fx),
+                Command::PageSendKey(sent) => {
+                    self.end_prompt(fx);
+                    self.send_key(&sent, key.repeat, fx)
+                }
                 command => self.run_command(command, fx),
             }
             if between {
@@ -3790,6 +3807,7 @@ impl BrowserState {
             }) => {
                 self.release_input();
                 self.cancel_choice(fx);
+                self.end_prompt(fx);
                 let v = self.views.get_mut(&view).expect("shown");
                 v.activated(at, v.status.clone());
                 self.launch_activated(view, at);
@@ -3830,7 +3848,8 @@ impl BrowserState {
         // Servo hides the chooser (and so cancels the request) when its input is blurred.
         let focused = self
             .focused_view()
-            .or_else(|| self.pending_choice().map(|choice| choice.view));
+            .or_else(|| self.pending_choice().map(|choice| choice.view))
+            .or_else(|| self.prompt_view().filter(|&view| shown == Some(view)));
         // Blur and hide first, so two views never have the keyboard at once.
         let views = &mut self.views;
         self.engaged.retain(|id| {
@@ -3878,6 +3897,7 @@ impl BrowserState {
     /// keymap indicator redraws the chrome.
     fn settle(&mut self, fx: &mut Fx) {
         self.settle_choice(fx);
+        self.settle_prompt(fx);
         self.settle_fullscreen(fx);
         self.settle_ptys(fx);
         self.settle_engines(fx);

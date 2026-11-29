@@ -12,6 +12,7 @@ use sighurt_api::events::{
 };
 use sighurt_api::geometry::{SurfacePoint, SurfaceRect};
 use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, SeatId, TabId, ViewId};
+use sighurt_api::prompt::{Answer, Asker, Question, Secret, SelectOption};
 use sighurt_api::input::{
     ButtonState, FocusEvent, InputEvent, InputKind, Key, KeyCode, KeyEvent, KeyboardFocus,
     Modifiers, PointerButton, PointerEvent, ScrollDelta, TextInputEvent, TextInputState,
@@ -1826,25 +1827,19 @@ fn a_closed_tab_ignores_late_events() {
     b.apply(command("tab.select 2"));
     let view = b.shown();
     let document = b.document(view);
-    let (request, effects) = b.request(view, Service::Permission(Permission::Camera));
-    assert!(effects.iter().any(|e| matches!(e, Effect::Prompt { .. })));
-    // Closing the tab closes its view and drops what it asked for.
+    let (request, _) = b.request(view, Service::Permission(Permission::Camera));
+    let prompt = b.state.prompt().expect("a prompt").id;
+    // Closing the tab ends the prompt first, refusing what it asked for, and closes its view.
     let effects = b.update(command("tab.close"));
     assert_eq!(closed(&effects), [view]);
-    assert!(effects.contains(&Effect::CancelService(request)));
+    assert_eq!(answers(&effects, view), [(request, Err(ServiceError::Denied))]);
     let before: Vec<_> = b.state.tabs().map(|t| format!("{t:?}")).collect();
     // Everything the view says from now on is late, its closure included.
     for event in every_event(view, document) {
         let effects = b.engine(event.clone());
         assert_eq!(effects, [], "{event:?}");
     }
-    assert_eq!(
-        b.update(BrowserEvent::PermissionAnswered {
-            request,
-            allow: true
-        }),
-        []
-    );
+    assert_eq!(b.update(BrowserEvent::PromptPick { prompt, choice: 0 }), []);
     let done = BrowserEvent::ServiceDone {
         request,
         result: Ok(ServiceReply::Done),
@@ -1900,17 +1895,11 @@ fn permissions_belong_to_one_document() {
     let mut b = Harness::start("", &["https://a.test/"]);
     let view = b.shown();
     let (request, effects) = b.request(view, Service::Permission(Permission::Camera));
-    let prompt = Effect::Prompt {
-        request,
-        tab: b.active().id,
-        origin: Some("https://a.test".into()),
-        permission: Permission::Camera,
-    };
-    assert_eq!(effects, [prompt]);
-    let effects = b.update(BrowserEvent::PermissionAnswered {
-        request,
-        allow: true,
-    });
+    assert_eq!(answers(&effects, view), []);
+    let prompt = b.state.prompt().expect("a prompt");
+    assert_eq!(prompt.asker, Asker::Page("a.test".into()));
+    assert_eq!(prompt.message, "wants to use your camera");
+    let effects = allow(&mut b);
     assert_eq!(answers(&effects, view), [(request, Ok(ServiceReply::Done))]);
     // The same document asks again: it has it.
     let (again, effects) = b.request(view, Service::Permission(Permission::Camera));
@@ -1922,7 +1911,14 @@ fn permissions_belong_to_one_document() {
     // A new document, even of the same origin, starts without it.
     b.apply(command("page.open https://a.test/other"));
     let (_, effects) = b.request(view, Service::Permission(Permission::Camera));
-    assert!(matches!(effects[..], [Effect::Prompt { .. }]));
+    assert_eq!(answers(&effects, view), []);
+    assert!(b.state.prompt().is_some());
+}
+
+/// Allow the permission prompt open: Allow is the first choice, Refuse the one selected.
+fn allow(b: &mut Harness) -> Vec<Effect> {
+    b.apply(command("prompt.previous"));
+    b.apply(command("prompt.accept"))
 }
 
 #[test]
@@ -1942,22 +1938,17 @@ fn a_request_without_an_origin_is_always_asked_about() {
         (id, b.engine(EngineEvent::ServiceRequested(request)))
     };
     let (first, effects) = ask(&mut b);
-    assert!(matches!(effects[..], [Effect::Prompt { origin: None, .. }]));
+    assert_eq!(answers(&effects, view), []);
+    let opened = b.state.prompt().expect("a prompt").id;
     let (second, _) = ask(&mut b);
-    let effects = b.update(BrowserEvent::PermissionAnswered {
-        request: first,
-        allow: true,
-    });
-    // The grant covers the request answered, not the other one waiting, nor a later one.
+    let effects = allow(&mut b);
+    // The grant covers the request answered, not the other one waiting, which is asked next,
+    // nor a later one.
     assert_eq!(answers(&effects, view), [(first, Ok(ServiceReply::Done))]);
     assert!(!effects.contains(&Effect::CancelService(second)));
-    let (_, effects) = ask(&mut b);
-    assert!(matches!(effects[..], [Effect::Prompt { .. }]));
+    assert_ne!(b.state.prompt().expect("the second").id, opened);
     // A refusal holds for the document, and for the page's origin in the tab.
-    let effects = b.update(BrowserEvent::PermissionAnswered {
-        request: second,
-        allow: false,
-    });
+    let effects = b.apply(command("prompt.cancel"));
     assert!(answers(&effects, view).contains(&(second, Err(ServiceError::Denied))));
     let (_, effects) = ask(&mut b);
     assert!(matches!(
@@ -1977,24 +1968,17 @@ fn an_answer_for_a_replaced_document_is_dropped() {
     let mut b = Harness::start("", &["https://a.test/"]);
     let view = b.shown();
     let (request, _) = b.request(view, Service::Permission(Permission::Geolocation));
-    // The page navigates while the prompt shows: the request is cancelled, both ways.
+    // The user navigates while the prompt shows: the command ends the prompt first, and the
+    // request is refused (not remembered).
     let effects = b.apply(command("page.open https://b.test/"));
-    assert!(effects.contains(&Effect::CancelService(request)));
-    assert_eq!(
-        answers(&effects, view),
-        [(request, Err(ServiceError::Cancelled))]
-    );
-    // The user answers the prompt anyway: it applies to nothing.
-    let effects = b.update(BrowserEvent::PermissionAnswered {
-        request,
-        allow: true,
-    });
-    assert_eq!(effects, []);
+    assert_eq!(answers(&effects, view), [(request, Err(ServiceError::Denied))]);
+    // The prompt went with it: accepting answers nothing.
+    assert!(b.state.prompt().is_none());
+    let effects = b.apply(command("prompt.accept"));
+    assert_eq!(answers(&effects, view), []);
     let (_, effects) = b.request(view, Service::Permission(Permission::Geolocation));
-    assert!(
-        matches!(effects[..], [Effect::Prompt { .. }]),
-        "not granted: {effects:?}"
-    );
+    assert_eq!(answers(&effects, view), [], "not granted: {effects:?}");
+    assert!(b.state.prompt().is_some());
     // A request made for a document that is already gone is cancelled.
     let stale = ServiceRequest {
         id: RequestId::next(),
@@ -2017,13 +2001,11 @@ fn a_refusal_is_remembered_for_the_origin() {
     let view = b.shown();
     let (first, _) = b.request(view, Service::Permission(Permission::Microphone));
     let (second, effects) = b.request(view, Service::Permission(Permission::Microphone));
-    assert!(matches!(effects[..], [Effect::Prompt { .. }]));
-    let effects = b.update(BrowserEvent::PermissionAnswered {
-        request: first,
-        allow: false,
-    });
+    assert_eq!(answers(&effects, view), [], "queued behind the first");
+    let effects = b.apply(command("prompt.accept"));
     // One answer settles both requests of the document; the other prompt goes away.
     assert!(effects.contains(&Effect::CancelService(second)));
+    assert!(b.state.prompt().is_none());
     let denied: Vec<_> = answers(&effects, view)
         .into_iter()
         .map(|(id, _)| id)
@@ -2100,7 +2082,7 @@ fn services_need_activation_and_fail_closed() {
         answers(&effects, view)[..],
         [(_, Err(ServiceError::Denied))]
     ));
-    // A page can't queue requests without end.
+    // A page can't queue requests without end: past the prompt's queue they are dismissed.
     let mut last = Vec::new();
     for _ in 0..20 {
         last = b
@@ -2109,7 +2091,7 @@ fn services_need_activation_and_fail_closed() {
     }
     assert!(matches!(
         answers(&last, view)[..],
-        [(_, Err(ServiceError::Denied))]
+        [(_, Err(ServiceError::Cancelled))]
     ));
 }
 
@@ -5473,4 +5455,373 @@ fn a_paste_while_a_file_choice_holds_the_line_carries_no_files() {
     assert_eq!(b.state.focus(), KeyboardFocus::Chrome);
     let (_, effects) = b.request(view, paste(MAX_PASTE));
     assert_ne!(paste_granted(&effects).map(|(files, _)| files), Some(true));
+}
+
+// ── The prompt ──────────────────────────────────────────────────────────────────────────────
+
+fn ask(b: &mut Harness, view: ViewId, question: Question) -> (RequestId, Vec<Effect>) {
+    b.request(view, Service::Ask(question))
+}
+
+fn confirm(message: &str) -> Question {
+    Question::Confirm {
+        message: message.into(),
+    }
+}
+
+fn reply(answer: Answer) -> Result<ServiceReply, ServiceError> {
+    Ok(ServiceReply::Answer(answer))
+}
+
+fn focuses(effects: &[Effect]) -> Vec<KeyboardFocus> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Focus(focus) => Some(*focus),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_confirm_takes_the_keyboard_and_its_answers_reach_the_page_once() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let (request, effects) = ask(&mut b, view, confirm("Delete it?"));
+    assert_eq!(answers(&effects, view), [], "held for the user");
+    assert_eq!(focuses(&effects), [KeyboardFocus::Chrome]);
+    assert_eq!(b.state.focus(), KeyboardFocus::Chrome);
+    let prompt = b.state.prompt().expect("open");
+    assert_eq!(prompt.asker, Asker::Page("a.test".into()));
+    assert_eq!(prompt.title, "Confirm");
+    assert_eq!(prompt.message, "Delete it?");
+    let labels: Vec<_> = prompt.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["OK", "Cancel"]);
+    assert_eq!(prompt.selected, Some(0));
+    // The page keeps its focus in its engine while the chrome has the keyboard.
+    assert!(!commands(&effects, view).contains(&&EngineCommand::SetFocus(false)));
+    // Cancel, selected, and accepted.
+    b.apply(command("prompt.next"));
+    assert_eq!(b.state.prompt().unwrap().selected, Some(1));
+    let effects = b.apply(command("prompt.accept"));
+    assert_eq!(answers(&effects, view), [(request, reply(Answer::No))]);
+    assert_eq!(focuses(&effects), [KeyboardFocus::Page]);
+    assert!(b.state.prompt().is_none());
+    // Nothing is answered twice.
+    let effects = b.apply(command("prompt.accept"));
+    assert_eq!(answers(&effects, view), []);
+    assert_eq!(notices(&effects), ["No question is open."]);
+}
+
+#[test]
+fn each_dialog_has_its_answers_and_escape_answers() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let cases = [
+        (Question::Alert { message: "Hi".into() }, "prompt.accept", Answer::Yes),
+        (Question::Alert { message: "Hi".into() }, "prompt.cancel", Answer::Yes),
+        (confirm("Sure?"), "prompt.accept", Answer::Yes),
+        (confirm("Sure?"), "prompt.cancel", Answer::No),
+        (
+            Question::Text { message: "Name?".into(), default: "x".into() },
+            "prompt.cancel",
+            Answer::No,
+        ),
+        (Question::Leave { message: String::new() }, "prompt.accept", Answer::Yes),
+        (Question::Leave { message: String::new() }, "prompt.cancel", Answer::No),
+    ];
+    for (question, how, expected) in cases {
+        // Each its own document, so the loop guard counts nothing.
+        b.apply(command("page.reload"));
+        let (request, _) = ask(&mut b, view, question.clone());
+        let effects = b.apply(command(how));
+        assert_eq!(answers(&effects, view), [(request, reply(expected))], "{question:?} {how}");
+    }
+}
+
+#[test]
+fn a_text_prompt_starts_with_its_default_and_answers_what_was_typed() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let question = Question::Text { message: "Name?".into(), default: "Ann".into() };
+    let (request, _) = ask(&mut b, view, question);
+    let prompt = b.state.prompt().unwrap();
+    assert_eq!(prompt.input.as_ref().unwrap().initial, "Ann");
+    assert!(!prompt.input.as_ref().unwrap().secret);
+    // An edit for another prompt does nothing; one for this prompt is the text.
+    let stale = sighurt_api::ids::PromptId::next();
+    b.apply(BrowserEvent::PromptText { prompt: stale, text: Secret::new("no".into()) });
+    b.apply(BrowserEvent::PromptText { prompt: prompt.id, text: Secret::new("Bo".into()) });
+    let effects = b.apply(command("prompt.accept"));
+    assert_eq!(answers(&effects, view), [(request, reply(Answer::Text("Bo".into())))]);
+}
+
+#[test]
+fn a_select_answers_the_option_and_filters_a_long_list() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let option = |label: &str, disabled| SelectOption {
+        label: label.into(),
+        group: None,
+        disabled,
+    };
+    let short = Question::Select {
+        options: vec![option("Red", false), option("Green", true), option("Blue", false)],
+        selected: Some(0),
+    };
+    let (request, _) = ask(&mut b, view, short);
+    let prompt = b.state.prompt().unwrap();
+    assert!(!prompt.filters && prompt.input.is_none());
+    // The disabled option is skipped.
+    b.apply(command("prompt.next"));
+    assert_eq!(b.state.prompt().unwrap().selected, Some(2));
+    let effects = b.apply(command("prompt.accept"));
+    assert_eq!(answers(&effects, view), [(request, reply(Answer::Choice(2)))]);
+    // A long one filters by what is typed, and answers the option's index in the page.
+    let names: Vec<String> = (0..30).map(|i| format!("Country {i}")).collect();
+    let long = Question::Select {
+        options: names.iter().map(|n| option(n, false)).collect(),
+        selected: None,
+    };
+    let (request, _) = ask(&mut b, view, long);
+    let id = b.state.prompt().unwrap().id;
+    b.apply(BrowserEvent::PromptText { prompt: id, text: Secret::new("country 2".into()) });
+    let prompt = b.state.prompt().unwrap();
+    assert!(prompt.filters);
+    assert_eq!(prompt.total, 30);
+    // "Country 2" and "Country 20" to "Country 29".
+    assert_eq!(prompt.choices.len(), 11);
+    // A click on the second one shown.
+    let effects = b.apply(BrowserEvent::PromptPick { prompt: id, choice: 1 });
+    assert_eq!(answers(&effects, view), [(request, reply(Answer::Choice(20)))]);
+}
+
+#[test]
+fn credentials_ask_the_user_name_then_a_secret_password() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let question = Question::Credentials {
+        host: "a.test".into(),
+        realm: Some("Staff".into()),
+        proxy: false,
+    };
+    let (request, _) = ask(&mut b, view, question);
+    let first = b.state.prompt().unwrap();
+    assert!(!first.input.as_ref().unwrap().secret);
+    assert_eq!(first.message, "The server says: Staff");
+    b.apply(BrowserEvent::PromptText { prompt: first.id, text: Secret::new("ann".into()) });
+    let effects = b.apply(command("prompt.accept"));
+    assert_eq!(answers(&effects, view), []);
+    let second = b.state.prompt().unwrap();
+    assert_ne!(second.id, first.id, "the password is a prompt of its own");
+    assert!(second.input.as_ref().unwrap().secret);
+    assert_eq!(second.input.as_ref().unwrap().initial, "");
+    b.apply(BrowserEvent::PromptText { prompt: second.id, text: Secret::new("pw".into()) });
+    assert!(!format!("{:?}", b.state.prompt()).contains("pw\""));
+    let effects = b.apply(command("prompt.accept"));
+    let expected = Answer::Credentials { user: "ann".into(), password: Secret::new("pw".into()) };
+    assert_eq!(answers(&effects, view), [(request, reply(expected))]);
+}
+
+#[test]
+fn a_page_not_in_front_or_without_the_keyboard_is_dismissed_at_once() {
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/"]);
+    b.apply(command("tab.select 1"));
+    let back = b.tab(1);
+    let Content::View(behind) = back.content else { panic!() };
+    // A background tab: cancelled, with one notice for its document.
+    let (request, effects) = ask(&mut b, behind, confirm("?"));
+    assert_eq!(answers(&effects, behind), [(request, Err(ServiceError::Cancelled))]);
+    assert_eq!(notices(&effects).len(), 1);
+    let (_, effects) = ask(&mut b, behind, confirm("?"));
+    assert_eq!(notices(&effects).len(), 0, "told once");
+    assert!(b.state.prompt().is_none());
+    // The page in front while the user types in the line: cancelled too.
+    let view = b.shown();
+    b.apply(command("location.focus"));
+    let (request, _) = ask(&mut b, view, confirm("?"));
+    assert!(b.state.prompt().is_none());
+    let _ = request;
+    b.apply(BrowserEvent::Focus(KeyboardFocus::Page));
+    // A window without the keyboard: cancelled.
+    b.update(BrowserEvent::Keyboard {
+        event: InputEvent { seat: b.seat, kind: InputKind::Focus(FocusEvent::Deactivated) },
+        at: b.now,
+    });
+    b.apply(command("page.reload"));
+    let (request, effects) = ask(&mut b, view, confirm("?"));
+    assert_eq!(answers(&effects, view), [(request, Err(ServiceError::Cancelled))]);
+}
+
+#[test]
+fn losing_the_window_keeps_the_prompt() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let (request, _) = ask(&mut b, view, confirm("?"));
+    b.update(BrowserEvent::Keyboard {
+        event: InputEvent { seat: b.seat, kind: InputKind::Focus(FocusEvent::Deactivated) },
+        at: b.now,
+    });
+    assert!(b.state.prompt().is_some());
+    let effects = b.apply(command("prompt.accept"));
+    assert_eq!(answers(&effects, view), [(request, reply(Answer::Yes))]);
+}
+
+#[test]
+fn questions_of_the_same_document_queue_up_to_the_bound() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let (first, _) = ask(&mut b, view, Question::Alert { message: "1".into() });
+    let mut queued = Vec::new();
+    for n in 2..=(2 + sighurt_core::state::MAX_QUEUED) {
+        b.tick(Duration::from_secs(11));
+        let (id, effects) = ask(&mut b, view, Question::Leave { message: n.to_string() });
+        queued.push((id, effects));
+    }
+    let (over, effects) = queued.pop().unwrap();
+    assert_eq!(answers(&effects, view), [(over, Err(ServiceError::Cancelled))], "over the bound");
+    for (_, effects) in &queued {
+        assert_eq!(answers(effects, view), []);
+    }
+    // Answering one opens the next.
+    let effects = b.apply(command("prompt.accept"));
+    assert_eq!(answers(&effects, view), [(first, reply(Answer::Yes))]);
+    assert_eq!(b.state.prompt().unwrap().message, "2");
+    assert_eq!(b.state.focus(), KeyboardFocus::Chrome);
+    // A way out takes the queue with it.
+    let effects = b.apply(command("page.reload"));
+    let ended: Vec<_> = answers(&effects, view).into_iter().map(|(id, _)| id).collect();
+    for (id, _) in &queued {
+        assert!(ended.contains(id), "{id:?} answered");
+    }
+    assert!(b.state.prompt().is_none());
+}
+
+#[test]
+fn a_document_that_keeps_asking_is_silenced_until_it_is_replaced() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    for _ in 0..sighurt_core::state::MAX_DIALOGS {
+        ask(&mut b, view, Question::Alert { message: "loop".into() });
+        b.apply(command("prompt.accept"));
+        b.tick(Duration::from_secs(1));
+    }
+    let (request, effects) = ask(&mut b, view, Question::Alert { message: "loop".into() });
+    assert_eq!(answers(&effects, view), [(request, Err(ServiceError::Cancelled))]);
+    assert_eq!(notices(&effects).len(), 1);
+    // Still silenced long after, with no second notice.
+    b.tick(Duration::from_secs(60));
+    let (request, effects) = ask(&mut b, view, Question::Alert { message: "loop".into() });
+    assert_eq!(answers(&effects, view), [(request, Err(ServiceError::Cancelled))]);
+    assert_eq!(notices(&effects).len(), 0);
+    // A select is the user's: not silenced. A new document asks again.
+    b.apply(command("page.reload"));
+    ask(&mut b, view, Question::Alert { message: "again".into() });
+    assert!(b.state.prompt().is_some());
+}
+
+#[test]
+fn dialogs_spread_out_in_time_are_not_a_loop() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    for _ in 0..10 {
+        let (request, _) = ask(&mut b, view, Question::Alert { message: "tick".into() });
+        let effects = b.apply(command("prompt.accept"));
+        assert_eq!(answers(&effects, view), [(request, reply(Answer::Yes))]);
+        b.tick(sighurt_core::state::DIALOG_WINDOW / 2);
+    }
+}
+
+#[test]
+fn every_way_out_answers_cancelled_once() {
+    type Out = fn(&mut Harness, ViewId) -> Vec<Effect>;
+    let ways: [(&str, Out); 7] = [
+        ("another command", |b, _| b.apply(command("page.zoom-in"))),
+        ("a click in the page", |b, v| b.click(v, PointerButton::Left, ButtonState::Pressed)),
+        ("the chrome gives the page the keyboard", |b, _| {
+            b.apply(BrowserEvent::Focus(KeyboardFocus::Page))
+        }),
+        ("another tab", |b, _| b.apply(command("tab.new"))),
+        ("a new document", |b, _| b.apply(command("page.open https://c.test/"))),
+        ("quitting", |b, _| b.apply(command("browser.quit"))),
+        ("tab.pick", |b, _| b.apply(command("tab.pick"))),
+    ];
+    for (how, way) in ways {
+        let mut b = Harness::start("", &["https://a.test/"]);
+        let view = b.shown();
+        let (request, _) = ask(&mut b, view, confirm("?"));
+        let effects = way(&mut b, view);
+        let mine: Vec<_> = answers(&effects, view)
+            .into_iter()
+            .filter(|(id, _)| *id == request)
+            .collect();
+        assert_eq!(mine, [(request, Err(ServiceError::Cancelled))], "{how}");
+        if how != "tab.pick" {
+            assert!(b.state.prompt().is_none(), "{how}");
+        }
+        // A late click on the closed prompt does nothing.
+        let late = b.apply(BrowserEvent::PromptPick {
+            prompt: sighurt_api::ids::PromptId::next(),
+            choice: 0,
+        });
+        assert_eq!(answers(&late, view), [], "{how}");
+    }
+}
+
+#[test]
+fn a_mode_switch_keeps_the_prompt() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    ask(&mut b, view, confirm("?"));
+    b.apply(command("input.mode default"));
+    assert!(b.state.prompt().is_some());
+}
+
+#[test]
+fn a_withdrawn_question_closes_its_prompt_with_a_notice() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let (request, _) = ask(&mut b, view, confirm("?"));
+    let effects = b.engine(EngineEvent::ServiceCancelled { view, request });
+    assert!(b.state.prompt().is_none());
+    assert_eq!(notices(&effects), ["a.test no longer asks"]);
+    assert_eq!(answers(&effects, view), []);
+    assert_eq!(b.state.focus(), KeyboardFocus::Page);
+}
+
+#[test]
+fn a_permission_prompt_refuses_on_a_plain_enter_and_a_way_out_remembers_nothing() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let (request, _) = b.request(view, Service::Permission(Permission::Camera));
+    assert_eq!(b.state.prompt().unwrap().selected, Some(1), "Refuse");
+    // A way out: Denied, and asked again next time.
+    let effects = b.apply(command("page.zoom-in"));
+    assert_eq!(answers(&effects, view), [(request, Err(ServiceError::Denied))]);
+    let (_, effects) = b.request(view, Service::Permission(Permission::Camera));
+    assert_eq!(answers(&effects, view), []);
+    assert!(b.state.prompt().is_some());
+}
+
+#[test]
+fn tab_pick_filters_the_tabs_and_selects_one() {
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/", "https://c.test/"]);
+    b.apply(command("tab.select 1"));
+    b.apply(command("tab.pick"));
+    let prompt = b.state.prompt().expect("open");
+    assert_eq!(prompt.asker, Asker::Browser);
+    assert_eq!(prompt.choices.len(), 3);
+    assert_eq!(prompt.selected, Some(0), "the selected tab");
+    b.apply(BrowserEvent::PromptText { prompt: prompt.id, text: Secret::new("c.test".into()) });
+    assert_eq!(b.state.prompt().unwrap().choices.len(), 1);
+    let effects = b.apply(command("prompt.accept"));
+    assert_eq!(b.state.active(), 2);
+    assert_eq!(b.state.focus(), KeyboardFocus::Page);
+    assert!(b.state.prompt().is_none());
+    let _ = effects;
+    // Escape changes nothing.
+    b.apply(command("tab.pick"));
+    b.apply(command("prompt.cancel"));
+    assert_eq!(b.state.active(), 2);
+    assert!(b.state.prompt().is_none());
 }

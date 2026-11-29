@@ -80,7 +80,8 @@ use std::fmt;
 use sighurt_api::commands::Command;
 use sighurt_api::events::Cursor;
 use sighurt_api::geometry::{LogicalSize, SurfaceRect, WindowRect};
-use sighurt_api::ids::{RequestId, TabId};
+use sighurt_api::ids::{PromptId, RequestId, TabId};
+use sighurt_api::prompt::Secret;
 use sighurt_api::input::{
     FocusEvent, KeyEvent, KeyboardFocus, PointerEvent, TextInputEvent, TextInputState,
 };
@@ -97,8 +98,9 @@ use crate::text_edit::TextEditor;
 /// A chrome's own name for one of its surfaces ("chrome", "page").
 pub type SurfaceName = &'static str;
 
-/// The most surfaces a chrome may use. `sig` refuses a ninth name, with a diagnostic.
-pub const MAX_SURFACES: usize = 8;
+/// The most surfaces a chrome may use: the interface's 7, the page area's and the prompt's.
+/// `sig` refuses a tenth name, with a diagnostic.
+pub const MAX_SURFACES: usize = 9;
 
 /// A chrome: the window's tab list, address line and whatever else it shows, drawn as scenes on
 /// the surfaces it lays out.
@@ -207,6 +209,23 @@ pub enum ChromeAction {
     Cursor(Cursor),
     /// This surface shows something new: draw it again.
     Repaint(SurfaceName),
+    /// The input of prompt `prompt` ([`Snapshot::prompt`]) holds `text` now: reported after
+    /// every edit of it, so the core filters the choices and has the text to accept. A
+    /// password too: the chrome keeps no copy of it outside its editor.
+    PromptText {
+        /// The prompt's id.
+        prompt: PromptId,
+        /// What the input holds.
+        text: Secret,
+    },
+    /// A click on the choice shown at `choice` of prompt `prompt`: the core selects it and
+    /// accepts it, if that prompt is still open.
+    PromptPick {
+        /// The prompt's id.
+        prompt: PromptId,
+        /// Its index among the prompt's choices.
+        choice: usize,
+    },
     /// Ask what the visited pages complete `prefix`, the line's text, to; the answer is
     /// [`ChromeEvent::Completions`] with `request`, which the chrome made with
     /// `RequestId::next`. A newer request makes older ones stale.

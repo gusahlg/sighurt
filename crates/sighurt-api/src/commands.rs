@@ -128,6 +128,18 @@ pub enum Command {
     /// directory, anything else must be absolute. The whole argument is one path, kept as given
     /// (trimmed, never empty). With no chooser open it is a notice.
     FileChoose(String),
+    /// `tab.pick`: ask which tab to select, the tabs as the prompt's choices; typing filters
+    /// them by title or address.
+    TabPick,
+    /// `prompt.accept`: accept the open prompt's selected choice, with its input's text
+    /// (`crate::prompt`).
+    PromptAccept,
+    /// `prompt.cancel`: give the open prompt its Escape answer.
+    PromptCancel,
+    /// `prompt.next`: select the open prompt's next choice, wrapping around.
+    PromptNext,
+    /// `prompt.previous`: select the open prompt's previous choice, wrapping around.
+    PromptPrevious,
     /// `chrome.<action>`: one of the chrome's own commands, such as `chrome.toggle-tabs`. Holds
     /// the action. Each chrome has its own ([`CommandSet`]); they take no argument.
     Chrome(String),
@@ -141,7 +153,7 @@ pub enum Command {
 
 impl Command {
     /// Every command name. The chrome's commands, `chrome.<action>`, depend on the chrome.
-    pub const NAMES: [&'static str; 34] = [
+    pub const NAMES: [&'static str; 39] = [
         "tab.new",
         "tab.duplicate",
         "tab.move",
@@ -176,6 +188,11 @@ impl Command {
         "site.forget",
         "clipboard.copy",
         "file.choose",
+        "tab.pick",
+        "prompt.accept",
+        "prompt.cancel",
+        "prompt.next",
+        "prompt.previous",
     ];
 
     /// The command's name, without its argument; `chrome` for every `chrome.<action>` and
@@ -216,6 +233,11 @@ impl Command {
             Self::SiteForget(_) => "site.forget",
             Self::ClipboardCopy(_) => "clipboard.copy",
             Self::FileChoose(_) => "file.choose",
+            Self::TabPick => "tab.pick",
+            Self::PromptAccept => "prompt.accept",
+            Self::PromptCancel => "prompt.cancel",
+            Self::PromptNext => "prompt.next",
+            Self::PromptPrevious => "prompt.previous",
             Self::Chrome(_) => "chrome",
             Self::Custom(_) => "custom",
         }
@@ -224,7 +246,7 @@ impl Command {
 
 /// The areas of the built-in commands (`tab.new` is in `tab`). None of them is a name of
 /// `[commands]`, so `chrome` alone stays the unknown command it always was.
-pub const AREAS: [&str; 10] = [
+pub const AREAS: [&str; 11] = [
     "tab",
     "page",
     "location",
@@ -234,6 +256,7 @@ pub const AREAS: [&str; 10] = [
     "site",
     "clipboard",
     "file",
+    "prompt",
     "chrome",
 ];
 
@@ -264,7 +287,7 @@ const fn doc(name: &'static str, argument: &'static str, description: &'static s
 }
 
 /// Every built-in command, in [`Command::NAMES`] order, with what it does.
-pub const DOCS: [CommandDoc; 34] = [
+pub const DOCS: [CommandDoc; 39] = [
     doc(
         "tab.new",
         "[address]",
@@ -354,6 +377,23 @@ pub const DOCS: [CommandDoc; 34] = [
         "file.choose",
         "<path>",
         "Give the page's file chooser the file at the path (~ is home)",
+    ),
+    doc(
+        "tab.pick",
+        "",
+        "Choose a tab from a list; typing filters it by title or address",
+    ),
+    doc(
+        "prompt.accept",
+        "",
+        "Accept the open question's selected answer",
+    ),
+    doc("prompt.cancel", "", "Dismiss the open question"),
+    doc("prompt.next", "", "Select the open question's next answer"),
+    doc(
+        "prompt.previous",
+        "",
+        "Select the open question's previous answer",
     ),
 ];
 
@@ -466,6 +506,11 @@ impl FromStr for Command {
             "browser.home" => Self::BrowserHome,
             "browser.fullscreen" => Self::BrowserFullscreen,
             "browser.quit" => Self::BrowserQuit,
+            "tab.pick" => Self::TabPick,
+            "prompt.accept" => Self::PromptAccept,
+            "prompt.cancel" => Self::PromptCancel,
+            "prompt.next" => Self::PromptNext,
+            "prompt.previous" => Self::PromptPrevious,
             unknown => return Err(CommandError::Unknown(unknown.to_owned())),
         };
         // The rest take no argument.
