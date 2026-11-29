@@ -491,7 +491,9 @@ impl FromStr for Command {
             }
             "page.scroll" => {
                 let scroll = required("page.scroll")?.parse();
-                return scroll.map(Self::PageScroll).map_err(CommandError::InvalidScroll);
+                return scroll
+                    .map(Self::PageScroll)
+                    .map_err(CommandError::InvalidScroll);
             }
             "page.reload" if argument == "hard" => return Ok(Self::PageReloadHard),
             "page.reload" if !argument.is_empty() => {
@@ -859,7 +861,9 @@ impl FromStr for Scroll {
             }
         };
         if words.next().is_some() {
-            return Err(format!("page.scroll takes a direction and an amount, not {text:?}"));
+            return Err(format!(
+                "page.scroll takes a direction and an amount, not {text:?}"
+            ));
         }
         let amount = match amount {
             None => ScrollAmount::Lines(NonZeroU16::MIN),
@@ -1390,22 +1394,48 @@ mod tests {
         use ScrollDirection::*;
         assert_eq!(parse("page.scroll down"), Ok(by(Down, lines(1))));
         assert_eq!(parse(" page.scroll  up  12 "), Ok(by(Up, lines(12))));
-        assert_eq!(parse("page.scroll down half"), Ok(by(Down, ScrollAmount::Half)));
-        assert_eq!(parse("page.scroll right page"), Ok(by(Right, ScrollAmount::Page)));
-        assert_eq!(parse("page.scroll top"), Ok(Command::PageScroll(Scroll::Top)));
-        assert_eq!(parse("page.scroll bottom"), Ok(Command::PageScroll(Scroll::Bottom)));
-        assert_eq!(parse("page.scroll down 1").unwrap().to_string(), "page.scroll down");
+        assert_eq!(
+            parse("page.scroll down half"),
+            Ok(by(Down, ScrollAmount::Half))
+        );
+        assert_eq!(
+            parse("page.scroll right page"),
+            Ok(by(Right, ScrollAmount::Page))
+        );
+        assert_eq!(
+            parse("page.scroll top"),
+            Ok(Command::PageScroll(Scroll::Top))
+        );
+        assert_eq!(
+            parse("page.scroll bottom"),
+            Ok(Command::PageScroll(Scroll::Bottom))
+        );
+        assert_eq!(
+            parse("page.scroll down 1").unwrap().to_string(),
+            "page.scroll down"
+        );
         assert_eq!(parse("page.scroll down 1000"), Ok(by(Down, lines(1000))));
         assert_eq!(
             parse("page.scroll"),
             Err(CommandError::MissingArgument("page.scroll"))
         );
         for bad in [
-            "sideways", "Down", "down 0", "down -1", "down 1001", "down two", "down 3 4",
-            "top 2", "bottom page", "half",
+            "sideways",
+            "Down",
+            "down 0",
+            "down -1",
+            "down 1001",
+            "down two",
+            "down 3 4",
+            "top 2",
+            "bottom page",
+            "half",
         ] {
             let error = parse(&format!("page.scroll {bad}")).unwrap_err();
-            assert!(matches!(error, CommandError::InvalidScroll(_)), "{bad}: {error:?}");
+            assert!(
+                matches!(error, CommandError::InvalidScroll(_)),
+                "{bad}: {error:?}"
+            );
             assert!(error.to_string().starts_with("page.scroll"), "{error}");
         }
     }
@@ -1421,7 +1451,10 @@ mod tests {
                 Err(CommandError::InvalidReload(bad.into()))
             );
         }
-        assert_eq!(parse("page.copy x"), Err(CommandError::UnexpectedArgument("page.copy")));
+        assert_eq!(
+            parse("page.copy x"),
+            Err(CommandError::UnexpectedArgument("page.copy"))
+        );
     }
 
     #[test]

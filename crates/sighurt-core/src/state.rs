@@ -95,6 +95,7 @@ use sighurt_api::events::{
     Cursor, EngineEvent, HistoryEffect, NavigationError, OpenDisposition, PasteOutcome,
     SiteDataOutcome,
 };
+use sighurt_api::geometry::SurfacePoint;
 use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, SeatId, TabId, ViewId};
 use sighurt_api::input::{
     ButtonState, FocusEvent, InputEvent, InputKind, Key, KeyCode, KeyEvent, KeyboardFocus,
@@ -106,7 +107,6 @@ use sighurt_api::services::{
     PageGrant, PageRequest, Pasted, PastedFile, Permission, PickMode, PtyProgram, Service,
     ServiceError, ServiceReply, ServiceRequest, ServiceResult,
 };
-use sighurt_api::geometry::SurfacePoint;
 use sighurt_api::settings::Table;
 use sighurt_api::ui::Interface;
 use url::Url;
@@ -3849,7 +3849,10 @@ impl BrowserState {
         if moved && self.input_held() && self.runs_program(view) {
             return;
         }
-        self.views.get_mut(&view).expect("shown").pointer_moved(&event);
+        self.views
+            .get_mut(&view)
+            .expect("shown")
+            .pointer_moved(&event);
         if self.ctrl_wheel(&event, fx) {
             return;
         }

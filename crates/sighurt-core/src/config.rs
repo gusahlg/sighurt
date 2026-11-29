@@ -1277,10 +1277,26 @@ fn validate(
         ));
     }
     let buttons = [
-        (Bound::Button(PointerButton::Back), "back", raw.input.buttons.back),
-        (Bound::Button(PointerButton::Forward), "forward", raw.input.buttons.forward),
-        (Bound::CtrlWheel { up: true }, "ctrl-wheel-up", raw.input.buttons.ctrl_wheel_up),
-        (Bound::CtrlWheel { up: false }, "ctrl-wheel-down", raw.input.buttons.ctrl_wheel_down),
+        (
+            Bound::Button(PointerButton::Back),
+            "back",
+            raw.input.buttons.back,
+        ),
+        (
+            Bound::Button(PointerButton::Forward),
+            "forward",
+            raw.input.buttons.forward,
+        ),
+        (
+            Bound::CtrlWheel { up: true },
+            "ctrl-wheel-up",
+            raw.input.buttons.ctrl_wheel_up,
+        ),
+        (
+            Bound::CtrlWheel { up: false },
+            "ctrl-wheel-down",
+            raw.input.buttons.ctrl_wheel_down,
+        ),
     ];
     let buttons: Vec<(Bound, &str, Command)> = buttons
         .into_iter()

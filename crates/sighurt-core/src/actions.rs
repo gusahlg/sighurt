@@ -137,7 +137,8 @@ impl BrowserState {
             .as_deref()
             .is_some_and(|engine| self.capabilities(engine).reload_bypass_cache);
         if let (Some(engine), false) = (engine, bypass) {
-            let message = format!("{engine} can't reload past its cache: this was a normal reload.");
+            let message =
+                format!("{engine} can't reload past its cache: this was a normal reload.");
             self.action_notice(&message, fx);
         }
         self.reload_with(tab, bypass, fx);
@@ -250,7 +251,13 @@ impl BrowserState {
     /// A page in `view` hands over `url`, which it won't open itself: if no engine opens it and
     /// its scheme is another program's, the desktop gets it, with the click's activation,
     /// which it uses up. Returns whether it was such a link (handed over or refused).
-    pub(crate) fn open_elsewhere(&mut self, view: ViewId, url: &str, at: Instant, fx: &mut Fx) -> bool {
+    pub(crate) fn open_elsewhere(
+        &mut self,
+        view: ViewId,
+        url: &str,
+        at: Instant,
+        fx: &mut Fx,
+    ) -> bool {
         if !permissions::is_external(url) {
             return false;
         }
@@ -301,7 +308,9 @@ impl BrowserState {
         if v.document != Some(document) {
             return;
         }
-        let hovered = link_url.filter(|l| l.len() <= MAX_URL).and_then(|l| link(&l));
+        let hovered = link_url
+            .filter(|l| l.len() <= MAX_URL)
+            .and_then(|l| link(&l));
         if v.hovered != hovered {
             v.hovered = hovered;
             fx.chrome = true;

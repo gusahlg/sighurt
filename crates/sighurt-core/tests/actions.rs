@@ -34,7 +34,11 @@ struct Harness {
 fn copy_link_keys() -> Keys {
     let copy = |browser: &dyn Browser| {
         let link = browser.tab(browser.active_tab()).and_then(|tab| tab.link);
-        Outcome::run(link.map(|l| Command::ClipboardCopy(l.into())).into_iter().collect())
+        Outcome::run(
+            link.map(|l| Command::ClipboardCopy(l.into()))
+                .into_iter()
+                .collect(),
+        )
     };
     let mut keys = Keys::plain();
     keys.modes[0].bindings = vec![Binding {
@@ -263,7 +267,10 @@ fn page_copy_asks_the_engine_and_lets_its_document_write_once() {
     assert!(refused(&effects, early), "{effects:?}");
 
     let effects = h.command("page.copy");
-    assert!(engine_commands(&effects).contains(&&EngineCommand::Copy), "{effects:?}");
+    assert!(
+        engine_commands(&effects).contains(&&EngineCommand::Copy),
+        "{effects:?}"
+    );
     let (id, effects) = h.asks(write());
     assert!(performed(&effects, id), "{effects:?}");
     // Once.
@@ -282,7 +289,10 @@ fn page_copy_in_an_engine_that_cant_is_a_notice() {
     let mut h = Harness::start("plain", "https://a.test/", "");
     let effects = h.command("page.copy");
     assert!(!engine_commands(&effects).contains(&&EngineCommand::Copy));
-    assert_eq!(notices(&effects), ["plain can't copy the page's selection."]);
+    assert_eq!(
+        notices(&effects),
+        ["plain can't copy the page's selection."]
+    );
 }
 
 #[test]
@@ -299,15 +309,23 @@ fn hard_reload_bypasses_the_cache_where_the_engine_can() {
     assert_eq!(reloads, [true]);
     assert!(notices(&effects).is_empty());
     let effects = h.command("page.reload");
-    assert!(engine_commands(&effects)
-        .iter()
-        .any(|c| matches!(c, EngineCommand::Reload { bypass_cache: false, .. })));
+    assert!(engine_commands(&effects).iter().any(|c| matches!(
+        c,
+        EngineCommand::Reload {
+            bypass_cache: false,
+            ..
+        }
+    )));
 
     let mut h = Harness::start("plain", "https://a.test/", "");
     let effects = h.command("page.reload hard");
-    assert!(engine_commands(&effects)
-        .iter()
-        .any(|c| matches!(c, EngineCommand::Reload { bypass_cache: false, .. })));
+    assert!(engine_commands(&effects).iter().any(|c| matches!(
+        c,
+        EngineCommand::Reload {
+            bypass_cache: false,
+            ..
+        }
+    )));
     assert_eq!(
         notices(&effects),
         ["plain can't reload past its cache: this was a normal reload."]
@@ -318,21 +336,22 @@ fn hard_reload_bypasses_the_cache_where_the_engine_can() {
 fn page_scroll_scrolls_at_the_pointer_or_presses_home_and_end() {
     let mut h = Harness::start("web", "https://a.test/", "");
     let view = h.shown();
-    let scrolls = |effects: &[Effect]| -> Vec<(ViewId, ScrollDirection, ScrollAmount, Option<SurfacePoint>)> {
-        effects
-            .iter()
-            .filter_map(|e| match e {
-                Effect::Scroll {
-                    view,
-                    direction,
-                    amount,
-                    at,
-                    ..
-                } => Some((*view, *direction, *amount, *at)),
-                _ => None,
-            })
-            .collect()
-    };
+    let scrolls =
+        |effects: &[Effect]| -> Vec<(ViewId, ScrollDirection, ScrollAmount, Option<SurfacePoint>)> {
+            effects
+                .iter()
+                .filter_map(|e| match e {
+                    Effect::Scroll {
+                        view,
+                        direction,
+                        amount,
+                        at,
+                        ..
+                    } => Some((*view, *direction, *amount, *at)),
+                    _ => None,
+                })
+                .collect()
+        };
     let effects = h.command("page.scroll down half");
     assert_eq!(
         scrolls(&effects),
@@ -355,7 +374,12 @@ fn page_scroll_scrolls_at_the_pointer_or_presses_home_and_end() {
         .into_iter()
         .filter_map(|c| match c {
             EngineCommand::Input(InputEvent {
-                kind: InputKind::Key(KeyEvent { key: Key::Named(name), state, .. }),
+                kind:
+                    InputKind::Key(KeyEvent {
+                        key: Key::Named(name),
+                        state,
+                        ..
+                    }),
                 ..
             }) => Some((name.clone(), *state)),
             _ => None,
@@ -536,7 +560,10 @@ fn links_for_other_programs_go_to_the_desktop_after_a_click() {
     // The click is used up.
     assert!(external(&hands_over(&mut h, "tel:+461234")).is_empty());
     h.click();
-    assert_eq!(external(&hands_over(&mut h, "tel:+461234")), ["tel:+461234"]);
+    assert_eq!(
+        external(&hands_over(&mut h, "tel:+461234")),
+        ["tel:+461234"]
+    );
 
     // What the desktop must never get stays the error it was, click or not.
     for url in ["smb://server/share", "ssh://host", "javascript:alert(1)"] {
@@ -563,7 +590,11 @@ fn links_for_other_programs_go_to_the_desktop_after_a_click() {
     );
 
     // A scheme an engine is routed to opens there, as before.
-    let mut h = Harness::start("web", "https://a.test/", "[routing.web]\nschemes = [\"gopher\"]\n");
+    let mut h = Harness::start(
+        "web",
+        "https://a.test/",
+        "[routing.web]\nschemes = [\"gopher\"]\n",
+    );
     h.click();
     let effects = hands_over(&mut h, "gopher://a.test/");
     assert!(external(&effects).is_empty());
