@@ -102,7 +102,11 @@ impl HintTargets {
             if !seen.insert(target.node) {
                 return Err(HintsError::DuplicateNode(target.node));
             }
-            if target.href.as_ref().is_some_and(|h| h.len() > MAX_STRING_BYTES) {
+            if target
+                .href
+                .as_ref()
+                .is_some_and(|h| h.len() > MAX_STRING_BYTES)
+            {
                 return Err(HintsError::LongHref(target.node));
             }
         }

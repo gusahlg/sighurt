@@ -95,13 +95,13 @@ use sighurt_api::events::{
     Cursor, EngineEvent, HistoryEffect, NavigationError, OpenDisposition, PasteOutcome,
     SiteDataOutcome,
 };
+use sighurt_api::hints::HintTargets;
 use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, SeatId, TabId, ViewId};
 use sighurt_api::input::{
     ButtonState, FocusEvent, InputEvent, InputKind, Key, KeyCode, KeyEvent, KeyboardFocus,
     PointerButton, PointerEvent, ScrollDelta, TextInputState,
 };
 use sighurt_api::keymap::{Browser, KeyBinding, KeyContext, Keys, TabInfo};
-use sighurt_api::hints::HintTargets;
 use sighurt_api::semantic::{NodeId, SemanticAction};
 use sighurt_api::services::{
     PageGrant, PageRequest, Pasted, PastedFile, Permission, PickMode, PtyProgram, Service,
@@ -763,7 +763,13 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
         | BrowserEvent::PointerRelease { .. }
         | BrowserEvent::Engine { .. }
         | BrowserEvent::HintTargets { .. } => false,
-        _ => by_user || matches!(event, BrowserEvent::PageAreaChanged | BrowserEvent::Fullscreen(_)),
+        _ => {
+            by_user
+                || matches!(
+                    event,
+                    BrowserEvent::PageAreaChanged | BrowserEvent::Fullscreen(_)
+                )
+        }
     };
     if ends_hints {
         state.end_hints(&mut fx);
@@ -825,14 +831,7 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
             view,
             request,
             targets,
-        } => state.hint_targets(
-            view,
-            None,
-            request,
-            HintSource::Frontend,
-            targets,
-            &mut fx,
-        ),
+        } => state.hint_targets(view, None, request, HintSource::Frontend, targets, &mut fx),
         BrowserEvent::PageAreaChanged => {}
         BrowserEvent::OpenFailed { view, error } => {
             if let Some(engine) = state.views.get(&view).map(|v| v.engine.clone()) {
@@ -2309,14 +2308,9 @@ impl BrowserState {
                         | FindCommand::Previous { search },
                     ) => self.find_result(view, None, search, (false, None, None), false, fx),
                     // An engine that declared hints but refuses them can't show them after all.
-                    EngineCommand::Hints { request, .. } => self.hint_targets(
-                        view,
-                        None,
-                        request,
-                        HintSource::Engine,
-                        None,
-                        fx,
-                    ),
+                    EngineCommand::Hints { request, .. } => {
+                        self.hint_targets(view, None, request, HintSource::Engine, None, fx)
+                    }
                     _ => fx.push(Effect::Notice {
                         tab: Some(tab),
                         message,
@@ -2591,7 +2585,10 @@ impl BrowserState {
                 fx,
             ),
             EngineEvent::SemanticRefused {
-                document, node, why, ..
+                document,
+                node,
+                why,
+                ..
             } => self.semantic_refused(id, document, node, why, fx),
             EngineEvent::ServiceRequested(request) => self.service_requested(request, at, fx),
             EngineEvent::PasteOutcome {

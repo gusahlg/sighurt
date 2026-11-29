@@ -614,10 +614,9 @@ impl fmt::Display for CommandError {
             Self::InvalidTabNumber(argument) => {
                 write!(f, "{argument:?} is not a tab number (tabs count from 1)")
             }
-            Self::InvalidHintAction(argument) => write!(
-                f,
-                "page.hint takes follow, tab or copy, not {argument:?}"
-            ),
+            Self::InvalidHintAction(argument) => {
+                write!(f, "page.hint takes follow, tab or copy, not {argument:?}")
+            }
             Self::InvalidTabMove(argument) => write!(
                 f,
                 "tab.move takes left, right or a tab number (from 1), not {argument:?}"

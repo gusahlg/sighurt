@@ -126,8 +126,8 @@ use sighurt_api::semantic::SemanticSnapshot;
 use sighurt_api::services::{ClipboardData, Selection, ServiceError};
 use sighurt_api::settings::Table;
 use sighurt_api::ui::Node;
-use sighurt_core::hints::HintSource;
 use sighurt_core::config::{GraphicsProtocol, TuiConfig, TuiMode, TERMINAL_CHROME_COMMANDS};
+use sighurt_core::hints::HintSource;
 use sighurt_core::tabs::{Content, Find, LoadError, TabSummary};
 use sighurt_core::{
     BrowserEvent, BrowserState, ChromeChecks, Frontend as FrontendKind, OpenRequest,
@@ -1834,11 +1834,14 @@ impl App {
     /// changed, since the labels no longer sit on their targets. Returns whether it did
     /// anything.
     fn sync_hints(&mut self) -> bool {
-        let state = self
-            .session
-            .core()
-            .hints()
-            .and_then(|h| Some((h.view(), h.source()?, h.typed().to_owned(), h.matching().count())));
+        let state = self.session.core().hints().and_then(|h| {
+            Some((
+                h.view(),
+                h.source()?,
+                h.typed().to_owned(),
+                h.matching().count(),
+            ))
+        });
         let seen = state
             .as_ref()
             .map(|(view, _, typed, count)| (*view, typed.clone(), *count));
@@ -1847,11 +1850,9 @@ impl App {
             self.tui.hint_seen = seen;
             self.tui.chrome_dirty = true;
         }
-        let layer = state
-            .as_ref()
-            .is_some_and(|(_, source, ..)| {
-                *source == HintSource::Engine && self.tui.graphics && !self.tui.text_mode
-            });
+        let layer = state.as_ref().is_some_and(|(_, source, ..)| {
+            *source == HintSource::Engine && self.tui.graphics && !self.tui.text_mode
+        });
         if layer != self.tui.hint_layer {
             self.tui.hint_layer = layer;
             self.tui.chrome_dirty = true;

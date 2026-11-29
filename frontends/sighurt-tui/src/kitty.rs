@@ -1289,7 +1289,11 @@ mod tests {
         let under = below_backgrounds(plain.clone());
         let parts = payloads(&under);
         assert_eq!(parts.len(), 1);
-        assert!(parts[0].0.starts_with("a=T,z=-1073741825,f=32"), "{}", parts[0].0);
+        assert!(
+            parts[0].0.starts_with("a=T,z=-1073741825,f=32"),
+            "{}",
+            parts[0].0
+        );
         // Only the control data changed: the pixels are the same.
         assert_eq!(rgba_of(&under), rgba_of(&plain));
         assert_eq!(under.len(), plain.len() + BELOW_BACKGROUNDS.len());

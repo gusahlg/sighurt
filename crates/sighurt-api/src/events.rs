@@ -56,8 +56,8 @@ pub const MAX_SITE_NAME: usize = 253;
 /// The most bytes of an error message kept from a site-data report. A message is text for the
 /// user, not a name, so [`EngineEvent::check`] cuts it instead of refusing the report.
 pub const MAX_SITE_MESSAGE: usize = 16 * 1024;
-use crate::input::TextInputState;
 use crate::hints::HintTargets;
+use crate::input::TextInputState;
 use crate::semantic::{NodeId, SemanticSnapshot};
 use crate::services::ServiceRequest;
 

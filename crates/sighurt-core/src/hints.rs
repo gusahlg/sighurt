@@ -287,7 +287,14 @@ fn key_use(key: &KeyEvent) -> KeyUse {
         Key::Named(name)
             if matches!(
                 name.as_str(),
-                "Shift" | "Control" | "Alt" | "AltGraph" | "Meta" | "Super" | "Hyper" | "CapsLock"
+                "Shift"
+                    | "Control"
+                    | "Alt"
+                    | "AltGraph"
+                    | "Meta"
+                    | "Super"
+                    | "Hyper"
+                    | "CapsLock"
                     | "NumLock"
             ) =>
         {
@@ -390,7 +397,10 @@ impl BrowserState {
         };
         let tab = Some(hints.tab);
         let Some(targets) = targets else {
-            let engine = self.views.get(&view).map_or("This engine", |v| v.engine.as_str());
+            let engine = self
+                .views
+                .get(&view)
+                .map_or("This engine", |v| v.engine.as_str());
             let message = format!("{engine} can't show link hints.");
             self.end_hints(fx);
             return fx.push(Effect::Notice { tab, message });
@@ -614,9 +624,7 @@ mod tests {
     fn typing_narrows_ignores_and_picks() {
         let mut h = hints(HintAction::Follow);
         let targets = HintTargets {
-            targets: (1..=4)
-                .map(|n| target(n, HintKind::Button, None))
-                .collect(),
+            targets: (1..=4).map(|n| target(n, HintKind::Button, None)).collect(),
             truncated: false,
         };
         assert_eq!(h.answered(HintSource::Engine, targets, &abc()), (4, None));
