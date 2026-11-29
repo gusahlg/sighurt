@@ -20,6 +20,8 @@ servo.workspace = true
 surfman.workspace = true
 raw-window-handle.workspace = true
 url.workspace = true
+# The cookies Servo hands over (`SiteDataManager::cookies_for_url_async`): the version Servo uses.
+cookie = "0.18"
 # Types in Servo 0.7's `RenderingContext` trait and WebView API, at the versions Servo uses.
 dpi = "0.1"
 euclid = "0.22"

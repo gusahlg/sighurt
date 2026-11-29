@@ -123,6 +123,25 @@ dom_adoptedstylesheet_enabled = true
 dom_intersection_observer_enabled = false
 ```
 
+## Downloads
+
+Servo 0.7 has no download API, so the adapter notices them itself (`src/download.rs`) and asks
+the browser for `Service::Download`:
+
+- A navigation to content Servo can't show (zip, PDF, ...) commits Servo's synthesized
+  "Unknown content type" document. The adapter recognises it, asks the browser to fetch the
+  address, and goes back to the page the user was on once the browser accepts.
+- `<a download>` clicks (same-origin addresses, `blob:` and `data:` URLs), and the
+  script-made saves web apps use (a detached anchor's `click()` or `dispatchEvent`), are seen by
+  a small user script that queues them in the page. Bytes of a blob are read in the page (up to
+  64 MiB); a same-origin address is fetched by the browser.
+- The browser's fetch asks the runtime's cookie jar, which answers with Servo's own cookies for
+  each address, `HttpOnly` ones included.
+
+Not done: a displayable `Content-Disposition: attachment` (text, JSON, images, HTML) is shown,
+because Servo 0.7 ignores the header and the adapter can't see response headers (it needs a
+Servo patch); unknown content in a frame other than the top-level document is not noticed.
+
 ## Tests
 
 - `tools/remote tools/cargo test -p sighurt-engine-servo --lib`: navigation, input, event and
