@@ -31,7 +31,12 @@ case $variant in
   extra) read -ra extra <<< "${R4_EXTRA_CONFIG:?}"; cfg+=("${extra[@]}") ;;
   *) echo "unknown variant $variant" >&2; exit 2 ;;
 esac
-tdir=${R4_TARGETS:-$PWD/target/r4}/$variant
+# jemalloc builds in the baseline's directory: cargo rebuilds only what the feature changes.
+tdir=${R4_TARGETS:-$PWD/target/r4}/${variant/jemalloc/none}
+# A Servo build needs room (louise-pc's disk): refuse below 40 GB free.
+if [[ $kind == full ]] && (( $(df --output=avail -B1G ~ | tail -1) < 40 )); then
+  echo "build.sh: less than 40 GB free; not starting a Servo build" >&2; exit 3
+fi
 out=~/sig-out/round-1129/perf/bin/$label-$kind
 mkdir -p "$out"
 start=$(date +%s)
