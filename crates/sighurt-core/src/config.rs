@@ -2165,6 +2165,7 @@ mod tests {
             web_engines: Vec::new(),
             starting_engine: None,
             pages: Default::default(),
+            after_crash: None,
         }
     }
 

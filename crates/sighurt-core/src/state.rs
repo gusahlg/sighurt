@@ -180,6 +180,25 @@ pub struct Environment {
     /// opens these in the wasm engine; the core grants a page's requests from this and its own
     /// record of which page a view is.
     pub pages: BTreeMap<String, &'static [PageGrant]>,
+    /// Set when this browser follows one that crashed: `sig`'s supervisor started it again
+    /// (`docs/rewrite/recover-2026-11-29.md`). [`BrowserEvent::Start`] then says so, opens the
+    /// command line's addresses only when no tab was restored, and when the crashed browser
+    /// lived less than 10 seconds loads no page at all.
+    pub after_crash: Option<AfterCrash>,
+}
+
+/// What a browser started after a crash knows of it ([`Environment::after_crash`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AfterCrash {
+    /// The signal that killed the previous browser, by name ("SIGSEGV").
+    pub signal: String,
+    /// Which restart this is: 1 for the first since `sig` was started.
+    pub restart: u32,
+    /// The previous browser lived less than 10 seconds: the crash may be the page it opened
+    /// first, so this one opens none (the crash-loop guard).
+    pub quick: bool,
+    /// Where the crash is recorded (`crashes.log`), if `sig` has a state directory.
+    pub log: Option<PathBuf>,
 }
 
 /// What the core needs of a chrome of the build: its name, the check of its
@@ -1437,9 +1456,10 @@ impl BrowserState {
                 false
             }
         });
+        let after_crash = self.env.after_crash.clone();
+        let first = self.tabs.len();
         if let Some(session) = session {
             notify(session.notices, fx);
-            let first = self.tabs.len();
             for saved in session.tabs {
                 self.tabs.push(restored(saved));
                 if self.tabs[self.tabs.len() - 1].segments.is_empty() {
@@ -1450,6 +1470,13 @@ impl BrowserState {
                 self.active = first + session.active;
             }
         }
+        let restored = self.tabs.len() - first;
+        // After a crash the command line's addresses are tabs of the restored session already;
+        // after a quick one they may be what crashed it.
+        let open = match &after_crash {
+            Some(crash) if crash.quick || restored > 0 => Vec::new(),
+            _ => open,
+        };
         let mut opened = None;
         for request in open {
             if let Some(tab) = self.open_tab(request, false, fx) {
@@ -1459,9 +1486,27 @@ impl BrowserState {
         if let Some(tab) = opened {
             self.active = tab;
         }
+        // The crash-loop guard: the restored tab that would be shown is not loaded; a tab on
+        // sig://home, which no engine draws, is shown instead.
+        let guarded = after_crash.as_ref().is_some_and(|crash| crash.quick) && restored > 0;
+        // A shown tab with no engine's page (sig://home after an earlier guard) loads nothing.
+        let loads = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| matches!(tab.current(), Some(Segment::Record(_))));
+        if guarded && loads {
+            if let Some(tab) = self.new_tab(false, fx) {
+                let home = self.fixup(HOME);
+                self.navigate(tab, home, By::User(None), fx);
+                self.active = tab;
+            }
+        }
         if self.tabs.is_empty() {
             self.new_tab(false, fx);
             self.open_home(0, fx);
+        }
+        if let Some(crash) = after_crash {
+            notice(crash_notice(&crash, restored, guarded), fx);
         }
         notify(self.config.notices().to_vec(), fx);
         fx.chrome = true;
@@ -3998,6 +4043,38 @@ fn notify(notices: Vec<String>, fx: &mut Fx) {
             message: notices.join("\n"),
         });
     }
+}
+
+/// The home page the crash-loop guard shows: the chrome draws it, with no engine.
+const HOME: &str = "sig://home";
+
+/// What a browser started after a crash tells the user: what happened, where it is recorded,
+/// and whether the crash-loop guard left the `restored` tabs unloaded.
+fn crash_notice(crash: &AfterCrash, restored: usize, guarded: bool) -> String {
+    let mut message = format!("sig crashed ({}) and started again", crash.signal);
+    if crash.restart > 1 {
+        message.push_str(&format!(" (restart {})", crash.restart));
+    }
+    message.push('.');
+    if guarded {
+        let tabs = match restored {
+            1 => "Your tab is".to_owned(),
+            n => format!("Your {n} tabs are"),
+        };
+        message.push_str(&format!(
+            " It crashed within 10 seconds of starting, so no page was loaded: {tabs} there, \
+             each loading when you show it."
+        ));
+    } else if crash.quick {
+        message.push_str(
+            " It crashed within 10 seconds of starting, so the pages it was asked to open were \
+             not opened again.",
+        );
+    }
+    if let Some(log) = &crash.log {
+        message.push_str(&format!(" The crash is recorded in {}.", log.display()));
+    }
+    message
 }
 
 /// A saved tab, restored with a new id, its own zoom and its engine segments as records.
