@@ -22,6 +22,25 @@
 //! killed and reaped) and its result discarded. At most [`MAX_PASTES`] run at once; another
 //! fails.
 //!
+//! A download of a URL (`DownloadSource::Url`) is fetched by the browser itself, with the
+//! cookies of the engine of the page that asked: it follows redirects by hand (at most 10, to
+//! http and https only, every hop a GET) and asks the engine's [`CookieJar`] for each hop's own
+//! URL, so a cookie for one site never goes to another; the jar is told whether every hop so far
+//! has had the first URL's origin (`strict`, for `SameSite=Strict` cookies). A cookie, and a URL
+//! with userinfo, is never logged. The file's name is, in this order: the page's suggested name,
+//! the final response's `Content-Disposition` (`filename*` before `filename`), the last
+//! segment of the final URL, `download`; always through [`sanitize`]. A download of
+//! `DownloadSource::Engine` is a transfer the engine carries out itself: the browser makes
+//! the folder and an empty file under a free name, answers with that path
+//! (`ServiceReply::Destination`) and follows the engine's `DownloadProgress` and
+//! `DownloadEnded` ([`Services::transfer_progress`], [`Services::transfer_ended`]; an event of
+//! another engine than the transfer's, or for an id it does not know, is ignored). A transfer
+//! counts against [`MAX_DOWNLOADS`] with the downloads running here. `download.cancel`
+//! ([`Services::cancel_all`]) stops both kinds: an own download ends at once, its file removed
+//! and a status line saying it was cancelled, and the engines are told to stop their transfers
+//! (the session does that, and at quit too); the empty file a transfer's engine left is removed
+//! when it ends, and by [`Services::shutdown`], never a file with content.
+//!
 //! Work that takes time runs off the owner thread (downloads on threads of their own, at most
 //! [`MAX_DOWNLOADS`] at once, past which a download fails with a notice; clipboard reads however
 //! the frontend carries them out) and reports back with its `RequestId` through a channel that
@@ -51,7 +70,7 @@ use std::time::{Duration, Instant};
 
 use sighurt_api::ids::RequestId;
 use sighurt_api::services::{
-    ClipboardData, DownloadSource, Pasted, PickMode, Selection, Service, ServiceError,
+    ClipboardData, CookieJar, DownloadSource, Pasted, PickMode, Selection, Service, ServiceError,
     ServiceReply, ServiceResult, MAX_PASTE,
 };
 
@@ -100,6 +119,10 @@ pub const MAX_DOWNLOADS: usize = 8;
 const MAX_NAME: usize = 200;
 /// The most clipboard bytes `sig` reads for anyone.
 pub const MAX_CLIPBOARD: usize = 16 * 1024 * 1024;
+/// The most bytes of an engine's reason a transfer's failure shows.
+const MAX_REASON: usize = 200;
+/// The most redirects a download of a URL follows.
+const MAX_REDIRECTS: usize = 10;
 /// How long a download may take, all of it.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long quitting waits for cancelled downloads to delete their files.
@@ -113,9 +136,32 @@ pub enum Completion {
     Finished(u64),
 }
 
+/// What a service knows of the page that asked for it.
+#[derive(Default)]
+pub struct Origin<'a> {
+    /// The engine of the requesting view, or `""` when there is none.
+    pub engine: &'a str,
+    /// Its cookies, for the browser's own fetch of a download.
+    pub cookies: Option<Arc<dyn CookieJar>>,
+}
+
+/// A transfer an engine carries out itself, into the file the browser made for it.
+struct Transfer {
+    engine: String,
+    /// The empty file the browser made; the engine replaces it.
+    path: PathBuf,
+    name: String,
+    /// `download.cancel` asked the engine to stop it.
+    cancelled: bool,
+}
+
 /// A running download.
 struct Download {
     cancel: Arc<AtomicBool>,
+    /// Whether its cancelling has been reported, so its thread does not report it again.
+    announced: Arc<AtomicBool>,
+    /// What its status lines call it: known from the start, better once the response is.
+    name: Arc<Mutex<String>>,
     /// The file it writes, from when it is created until it is complete.
     partial: Partial,
     thread: JoinHandle<()>,
@@ -175,6 +221,8 @@ pub struct Services {
     /// Clipboard reads for pages, which the host answers with `ClipboardRead`.
     clipboard_reads: HashSet<RequestId>,
     downloads: HashMap<u64, Download>,
+    /// The engines' transfers, by the request that started them.
+    transfers: HashMap<RequestId, Transfer>,
     next: u64,
     /// When a download last reported its progress, shared by all of them.
     progress: Arc<Mutex<Option<Instant>>>,
@@ -202,6 +250,7 @@ impl Services {
             wake: Arc::new(wake),
             clipboard_reads: HashSet::new(),
             downloads: HashMap::new(),
+            transfers: HashMap::new(),
             next: 0,
             progress: Arc::default(),
             pastes: HashMap::new(),
@@ -222,6 +271,18 @@ impl Services {
         request: RequestId,
         service: Service,
         downloads: Option<&Path>,
+    ) -> Option<ServiceResult> {
+        self.perform_from(clipboard, request, service, downloads, Origin::default())
+    }
+
+    /// [`Services::perform`] for a request of the view of `origin`'s engine.
+    pub fn perform_from(
+        &mut self,
+        clipboard: &mut impl Clipboard,
+        request: RequestId,
+        service: Service,
+        downloads: Option<&Path>,
+        origin: Origin<'_>,
     ) -> Option<ServiceResult> {
         match service {
             Service::ClipboardRead {
@@ -278,11 +339,14 @@ impl Services {
             Service::Download {
                 source,
                 suggested_name,
-            } => Some(
-                folder(downloads)
-                    .map_err(ServiceError::Failed)
-                    .and_then(|dir| self.download(source, suggested_name, dir)),
-            ),
+            } => Some(folder(downloads).map_err(ServiceError::Failed).and_then(
+                |dir| match source {
+                    DownloadSource::Engine(url) => {
+                        self.transfer(origin.engine, request, &url, suggested_name, &dir)
+                    }
+                    source => self.download(source, suggested_name, dir, origin.cookies),
+                },
+            )),
             Service::OpenExternal { url } => Some(open_external(&url)),
             // The core never sends it on: it waits for `file.choose` (`choose_path`).
             Service::PickFiles { .. } => Some(Err(ServiceError::Failed(
@@ -586,24 +650,35 @@ impl Services {
         done
     }
 
+    /// Fails, and says so, when [`MAX_DOWNLOADS`] downloads and transfers are under way.
+    fn full(&self) -> Result<(), ServiceError> {
+        if self.downloads.len() + self.transfers.len() < MAX_DOWNLOADS {
+            return Ok(());
+        }
+        let message = format!(
+            "A page's download was refused: {MAX_DOWNLOADS} downloads are running already."
+        );
+        self.reporter().send(Completion::Status(message.clone()));
+        Err(ServiceError::Failed(message))
+    }
+
     /// Starts saving `source` in `dir`: the browser has taken the download over when this
-    /// returns `Ok`. With [`MAX_DOWNLOADS`] running, it fails and says so.
+    /// returns `Ok`. With [`MAX_DOWNLOADS`] running, it fails and says so. `cookies` are the
+    /// requesting engine's, for a URL.
     fn download(
         &mut self,
         source: DownloadSource,
         suggested: Option<String>,
         dir: PathBuf,
+        cookies: Option<Arc<dyn CookieJar>>,
     ) -> ServiceResult {
-        if self.downloads.len() >= MAX_DOWNLOADS {
-            let message = format!(
-                "A page's download was refused: {MAX_DOWNLOADS} downloads are running already."
-            );
-            self.reporter().send(Completion::Status(message.clone()));
-            return Err(ServiceError::Failed(message));
-        }
+        self.full()?;
+        let fixed = suggested.is_some();
         let name = match (&source, suggested) {
             (_, Some(name)) => sanitize(&name),
-            (DownloadSource::Url(url), None) => filename_from_url(url),
+            (DownloadSource::Url(url) | DownloadSource::Engine(url), None) => {
+                filename_from_url(url)
+            }
             (DownloadSource::Data(_), None) => "download".into(),
         };
         if let DownloadSource::Url(url) = &source {
@@ -614,31 +689,54 @@ impl Services {
                 )));
             }
         }
-        self.spawn_download(source, name, dir)
+        self.spawn_download(source, name, fixed, dir, cookies)
     }
 
-    /// Saves `source` as `name` in `dir` on a thread of its own.
+    /// Saves `source` as `name` (or, unless `fixed`, a name the response gives) in `dir` on a
+    /// thread of its own.
     fn spawn_download(
         &mut self,
         source: DownloadSource,
         name: String,
+        fixed: bool,
         dir: PathBuf,
+        cookies: Option<Arc<dyn CookieJar>>,
     ) -> ServiceResult {
         let id = self.next;
         self.next += 1;
         let cancel = Arc::new(AtomicBool::new(false));
+        let announced = Arc::new(AtomicBool::new(false));
+        let shown = Arc::new(Mutex::new(name));
         let report = self.reporter();
-        let stop = Arc::clone(&cancel);
         let partial = Partial::default();
-        let file = Arc::clone(&partial);
+        let (stop, said, label, file) = (
+            Arc::clone(&cancel),
+            Arc::clone(&announced),
+            Arc::clone(&shown),
+            Arc::clone(&partial),
+        );
         let thread = std::thread::Builder::new()
             .name("sighurt-download".into())
             .spawn(move || {
-                let last = match save(source, &dir, &name, &stop, &file, &report) {
-                    Ok(path) => format!("Saved {}", path.display()),
-                    Err(e) => format!("Download of {name} failed: {e}"),
+                let control = Control {
+                    cancel: &stop,
+                    partial: &file,
+                    report: &report,
+                    cookies: cookies.as_deref(),
+                    name: &label,
+                    fixed,
                 };
-                report.send(Completion::Status(last));
+                let result = save(source, &dir, &control);
+                let name = label.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let last = match result {
+                    Ok(path) => Some(format!("Saved {}", path.display())),
+                    Err(_) if stop.load(Ordering::Relaxed) => (!said.swap(true, Ordering::Relaxed))
+                        .then(|| format!("Download of {name} cancelled")),
+                    Err(e) => Some(format!("Download of {name} failed: {e}")),
+                };
+                if let Some(last) = last {
+                    report.send(Completion::Status(last));
+                }
                 report.send(Completion::Finished(id));
             })
             .map_err(|e| ServiceError::Failed(format!("cannot start the download: {e}")))?;
@@ -646,11 +744,132 @@ impl Services {
             id,
             Download {
                 cancel,
+                announced,
+                name: shown,
                 partial,
                 thread,
             },
         );
         Ok(ServiceReply::Done)
+    }
+
+    /// Starts a transfer of `url` by `engine`: makes `dir` and an empty file in it under a free
+    /// name, and answers with its path, which the engine writes the download to. Fails, and
+    /// says so, with [`MAX_DOWNLOADS`] under way. A few small file system calls on the owner
+    /// thread.
+    pub(crate) fn transfer(
+        &mut self,
+        engine: &str,
+        request: RequestId,
+        url: &str,
+        suggested: Option<String>,
+        dir: &Path,
+    ) -> ServiceResult {
+        self.full()?;
+        let name = match suggested {
+            Some(name) => sanitize(&name),
+            None => filename_from_url(url),
+        };
+        std::fs::create_dir_all(dir)
+            .map_err(|e| ServiceError::Failed(format!("cannot make {}: {e}", dir.display())))?;
+        let (path, file) =
+            create_unique(dir, &name).map_err(|e| ServiceError::Failed(e.to_string()))?;
+        drop(file);
+        self.transfers.insert(
+            request,
+            Transfer {
+                engine: engine.to_owned(),
+                path: path.clone(),
+                name,
+                cancelled: false,
+            },
+        );
+        Ok(ServiceReply::Destination(path))
+    }
+
+    /// The engine `engine` reports how the transfer `download` goes: a status line, at most
+    /// one every [`PROGRESS_EVERY`] for all downloads together. An unknown id, or an event of
+    /// another engine than the transfer's, is ignored.
+    pub fn transfer_progress(
+        &self,
+        engine: &str,
+        download: RequestId,
+        received: u64,
+        total: Option<u64>,
+    ) {
+        let Some(transfer) = self.transfers.get(&download) else {
+            return;
+        };
+        let report = self.reporter();
+        if transfer.engine != engine || !report.progress_due() {
+            return;
+        }
+        let (name, received) = (&transfer.name, format_bytes(received));
+        report.send(Completion::Status(match total {
+            Some(total) => format!("Downloading {name}: {received} of {}", format_bytes(total)),
+            None => format!("Downloading {name}: {received}"),
+        }));
+    }
+
+    /// The engine `engine` reports that the transfer `download` ended. The line says how; the
+    /// empty file the browser made is removed if the engine left it (never one with content).
+    /// An unknown id, or an event of another engine, is ignored.
+    pub fn transfer_ended(
+        &mut self,
+        engine: &str,
+        download: RequestId,
+        result: Result<(), String>,
+    ) {
+        if self
+            .transfers
+            .get(&download)
+            .is_none_or(|transfer| transfer.engine != engine)
+        {
+            return;
+        }
+        let transfer = self.transfers.remove(&download).expect("found above");
+        let line = match result {
+            Ok(()) => format!("Saved {}", transfer.path.display()),
+            Err(_) if transfer.cancelled => {
+                remove_if_empty(&transfer.path);
+                format!("Download of {} cancelled", transfer.name)
+            }
+            Err(why) => {
+                remove_if_empty(&transfer.path);
+                format!(
+                    "Download of {} failed: {}",
+                    transfer.name,
+                    cut(&why, MAX_REASON)
+                )
+            }
+        };
+        self.reporter().send(Completion::Status(line));
+    }
+
+    /// The transfer `download` can't go on (its engine is gone or can't stop it): ends it as
+    /// failed for `why`.
+    pub fn abandon_transfer(&mut self, download: RequestId, why: &str) {
+        if let Some(transfer) = self.transfers.remove(&download) {
+            remove_if_empty(&transfer.path);
+            let line = format!(
+                "Download of {} failed: {}",
+                transfer.name,
+                cut(why, MAX_REASON)
+            );
+            self.reporter().send(Completion::Status(line));
+        }
+    }
+
+    /// The transfers under way, as their engine and request, for asking the engines to stop
+    /// them.
+    pub fn transfers(&self) -> Vec<(String, RequestId)> {
+        let mut all: Vec<_> = self
+            .transfers
+            .iter()
+            .map(|(&request, t)| (t.engine.clone(), request))
+            .collect();
+        all.sort_by_key(|&(_, request)| request);
+        all
     }
 
     /// A reporter for a service thread.
@@ -668,6 +887,38 @@ impl Services {
         for download in self.downloads.values() {
             download.cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// `download.cancel`: stops every download in progress. Each own download ends at once, its
+    /// file removed and "cancelled" said, though its thread may be left waiting on its server;
+    /// each transfer is marked, and the engines must be asked to stop them (the returned
+    /// engine and request of each; the transfer ends with the engine's `DownloadEnded`).
+    /// Returns how many were stopped, the transfers among them listed.
+    pub fn cancel_all(&mut self) -> (usize, Vec<(String, RequestId)>) {
+        let mut count = 0;
+        for download in self.downloads.values() {
+            if download.cancel.swap(true, Ordering::Relaxed) {
+                continue;
+            }
+            count += 1;
+            if let Some(path) = take(&download.partial) {
+                let _ = std::fs::remove_file(path);
+            }
+            if !download.announced.swap(true, Ordering::Relaxed) {
+                let name = download.name.lock().unwrap_or_else(PoisonError::into_inner);
+                self.reporter()
+                    .send(Completion::Status(format!("Download of {name} cancelled")));
+            }
+        }
+        let mut asked = Vec::new();
+        for (&request, transfer) in &mut self.transfers {
+            if !std::mem::replace(&mut transfer.cancelled, true) {
+                count += 1;
+                asked.push((transfer.engine.clone(), request));
+            }
+        }
+        asked.sort_by_key(|&(_, request)| request);
+        (count, asked)
     }
 
     /// Cancels every download and paste and waits a moment for them to end. The file of a
@@ -691,6 +942,9 @@ impl Services {
             if thread.is_finished() {
                 let _ = thread.join();
             }
+        }
+        for (_, transfer) in self.transfers.drain() {
+            remove_if_empty(&transfer.path);
         }
         for (_, download) in self.downloads {
             while !download.thread.is_finished() && Instant::now() < until {
@@ -897,36 +1151,63 @@ fn folder(configured: Option<&Path>) -> Result<PathBuf, String> {
         .ok_or_else(|| "there is no download folder: sig doesn't know the home folder".into())
 }
 
-/// Saves `source` into a new file named after `name` in `dir`, which is made if it doesn't
-/// exist, and returns its path. A failed or cancelled download leaves no file behind. `partial`
-/// holds the file's path while it is incomplete.
-fn save(
-    source: DownloadSource,
-    dir: &Path,
-    name: &str,
-    cancel: &AtomicBool,
-    partial: &Mutex<Option<PathBuf>>,
-    report: &Reporter,
-) -> Result<PathBuf, String> {
+/// What a download's thread shares with the owner while it saves.
+struct Control<'a> {
+    cancel: &'a AtomicBool,
+    /// The file's path while it is incomplete.
+    partial: &'a Mutex<Option<PathBuf>>,
+    report: &'a Reporter,
+    /// The engine's cookies, for a URL.
+    cookies: Option<&'a dyn CookieJar>,
+    /// What the status lines call the download; for a URL it is replaced by the response's name
+    /// unless `fixed`.
+    name: &'a Mutex<String>,
+    /// The page named the file: the response does not.
+    fixed: bool,
+}
+
+/// Saves `source` into a new file in `dir`, which is made if it doesn't exist, and returns its
+/// path. The file's name is `control.name`, or, for a URL and unless `control.fixed`, the one
+/// the final response gives ([`content_disposition_name`], else the URL's last segment). A
+/// failed or cancelled download leaves no file behind.
+fn save(source: DownloadSource, dir: &Path, control: &Control<'_>) -> Result<PathBuf, String> {
+    let Control {
+        cancel,
+        partial,
+        report,
+        ..
+    } = *control;
     let (mut body, total): (Box<dyn Read>, Option<u64>) = match source {
         DownloadSource::Data(data) => {
             let len = data.len() as u64;
             (Box::new(io::Cursor::new(data)), Some(len))
         }
         DownloadSource::Url(url) => {
-            let client = reqwest::blocking::Client::builder()
-                .timeout(DOWNLOAD_TIMEOUT)
-                .user_agent(concat!("Sighurt/", env!("CARGO_PKG_VERSION")))
-                .build()
-                .map_err(|e| e.to_string())?;
-            let response = client.get(url).send().map_err(|e| e.to_string())?;
+            let (response, last) = fetch(&url, control)?;
             if !response.status().is_success() {
                 return Err(format!("HTTP {}", response.status()));
+            }
+            if !control.fixed {
+                let named = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_DISPOSITION)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(content_disposition_name)
+                    .map(|name| sanitize(&name));
+                let name = named.unwrap_or_else(|| filename_from_url(last.as_str()));
+                *control.name.lock().unwrap_or_else(PoisonError::into_inner) = name;
             }
             let total = response.content_length();
             (Box::new(response), total)
         }
+        DownloadSource::Engine(_) => return Err("the engine saves this one itself".into()),
     };
+    let name = control
+        .name
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let name = name.as_str();
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let (path, file) = create_unique(dir, name).map_err(|e| e.to_string())?;
     *partial.lock().unwrap_or_else(PoisonError::into_inner) = Some(path.clone());
@@ -962,6 +1243,138 @@ fn save(
             let _ = std::fs::remove_file(&path);
             Err(e.to_string())
         }
+    }
+}
+
+/// Fetches `url` with the cookies of `control`'s jar, following redirects by hand: at most
+/// [`MAX_REDIRECTS`], to http and https only, each a GET with the cookies the jar gives for
+/// that hop's own URL. Returns the final response and its URL. Nothing here logs a cookie or a
+/// URL.
+fn fetch(
+    url: &str,
+    control: &Control<'_>,
+) -> Result<(reqwest::blocking::Response, url::Url), String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(DOWNLOAD_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("Sighurt/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let first = url::Url::parse(url).map_err(|e| e.to_string())?;
+    let mut current = first.clone();
+    // Whether every hop so far has had the first URL's origin.
+    let mut strict = true;
+    for hop in 0..=MAX_REDIRECTS {
+        if control.cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        strict &= current.origin() == first.origin();
+        let mut request = client.get(current.as_str());
+        let cookie = control
+            .cookies
+            .and_then(|jar| jar.cookie_header(current.as_str(), strict));
+        if let Some(cookie) = cookie {
+            match reqwest::header::HeaderValue::from_str(&cookie) {
+                Ok(mut value) => {
+                    value.set_sensitive(true);
+                    request = request.header(reqwest::header::COOKIE, value);
+                }
+                Err(_) => log::warn!("a download's cookies were not a header value: sent none"),
+            }
+        }
+        let response = request.send().map_err(|e| e.without_url().to_string())?;
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return Ok((response, current));
+        }
+        if hop == MAX_REDIRECTS {
+            return Err(format!("more than {MAX_REDIRECTS} redirects"));
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or("redirected without saying where")?;
+        current = current
+            .join(location)
+            .map_err(|_| "redirected to an address that is not valid".to_owned())?;
+        if !matches!(current.scheme(), "http" | "https") {
+            return Err("redirected to a non-web address".into());
+        }
+    }
+    unreachable!("the last hop returns")
+}
+
+/// The file name a `Content-Disposition` header value gives (RFC 6266): `filename*` (RFC 5987,
+/// UTF-8 or ISO-8859-1) before `filename` (a quoted string or a token), as it was sent. `None`
+/// when it gives none, or an empty one. [`sanitize`] is the caller's.
+fn content_disposition_name(value: &str) -> Option<String> {
+    let (mut plain, mut extended) = (None, None);
+    // Parameters, split at the semicolons outside quotes; the first part is the disposition.
+    let (mut parts, mut part, mut quoted, mut escaped) = (Vec::new(), String::new(), false, false);
+    for c in value.chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                parts.push(std::mem::take(&mut part));
+                continue;
+            }
+            _ => {}
+        }
+        part.push(c);
+    }
+    parts.push(part);
+    for parameter in parts.iter().skip(1) {
+        let Some((key, text)) = parameter.split_once('=') else {
+            continue;
+        };
+        let text = text.trim();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "filename*" => extended = extended.or_else(|| extended_value(text)),
+            "filename" => {
+                plain = plain.or_else(|| match text.strip_prefix('"') {
+                    Some(quoted) => {
+                        let (mut name, mut escaped) = (String::new(), false);
+                        for c in quoted.chars() {
+                            match c {
+                                _ if escaped => {
+                                    name.push(c);
+                                    escaped = false;
+                                }
+                                '\\' => escaped = true,
+                                '"' => break,
+                                _ => name.push(c),
+                            }
+                        }
+                        Some(name)
+                    }
+                    None => Some(text.to_owned()),
+                });
+            }
+            _ => {}
+        }
+    }
+    extended.or(plain).filter(|name| !name.trim().is_empty())
+}
+
+/// An RFC 5987 value, `charset'language'percent-encoded`, in UTF-8 or ISO-8859-1.
+fn extended_value(text: &str) -> Option<String> {
+    let mut parts = text.splitn(3, '\'');
+    let (charset, _language, encoded) = (parts.next()?, parts.next()?, parts.next()?);
+    let bytes: Vec<u8> = percent_encoding::percent_decode_str(encoded).collect();
+    match charset.to_ascii_lowercase().as_str() {
+        "utf-8" => String::from_utf8(bytes).ok(),
+        "iso-8859-1" => Some(bytes.into_iter().map(char::from).collect()),
+        _ => None,
+    }
+}
+
+/// Removes `path` if it is an empty regular file: what an engine's transfer left of the file
+/// the browser made, never one with content.
+fn remove_if_empty(path: &Path) {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0) {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -1285,8 +1698,14 @@ mod tests {
         let url = format!("http://{}/x.bin", listener.local_addr().unwrap());
         let dir = tempfile::tempdir().unwrap();
         let mut services = Services::new(|| {});
-        let mut start =
-            || services.download(DownloadSource::Url(url.clone()), None, dir.path().into());
+        let mut start = || {
+            services.download(
+                DownloadSource::Url(url.clone()),
+                None,
+                dir.path().into(),
+                None,
+            )
+        };
         for _ in 0..MAX_DOWNLOADS {
             assert!(start().is_ok());
         }
@@ -1349,28 +1768,47 @@ mod tests {
         (address, received)
     }
 
-    /// Runs `source` to its end in `dir` and returns its last status line.
+    /// Runs `source` to its end in `dir` and returns its last status line. `name` is the page's
+    /// (fixed) name.
     fn finish(source: DownloadSource, dir: &Path, name: &str) -> String {
+        finish_with(source, dir, Some(name), None)
+    }
+
+    /// [`finish`] with the name optional (unfixed: the response names the file, else the URL
+    /// does) and the engine's cookies.
+    fn finish_with(
+        source: DownloadSource,
+        dir: &Path,
+        name: Option<&str>,
+        cookies: Option<&dyn CookieJar>,
+    ) -> String {
         let (sender, receiver) = mpsc::channel();
         let report = Reporter {
             sender,
             wake: Arc::new(|| {}),
             progress: Arc::default(),
         };
-        let partial = Mutex::default();
-        let last = match save(
-            source,
-            dir,
-            name,
-            &AtomicBool::new(false),
-            &partial,
-            &report,
-        ) {
+        let (partial, cancel) = (Mutex::default(), AtomicBool::new(false));
+        let shown = Mutex::new(match (name, &source) {
+            (Some(name), _) => name.to_owned(),
+            (None, DownloadSource::Url(url)) => filename_from_url(url),
+            (None, _) => "download".into(),
+        });
+        let control = Control {
+            cancel: &cancel,
+            partial: &partial,
+            report: &report,
+            cookies,
+            name: &shown,
+            fixed: name.is_some(),
+        };
+        let result = save(source, dir, &control);
+        let name = shown.lock().unwrap().clone();
+        drop(receiver);
+        match result {
             Ok(path) => format!("Saved {}", path.display()),
             Err(e) => format!("Download of {name} failed: {e}"),
-        };
-        drop(receiver);
-        last
+        }
     }
 
     #[test]
@@ -1511,16 +1949,467 @@ mod tests {
             wake: Arc::new(|| {}),
             progress: Arc::default(),
         };
-        let result = save(
-            DownloadSource::Data(vec![0; 1024]),
-            dir.path(),
-            "x.bin",
-            &AtomicBool::new(true),
-            &Mutex::default(),
-            &report,
-        );
+        let control = Control {
+            cancel: &AtomicBool::new(true),
+            partial: &Mutex::default(),
+            report: &report,
+            cookies: None,
+            name: &Mutex::new("x.bin".into()),
+            fixed: true,
+        };
+        let result = save(DownloadSource::Data(vec![0; 1024]), dir.path(), &control);
         assert!(result.is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// Serves forever on a local port: `handler` gets each request's head and returns the
+    /// whole response. The heads are sent to the returned channel.
+    fn serve_with(
+        handler: impl Fn(&str) -> String + Send + 'static,
+    ) -> (String, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let (requests, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut head = String::new();
+                let mut reader = io::BufReader::new(&stream);
+                while reader.read_line(&mut head).unwrap_or(0) > 2 {}
+                let response = handler(&head);
+                let _ = requests.send(head);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (address, received)
+    }
+
+    fn ok(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn redirect(status: &str, to: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    /// A jar that gives `sid=1` for URLs under `host` and records what it was asked.
+    struct Jar {
+        host: String,
+        asked: Mutex<Vec<(String, bool)>>,
+    }
+
+    impl Jar {
+        fn new(address: &str) -> Arc<Jar> {
+            Arc::new(Jar {
+                host: address.to_owned(),
+                asked: Mutex::default(),
+            })
+        }
+    }
+
+    impl CookieJar for Jar {
+        fn cookie_header(&self, url: &str, strict: bool) -> Option<String> {
+            self.asked.lock().unwrap().push((url.to_owned(), strict));
+            url.starts_with(&self.host).then(|| "sid=1".to_owned())
+        }
+    }
+
+    fn needs_cookie(head: &str, body: &str) -> String {
+        let has = head.to_ascii_lowercase().contains("cookie: sid=1");
+        match has {
+            true => ok(body),
+            false => "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_owned(),
+        }
+    }
+
+    #[test]
+    fn cookies_follow_a_redirect_on_the_same_origin() {
+        let (address, requests) = serve_with(|head| match head.split(' ').nth(1).unwrap() {
+            "/start" => redirect("302 Found", "/file"),
+            _ => needs_cookie(head, "secret"),
+        });
+        let jar = Jar::new(&address);
+        let dir = tempfile::tempdir().unwrap();
+        let last = finish_with(
+            DownloadSource::Url(format!("{address}/start")),
+            dir.path(),
+            None,
+            Some(&*jar),
+        );
+        assert_eq!(last, format!("Saved {}", dir.path().join("file").display()));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("file")).unwrap(),
+            "secret"
+        );
+        assert_eq!(
+            *jar.asked.lock().unwrap(),
+            [
+                (format!("{address}/start"), true),
+                (format!("{address}/file"), true)
+            ]
+        );
+        assert!(requests.recv().unwrap().starts_with("GET /start"));
+    }
+
+    #[test]
+    fn a_cookie_never_follows_a_redirect_to_another_origin() {
+        let (b, b_requests) = serve_with(|_| ok("from b"));
+        let target = format!("{b}/file.bin");
+        let (a, _a_requests) = serve_with(move |_| redirect("307 Temporary Redirect", &target));
+        let jar = Jar::new(&a);
+        let dir = tempfile::tempdir().unwrap();
+        let last = finish_with(
+            DownloadSource::Url(format!("{a}/start")),
+            dir.path(),
+            None,
+            Some(&*jar),
+        );
+        assert!(last.starts_with("Saved "), "{last}");
+        let head = b_requests.recv().unwrap().to_ascii_lowercase();
+        assert!(!head.contains("cookie"), "{head}");
+        assert_eq!(
+            jar.asked.lock().unwrap().last().unwrap(),
+            &(format!("{b}/file.bin"), false)
+        );
+    }
+
+    #[test]
+    fn without_a_jar_a_download_that_needs_a_cookie_fails_and_leaves_nothing() {
+        let (address, _requests) = serve_with(|head| needs_cookie(head, "secret"));
+        let dir = tempfile::tempdir().unwrap();
+        let last = finish_with(
+            DownloadSource::Url(format!("{address}/file")),
+            dir.path(),
+            None,
+            None,
+        );
+        assert_eq!(last, "Download of file failed: HTTP 403 Forbidden");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn redirects_are_bounded_and_stay_on_the_web() {
+        let (address, _requests) = serve_with(|head| match head.split(' ').nth(1).unwrap() {
+            "/ftp" => redirect("301 Moved Permanently", "ftp://example.com/x"),
+            "/file" => redirect("302 Found", "file:///etc/passwd"),
+            _ => redirect("302 Found", "/loop"),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let last = |path: &str| {
+            finish_with(
+                DownloadSource::Url(format!("{address}{path}")),
+                dir.path(),
+                None,
+                None,
+            )
+        };
+        assert!(last("/ftp").ends_with("failed: redirected to a non-web address"));
+        assert!(last("/file").ends_with("failed: redirected to a non-web address"));
+        assert!(last("/loop").ends_with("failed: more than 10 redirects"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn content_disposition_names() {
+        let name = content_disposition_name;
+        assert_eq!(
+            name("attachment; filename=\"a b.txt\""),
+            Some("a b.txt".into())
+        );
+        assert_eq!(name("attachment; filename=a.txt"), Some("a.txt".into()));
+        assert_eq!(
+            name("attachment;filename = \"x;y.txt\" ; size=3"),
+            Some("x;y.txt".into())
+        );
+        assert_eq!(
+            name("attachment; filename=\"a\\\"b.txt\""),
+            Some("a\"b.txt".into())
+        );
+        assert_eq!(
+            name("attachment; filename*=UTF-8''%C3%A5%20b.txt"),
+            Some("å b.txt".into())
+        );
+        assert_eq!(
+            name("attachment; filename=\"plain.txt\"; filename*=utf-8''better.txt"),
+            Some("better.txt".into())
+        );
+        assert_eq!(
+            name("attachment; filename*=iso-8859-1'en'%E5.txt"),
+            Some("å.txt".into())
+        );
+        assert_eq!(name("attachment"), None);
+        assert_eq!(name("inline"), None);
+        assert_eq!(name("attachment; filename=\"\""), None);
+        assert_eq!(name("attachment; filename*=UTF-8''%FF.txt"), None);
+        assert_eq!(name("attachment; filename*=klingon''x"), None);
+        assert_eq!(name(";;=;\"\"; filename"), None);
+        assert_eq!(name(""), None);
+        // Garbage in the name is the sanitiser's.
+        assert_eq!(
+            sanitize(&name("attachment; filename=\"../../x.sh\"").unwrap()),
+            "x.sh"
+        );
+    }
+
+    #[test]
+    fn a_response_names_the_file_unless_the_page_did() {
+        let (address, _requests) = serve_with(|head| {
+            match head.split(' ').nth(1).unwrap() {
+            "/named" => "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=\"../report.pdf\"\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx".into(),
+            "/bare" => "HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx".into(),
+            "/final/last.zip" => ok("x"),
+            _ => redirect("302 Found", "/final/last.zip"),
+        }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let get = |path: &str, name: Option<&str>| {
+            finish_with(
+                DownloadSource::Url(format!("{address}{path}")),
+                dir.path(),
+                name,
+                None,
+            )
+        };
+        assert!(get("/named", None).ends_with("report.pdf"));
+        assert!(get("/named", Some("mine.pdf")).ends_with("mine.pdf"));
+        assert!(get("/bare", None).ends_with("bare"));
+        // The final URL's segment, not the first's.
+        assert!(get("/go", None).ends_with("last.zip"));
+    }
+
+    fn transfer(
+        services: &mut Services,
+        engine: &str,
+        dir: &Path,
+        url: &str,
+        suggested: Option<&str>,
+    ) -> (RequestId, ServiceResult) {
+        let request = RequestId::next();
+        let result = services.transfer(engine, request, url, suggested.map(Into::into), dir);
+        (request, result)
+    }
+
+    fn lines(services: &mut Services) -> Vec<String> {
+        services
+            .completions(64)
+            .into_iter()
+            .filter_map(|c| match c {
+                Completion::Status(line) => Some(line),
+                Completion::Finished(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_engine_transfer_gets_an_empty_file_under_a_free_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("made");
+        let mut services = Services::new(|| {});
+        let url = "https://a.test/files/x.tar.gz";
+        let (_, first) = transfer(&mut services, "wpe", &folder, url, None);
+        let (_, second) = transfer(&mut services, "wpe", &folder, url, None);
+        let (_, named) = transfer(&mut services, "wpe", &folder, url, Some("../b.txt"));
+        let Ok(ServiceReply::Destination(first)) = first else {
+            panic!("{first:?}")
+        };
+        let Ok(ServiceReply::Destination(second)) = second else {
+            panic!("{second:?}")
+        };
+        let Ok(ServiceReply::Destination(named)) = named else {
+            panic!("{named:?}")
+        };
+        assert_eq!(first, folder.join("x.tar.gz"));
+        assert_eq!(second, folder.join("x.tar (1).gz"));
+        assert_eq!(named, folder.join("b.txt"));
+        for path in [&first, &second, &named] {
+            assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
+        }
+        services.shutdown();
+        // Quitting removes what no engine filled.
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn an_engine_transfer_reports_and_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut services = Services::new(|| {});
+        let (ok, result) = transfer(
+            &mut services,
+            "wpe",
+            dir.path(),
+            "https://a.test/a.bin",
+            None,
+        );
+        let Ok(ServiceReply::Destination(saved)) = result else {
+            panic!()
+        };
+        std::fs::write(&saved, "done").unwrap();
+        services.transfer_progress("wpe", ok, 2048, Some(4096));
+        assert_eq!(lines(&mut services), ["Downloading a.bin: 2 KB of 4 KB"]);
+        // Another engine's event, and a stale id, are ignored.
+        services.transfer_ended("servo", ok, Err("x".into()));
+        services.transfer_ended("wpe", RequestId::next(), Ok(()));
+        assert!(lines(&mut services).is_empty());
+        services.transfer_ended("wpe", ok, Ok(()));
+        assert_eq!(lines(&mut services), [format!("Saved {}", saved.display())]);
+        assert!(saved.exists());
+        services.transfer_progress("wpe", ok, 1, None);
+        services.transfer_ended("wpe", ok, Err("again".into()));
+        assert!(lines(&mut services).is_empty());
+
+        // A failure removes the empty file, and never one with content.
+        let (bad, result) = transfer(
+            &mut services,
+            "wpe",
+            dir.path(),
+            "https://a.test/b.bin",
+            None,
+        );
+        let Ok(ServiceReply::Destination(empty)) = result else {
+            panic!()
+        };
+        services.transfer_ended("wpe", bad, Err("é".repeat(300)));
+        let said = lines(&mut services);
+        assert!(
+            said[0].starts_with("Download of b.bin failed: é"),
+            "{said:?}"
+        );
+        assert!(said[0].len() < 260);
+        assert!(!empty.exists());
+        let (kept, result) = transfer(
+            &mut services,
+            "wpe",
+            dir.path(),
+            "https://a.test/c.bin",
+            None,
+        );
+        let Ok(ServiceReply::Destination(full)) = result else {
+            panic!()
+        };
+        std::fs::write(&full, "partial").unwrap();
+        services.transfer_ended("wpe", kept, Err("network down".into()));
+        assert_eq!(
+            lines(&mut services),
+            ["Download of c.bin failed: network down"]
+        );
+        assert!(full.exists());
+        services.shutdown();
+    }
+
+    #[test]
+    fn transfers_count_against_the_most_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut services = Services::new(|| {});
+        for i in 0..MAX_DOWNLOADS {
+            let (_, result) = transfer(
+                &mut services,
+                "wpe",
+                dir.path(),
+                &format!("https://a.test/{i}"),
+                None,
+            );
+            assert!(result.is_ok());
+        }
+        let (_, result) = transfer(
+            &mut services,
+            "wpe",
+            dir.path(),
+            "https://a.test/more",
+            None,
+        );
+        assert!(matches!(result, Err(ServiceError::Failed(m)) if m.contains("refused")));
+        let own = services.download(DownloadSource::Data(vec![1]), None, dir.path().into(), None);
+        assert!(own.is_err());
+        services.shutdown();
+    }
+
+    #[test]
+    fn cancelling_stops_every_download_and_removes_what_it_wrote() {
+        // Sends half of the body, then nothing, with the connection open.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/stalled.bin", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = io::BufReader::new(&stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            let head = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf";
+            stream.write_all(head.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut services = Services::new(|| {});
+        assert_eq!(services.cancel_all(), (0, Vec::new()));
+        let started = services.spawn_download(
+            DownloadSource::Url(url),
+            "stalled.bin".into(),
+            true,
+            dir.path().into(),
+            None,
+        );
+        assert!(started.is_ok());
+        let (moving, result) = transfer(
+            &mut services,
+            "wpe",
+            dir.path(),
+            "https://a.test/m.bin",
+            None,
+        );
+        assert!(result.is_ok());
+        let file = dir.path().join("stalled.bin");
+        let until = Instant::now() + Duration::from_secs(5);
+        while !file.exists() {
+            assert!(
+                Instant::now() < until,
+                "the download never created its file"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (count, asked) = services.cancel_all();
+        assert_eq!(
+            (count, asked.clone()),
+            (2, vec![("wpe".to_owned(), moving)])
+        );
+        assert!(!file.exists());
+        assert_eq!(lines(&mut services), ["Download of stalled.bin cancelled"]);
+        // Asked once, and the engine's answer says it was cancelled.
+        assert_eq!(services.cancel_all().0, 0);
+        services.transfer_ended("wpe", moving, Err("Cancelled by the user".into()));
+        assert_eq!(lines(&mut services), ["Download of m.bin cancelled"]);
+        assert!(!dir.path().join("m.bin").exists());
+        services.shutdown();
+    }
+
+    #[test]
+    fn a_transfer_its_engine_cant_stop_ends_as_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut services = Services::new(|| {});
+        let (moving, result) = transfer(
+            &mut services,
+            "wpe",
+            dir.path(),
+            "https://a.test/m.bin",
+            None,
+        );
+        assert!(result.is_ok());
+        let (_, asked) = services.cancel_all();
+        assert_eq!(asked.len(), 1);
+        services.abandon_transfer(moving, "its engine is gone");
+        assert_eq!(
+            lines(&mut services),
+            ["Download of m.bin failed: its engine is gone"]
+        );
+        assert!(!dir.path().join("m.bin").exists());
+        assert!(services.transfers().is_empty());
+        services.shutdown();
     }
 
     #[test]
@@ -1544,7 +2433,9 @@ mod tests {
         let started = services.spawn_download(
             DownloadSource::Url(url),
             "stalled.bin".into(),
+            true,
             dir.path().into(),
+            None,
         );
         assert!(started.is_ok());
         let file = dir.path().join("stalled.bin");

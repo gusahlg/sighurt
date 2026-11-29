@@ -53,6 +53,8 @@
 //!   typed in the find field.
 //! - `history.clear` forgets every visited page (`Effect::ForgetVisits`), with `[history]
 //!   remember` on or off; the executable's answer is a notice.
+//! - `download.cancel` stops every download in progress (`Effect::CancelDownloads`); the
+//!   executable carries it out and says how many it stopped.
 //! - `browser.fullscreen` asks for the window's fullscreen, or leaves it; `page.exit-fullscreen`
 //!   leaves the fullscreen of an element of the page shown, or says there is none
 //!   ([`crate::fullscreen`]). In the terminal `browser.fullscreen` is a notice.
@@ -245,6 +247,10 @@ impl BrowserState {
             }
             Command::HistoryClear => {
                 self.forget_visits(None, fx);
+                None
+            }
+            Command::DownloadCancel => {
+                fx.push(Effect::CancelDownloads);
                 None
             }
             Command::PageExitFullscreen => {
