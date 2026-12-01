@@ -1031,10 +1031,9 @@ keyboard).
 - Dismissing "leave this page?" by any way but Escape leaves the page, as before.
 - Known limits: a sign-in is asked only in a tab that already shows a page (Servo and WPE WebKit
   ask for a page's document): the first address of a new tab that wants one fails as refused, and
-  loads after a page in that tab is shown. In Servo a sign-in asks and takes the password, but
-  the end-to-end test has not yet seen the signed-in page load (open: use WPE WebKit for such a
-  site); and Servo 0.7 does not ask "leave this page?" when you leave by the address line (the
-  page is left). CEF, Ladybird and NetSurf do not ask through it yet:
+  loads after a page in that tab is shown. The address `sig` keeps for a page you signed in to
+  (the address line, the session) holds no user name or password, whatever the engine reports. Servo 0.7 does not ask "leave this page?" when you leave by the address line
+  (the page is left). CEF, Ladybird and NetSurf do not ask through it yet:
   what they do with a page's dialogs and sign-ins is unchanged (CEF suppresses dialogs and
   cancels sign-ins).
 
