@@ -2100,7 +2100,7 @@ finding was checked against the plan and the code before it was acted on.
   "Review and rulings"). New: `sighurt_api::ui` (`Interface` with a `window` and a `terminal`
   tree and a `density`; `Node::{Column, Row, Overlay, Leaf}`; the components `TabBar`,
   `AddressBar`, `StatusBar`, `CommandLine`, `Summary`, `PageView` with `PageSlot::MAIN`, and
-  `Label` with an `id`, which no frontend shows yet; `Node::check`; the structural operations
+  `Label` with an `id` (drawn by both frontends since round 4: the window on `label-1` to `label-3`, the terminal as lines); `Node::check`; the structural operations
   `place`, `position`, `remove`, `overlay` and `get_mut`, applied together and checked once by
   `Interface::change` and `Node::change`; the presets `Interface::standard`, `Node::standard`,
   `Node::terminal`); `Theme::interface`, which `ChromeEvent::Configure` carries;

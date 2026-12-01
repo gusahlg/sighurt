@@ -5263,3 +5263,639 @@ Newest last. Each entry says what was decided and why.
     not run. Work: Claude Sonnet 5.5 (the implementation, its fixes, the terminal and
     chatgpt.com runs of 164), Claude Opus 5.5 (the review), Claude Fable 5.2 (the design,
     the rulings).
+
+166. **Servo's timer crash: the user's SIGSEGV is a garbage-collection hazard in Servo 0.7,
+    fixed in the vendored servo-script** (29 November to 1 December 2026, branch `r4-crash`).
+    The user's `sig` had crashed on their machine: `coredumpctl` shows sig 1.0.0 (22 November)
+    and 1.1.0 (28 November), both `--gui`, dying with SIGSEGV on a Servo script thread with one
+    stack, `JS::GetNonCCWObjectGlobal` from `GlobalScope::from_object` from
+    `script_bindings::callback::call_setup` from `OneshotTimers::fire_timer`. *Cause*: Servo 0.7
+    includes servo/servo#48315, which stops rooting a stored callback, so one is alive only
+    while something traces it. `fire_timer` moves every timer that is due into a local `Vec`
+    that nothing traces and runs them one after the other; while the first runs JavaScript, a
+    collection frees the functions of the others that only their timer held (an anonymous
+    `setTimeout(() => ..., 0)`), and calling the next reads the realm of a freed object. A page
+    that schedules timers together and allocates in the first one is enough (upstream issue
+    servo/servo#48538, the same stack). *The fix* is the third part of
+    `third_party/servo-script/SIGHURT-PATCH.md`: upstream's servo/servo#48548 (commit
+    3ae0049380, 3 October 2026, after 0.7's branch) ported as it is. A timer taken out of the
+    list is rooted (`OneshotTimer::root`: its function a `RootedCallback`, its arguments a
+    `RootedTraceableBox`) for as long as it is out, through its call and an interval's
+    rescheduling, and JS timers are split from the others (`OneshotTimerOrJsCallback`,
+    `GlobalScope::schedule_js_callback`). The one hunk that did not apply is the collection
+    loop, because 0.7 lacks #48558 (which only preallocates that `Vec`); it takes the rooted
+    timer the same way. The round's rules forbade any change under `third_party/` except the
+    crash lane's, because a change rebuilds Servo for every lane sharing a tree. *The same
+    merge* also holds, from commit titles only: the Wayland host no longer panics
+    `wayland-client` on a NUL in a field's surrounding text or a clipboard type; a DMA-BUF the
+    compositor does not import is refused before `create_immed` (WPE), NULs from WebKit's
+    callbacks are handled, and WPE's inbox is dropped outside its borrow; CEF refuses a popup or
+    navigation when its handler panics; Ladybird checks the shim's frame; a huge key code
+    saturates; and `sites.sh` and `stress.sh` are new scripts. *Evidence*: the regression pages
+    are `apps/sighurt-browser/tests/pages/timers-gc.html` (the shape of upstream's crashtest
+    `pending-timer-crash.html`, in rounds), `interval-gc.html`, `foreign-callbacks.html`,
+    `webgl-buffers.html` and a page with a NUL field, run by `engines.sh OUT crash`, each page
+    in its own `sig`. Against the unpatched tree `timers-gc` ends with "Segmentation fault (core
+    dumped)" and the scenario fails 7 checks (`crash/runs/unpatched.log` in the round's
+    directory); on the merged tree, on louise-pc, 1 December, `engines.sh crash` passes 13 of 13
+    (`verify/engines-2-crash.log`), and a probe page ran 480 of 480 timers. The first run on the
+    merged tree failed 2 checks, both the test's: a page that only changes its title rewrites no
+    session file, which the check waited for, so the timer pages now tell the server when they
+    are done (`/done/<page>-ok`, commit 42390f1). *Left for later*: the WebGL buffer guard of
+    part one (older than this round) is still a guard and not a fix (the call sequence that
+    unbalances the counter has not been found); the sources give no result for the lane's
+    `sites.sh` and `stress.sh` runs; a crash nobody has met yet is what 167 is the floor under.
+    Work: Claude Opus 5.5 (the crash lane: the diagnosis, the port, the scenario, the
+    hardening), Claude Fable 5.2 (the crash evidence, the test fix, the merge).
+
+167. **`sig` restarts itself after a crash** (29 November to 1 December 2026, branch
+    `r4-recover`; `docs/rewrite/recover-2026-11-29.md`). Engines run in `sig`'s process, so a
+    native crash takes the whole browser down, and the user's had crashed (166). This is the
+    floor under the crashes nobody has found: `sig` starts again with its session restored and
+    writes down what happened. *The design* (the lead's): on Unix an interactive run forks at
+    the start of `main`, before any thread, engine, window or terminal (`supervise::start`,
+    `apps/sighurt-browser/src/supervise.rs`). The child goes on as the browser; the parent,
+    `sig-supervisor` on Linux, only waits, forwards SIGTERM, SIGINT, SIGHUP, SIGUSR1, SIGUSR2
+    and SIGQUIT to the browser, and ends as it ended: with its exit code, or by the signal for
+    any signal but a crash. SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE, SIGTRAP and SIGSYS are
+    crashes: the first and second within 60 s are recorded and a new browser is started, the
+    third is recorded and the supervisor says it gives up and dies by that signal
+    (`supervise::decide`, a pure function). For the terminal frontend the supervisor puts the
+    terminal back first (`sighurt_tui::term::leave`, then the saved `termios` and file flags).
+    One line goes to `crashes.log` beside `session.toml` (mode 0600, the last 200 records, at
+    most 64 KiB): time, version, frontend, signal, pid, run time, restart number, never a URL or
+    a title. The new browser gets `Environment::after_crash`: the core restores the session as
+    at any start, opens the command line's addresses only when nothing was restored, says in one
+    notice what happened, and when the crashed browser lived under 10 s loads no page and shows
+    a `sig://home` tab, the restored tabs all there and unloaded. No supervisor for `--dump`,
+    `--help`, `--version`, `--default-config` or an argument error, with `--no-restart` or
+    `SIG_NO_RESTART`, or on Windows. On Linux the browser asks for SIGTERM when its parent dies
+    (`PR_SET_PDEATHSIG`); macOS has no such call, so a browser whose supervisor was SIGKILLed
+    goes on unsupervised. **Every test or script that signals or measures the pid it starts sets
+    `SIG_NO_RESTART=1` in its launch helper**, or it measures the supervisor (commits b72d34c
+    and 2057ee4). The supervisor is not a sandbox. *Found on the first full run of its scenario,
+    on 1 December*: a browser started after a crash inherited the name `sig-supervisor`, so
+    `pkill -x sig` missed it; every browser now takes back the name `sig` was started with
+    (`PR_GET_NAME` before the first fork, commit 8c0e8f3). The same run showed that the restart
+    follows the core dump: the status of a crashed browser arrives when the kernel has written
+    its core, 17 s under `systemd-coredump` for a `sig` with the demo engine on a busy machine,
+    and the dying process holds the session lock until then. The scenario and the pty tests now
+    turn core dumps off and bound their waits (178). *Evidence*: the unit tests of `decide` and
+    `bound_log`; the core's tests of the notice, the command line after a crash and the guard;
+    `tests/tui.rs` `supervised_*` on louise-pc, 6 of 6 after commit 56110af (the first run
+    failed 2 of 6; that commit moves the supervisor's termios to rustix, as the terminal
+    frontend does, because the C library's round trip changed the pty's speeds, and makes the
+    loop test wait for the session's first save). on the tree before the fix `headless.sh`
+    passed 420 checks and failed 7, all seven in the supervisor scenario (the verification of 1
+    December), and the scenario has been bounded since; its run on the finished tree is part of
+    the final verification, not cited here. *Left for later*: Windows has no supervisor, and on
+    macOS a browser whose supervisor was SIGKILLed goes on unsupervised. Work: Claude Fable 5.2
+    (the design, the name fix, the scenario's bounds, the pty tests' fixes), Claude Opus 5.5
+    (the lane that built it).
+
+168. **Customization: questions, not events, and the plumbing** (29 November 2026 to 1 December,
+    branch `r4-experience`; `docs/rewrite/customization-2026-11-29.md`, with the lead's rulings
+    and the review). The user asked that customization stay Rust compiled into the executable
+    and be "better, more philosophically pure and nicer". *The principle*: a function of an
+    experience is always the answer to a question the browser asks at a defined point (what does
+    this key do, what does this command run, what does this line say, which mode does this
+    address start in); it reads a bounded read-only view (`sighurt_api::keymap::Browser`) and
+    returns data, and holds nothing of the browser. Event reactions are rejected: a command must
+    have the user behind it, and a reaction to a page's event would hand pages the clipboard,
+    synthetic keys and the activation rules. After the review the rule is worded as: no function
+    of an experience turns a non-user event into commands; every question asked outside a user's
+    own key, command or click has a restricted result type (a mode, a text) and the core owns
+    the state it needs. Event-driven behaviour is not excluded, event-driven authority is. *Part
+    5 of `experience-2026-11-15.md` (configurations as Wasm modules) is withdrawn*: the user
+    wants Rust compiled into `sig`; its purity rules stay, justified by the pure core. *The
+    plumbing*: `main` is `run(sighurt_config_example::configure())` and `run(experience)` holds
+    what `main` held, in the same file (the supervisor was added to `main` at the same time).
+    `sighurt-runtime` no longer depends on `sighurt-config-example` and never calls
+    `configure()`; `sighurt_runtime::registry::Checked::new(experience)` checks the experience
+    once for both frontends (its keys, interface and commands), the frontends' options carry it,
+    and an experience with any problem is not used: the default runs, with a notice.
+    `SIGHURT_EXPERIENCE=/absolute/file.rs` at build time compiles that file in through
+    `sighurt-config-example`'s build script (a `#[path]` stub in `OUT_DIR`; the path escaped as
+    a Rust string; a relative or missing path is a build error; `rerun-if-env-changed`).
+    `configure()` stays the crate's only required export, so the user's NixOS `postPatch`, which
+    replaces the whole `lib.rs`, still works; which file was compiled in is optional metadata.
+    `sig --check-config` prints the experience compiled in and every problem of it and of the
+    configuration file for each frontend the build has, exits 1 when there is one, and is never
+    supervised. Every call of a user's function (a custom action, a mode's fallback, a computed
+    command, a label) goes through `sighurt_core::guard(describe, f) -> Result<R, Panicked>`,
+    which sets a scoped thread-local marker (`guarded()`) and catches only the invocation: the
+    key is taken with no commands, a notice names the function, and the terminal's panic hooks
+    and `main`'s hook, which honour the marker, neither restore the terminal nor log the payload
+    (it can hold page text). State the function captured is not rolled back, and a destructor
+    that panics while unwinding can still abort. The workspace therefore keeps unwinding panics
+    in every profile. *Review*: GPT-6 Astra read the study and the rulings
+    (`reviews-customization-astra.md`, 14 findings with `file:line` evidence) and all 14 were
+    adopted. The ones that changed the build: the terminal's panic hooks restore the terminal
+    before unwinding reaches a catcher (the marker); computed commands must be evaluated at
+    their position and not expanded with the binding; the parsers need descriptors, not names; a
+    mode by address needs an explicit ownership state and a reconcile before the page's text
+    input is derived (169); `configure()` stays the only required export; and the
+    question-shaped syntax is not itself the security boundary (the wording above). *Left for
+    later*: settings from Rust (the lead is to ask the user before it is built), a user crate
+    owning `main` out of tree, a pen component in the tree, folding the line chrome in; nothing
+    a user wrote changes meaning in 1.2.0. *Evidence*: the acceptance script `accept/run.sh` of
+    the lane (two copies of the tree at one commit, each with its own target directory): the
+    NixOS `postPatch` applied by hand builds and `--check-config` reports no problem, the same
+    user file compiled in through `SIGHURT_EXPERIENCE` gives the same keys
+    (`SAME-KEYS-AT-HEAD`), a bad fixture experience reports its one problem and exits 1, and a
+    relative or a missing path fails the build with a message; `tests/fixtures/experience.rs`
+    compiled in, with the tests that need it in `tests/tui.rs`; the key snapshot
+    `sdk/sighurt-config/tests/defaults.keys`, which the ergonomics did not change. On 1 December
+    the lead checked the user's own `/etc/nixos/sighurt/experience.rs` against the new tree: it
+    compiles and `--check-config` says no problems. It starts from `Experience::default()`, so
+    it inherits `ctrl-s`, `f`, `F`, `y l`, `ctrl-c`, `y s`, `p` and `P`; its own `ctrl-v`
+    (passthrough) replaces the default's `page.paste`, so `page.paste` has no NORMAL key for
+    them. Nothing in `/etc/nixos` was edited. Work: Claude Fable 5.2 (the study, the rulings,
+    the check of the user's file), GPT-6 Astra (the review), Claude Opus 5.5 (the lane).
+
+169. **Commands of the experience, a mode by address, and a kinder SDK** (same round and
+    branch). *Commands*: `sig.commands.define(name, commands)` names 1 to 8 built-in commands,
+    as a `[commands]` alias does, and `define_fn(name, describe, f)` computes them when the
+    command is run from its one optional argument (the rest of the line) and the `Browser` view
+    (`sighurt_api::commands::{Definition, CustomCommand}`, `Command::Custom(name, argument)`). A
+    command of the experience is typed on the `:` line, bound from TOML, bound in the
+    experience, listed on the help page. A computed command is evaluated at its execution
+    position, seeing the browser as the commands before it left it (`["tab.next", "copy-title"]`
+    copies the new tab's title); its whole result (at most 64 built-in commands, no custom
+    command inside) is validated before any of it runs, and an invalid one runs nothing and is a
+    notice. It never repeats on a held key; a static definition keeps the rule that no mode
+    switch may be in it. Parsing takes descriptors (`CommandSet`'s second constructor), and both
+    window chromes and the terminal build their parsers from them. Precedence keeps provenance:
+    bundled defaults, then the experience, then the user's file; the bundled `help` alias does
+    not override an experience's `help`, which the default experience defines (the bundled file
+    still does too). The canonical argument has its edges trimmed, its inside kept, no quoting
+    and no `;`. *A mode by address*:
+    `sig.keys.mode("passthrough").auto_on("https://docs.google.com")` (`Mode::auto_on`, at most
+    64 `UrlPattern`s; no TOML). In `settle`, before the page's text input and the indicator are
+    derived, `Engine::reconcile` asks which mode the shown tab's committed address starts in.
+    The trigger is that address changing (a same-document commit counts; a pending address
+    never) or the shown tab changing. An interval is the tab and the winning mode: entering it
+    saves the current mode as its baseline and owns the mode; when it ends and is still owned,
+    the baseline is restored before the next interval is entered (normal, A, B, unmatched ends
+    in normal); `input.mode` from anywhere clears the ownership, so a user who left the mode
+    stays where they went and a reload of the same address enters nothing. The switch is the key
+    engine's own and never `run_command` (which would dismiss a pending file choice): it drops
+    an unfinished sequence, lifts no typing hold, grants no activation and never gives typing
+    back to a page whose tab came to the front by itself. Two modes with one pattern are a
+    `Keys::check` problem; the most specific pattern wins. *The SDK* (from the user's real file,
+    all additive): `IntoAction` for `[&str; N]` and `Vec<&str>`, `From<Command>`,
+    `From<Vec<Command>>` and `From<Option<Command>>` for `Outcome` (`None`: taken, nothing
+    runs), `custom` taking `Into<Outcome>`, `Browser::active()` (the selected tab) and
+    `Browser::mode()`, `Mode::strict(name)`, the table handles' `indicator`, `page_text` and
+    `unmatched`, `Experience::check`, and `close_tabs_where`. *Evidence*:
+    `fuzz_custom_commands_round_trip_with_their_descriptors` in `sighurt-api`;
+    `crates/sighurt-core/tests/browser.rs`, which the lane changed 273 lines for commands and
+    modes by address; the key snapshot test `defaults_keys.rs`, the same keys after
+    `defaults.rs` was rewritten with the new ergonomics; the fixture experience in
+    `tests/tui.rs`; on louise-pc the lane's own `headless.sh` run of `commands`, `config`,
+    `example`, `main` and `pages`, no failed check. *Left for later*: TOML does not get
+    `auto_on`. Work: Claude Opus 5.5 (the lane), Claude Fable 5.2 (the rulings, the merge),
+    GPT-6 Astra (the review of the design).
+
+170. **Labels: text the experience computes, in both frontends** (29 November to 1 December
+    2026, branch `r4-labels`, merged on 1 December; "Labels, built" in
+    `docs/rewrite/interface-2026-11-16.md`). `Component::Label` (an `id`, text fixed or
+    computed) was in the interface tree since the interface round of 16 November and no frontend
+    drew it. Now `label(describe, f)` in the prelude, `label(Side, text)`,
+    `overlay_label(Anchor, text)` and `terminal.label(Side, text)` put one in either tree. The
+    question a label answers is "what does this line say now": its function reads the `Browser`
+    view and returns `Vec<Span>`, a `Span` being text and a `Tone` of the theme (`Text`,
+    `Muted`, `Dim`, `Error`, `Accent`), never a colour or a font. The core evaluates the running
+    frontend's labels after every update, after `settle` (`sighurt_core::labels`), keeps what
+    they say and redraws the chrome (`Effect::RedrawChrome`) only when it changed, so page
+    animation, which reaches no update, evaluates nothing; there is no timer, and a clock is not
+    expressible by design. The text is contained by `sighurt_api::ui::contain_spans` (at most 8
+    spans and 256 characters together, control and bidi characters gone), as a page's title is,
+    and again by each chrome. A panicking function is caught by `sighurt_core::guard` (168),
+    shows nothing, gets one notice, and is not called again while the tree has that label.
+    `Node::check`: at most 3 labels per tree with unique ids, a label a strip in a column (never
+    in a row) or in the window an overlay layer, one line in the terminal. In the window each
+    label is a surface of its own (`label-1` to `label-3`, a fixed pool, dropped before the
+    status strip), because with the wgpu and Vulkan backends a surface is a swapchain
+    re-rendered whole and a label that shared `chrome` would re-render the tabs and toolbar at
+    every change; the terminal draws labels as lines, dropped first when the page would lose its
+    last room. The branch's own test hook, the runtime environment variable
+    `SIGHURT_TEST_LABELS` (debug builds), contradicted "the runtime never picks an experience",
+    so at the merge it was replaced by the fixture experience
+    `apps/sighurt-browser/tests/fixtures/experience.rs` compiled in through
+    `SIGHURT_EXPERIENCE`: a test experience is compiled in one way. The experience lane's
+    `guard` is the one helper; the labels' own was dropped. *Evidence*: on the merged tree on
+    the desktop, 805 tests of the light crates passed (golden images for each label placement
+    included), `sighurt-tui` 263, and the two fixture tests of `tests/tui.rs` pass with the
+    fixture built in; on louise-pc `headless.sh labels` 27 of 27 (the label surfaces mapped
+    under `cpu`, `wgpu` and `vulkan`, no chrome paint from page animation, a label change paints
+    only label surfaces, and the hint overlay shown with the label lines). *Left for later*: a
+    function that panics shows "nothing until `sig` starts again" in the notice, but the label
+    is enabled again when the tree changes (a reload with another `[ui.layout]`); the window's
+    title as a function; the lane's `tui.rs` test writes a grid dump to a hard-coded machine
+    path (harmless elsewhere). Work: Claude Opus 5.5 (the lane and the merge), Claude Fable 5.2
+    (ruling F).
+
+171. **The small actions: copy, scroll, hard reload, paste-and-go, Ctrl+wheel zoom, links other
+    programs own, titles** (29 November to 1 December 2026, branch `r4-actions`). From the audit
+    of what `sig` lacked (`round-1129/audit/basic-actions.md`, a Sonnet read-only audit whose
+    rows were leads, not facts). *Commands*: `page.copy` (`EngineCommand::Copy`, capability
+    `copy`: Servo's `EditingAction(Copy)`, WPE's `execute_editing_command("Copy")`, CEF's Ctrl+C
+    path, the demo; the Wasm, Ladybird and NetSurf engines say they cannot), whose clipboard
+    write is a page request like any other: after `page.copy` the core lets that document's next
+    non-empty write through once, and a new document drops the grant; `page.scroll
+    up|down|left|right [n|half|page]` and `page.scroll top|bottom` (lines, half and page are
+    `Effect::Scroll`, offered first to `Frontend::scroll`, which the terminal's text mode
+    answers by scrolling its rows, otherwise a wheel event the runtime sizes from the target at
+    the pointer's last position or the centre, a line being 40/120 of a notch; top and bottom
+    press Home and End); `page.reload hard` (`Reload { bypass_cache }`, capability
+    `reload_bypass_cache`: WPE, CEF and the demo; Servo 0.7's reload has no cache mode in the
+    pinned sources, so there it is a normal reload and a notice says so); `page.open-clipboard`
+    and `tab.open-clipboard` (a text `ClipboardRead`, at most 8 KiB, control characters become
+    spaces, each failure a notice). *Mouse*: `[input.buttons] ctrl-wheel-up` and
+    `ctrl-wheel-down` default to `page.zoom-in` and `page.zoom-out`, one command per notch
+    (fractions and 60 px of touchpad add up), a taken event never forwarded, `""` leaves
+    Ctrl+wheel to the page. *Other programs*: a link no engine is routed to whose scheme
+    `permissions::is_external` allows (`mailto:`, `tel:`) becomes `Service::OpenExternal` and
+    uses up the click, a notice without one; `smb`, `ssh`, other never-external schemes and
+    `javascript:` stay refused. *Titles*: the window's follows the shown tab
+    (`TabSummary::page_title`, then " — Sighurt", cut at 256 bytes, sent with
+    `xdg_toplevel.set_title` only when it changes) and the terminal's is OSC 2, sanitized and
+    cut at 128 characters, with the xterm title stack pushed on entry and popped on every
+    restore path. *Default keys* added: `ctrl-c` (window) and `y s`, `y t`, `h`, `l`, `R`, `s`,
+    `D`, `<`, `>`, `g $`, `g h`, `p`, `P`; changed: `ctrl-d` and `ctrl-u` scroll half a page
+    (they were page down and up) and `g g` is the top (the single `g` is gone, so `g $` and `g
+    h` can exist). The user's own keys in `/etc/nixos/sighurt/experience.rs` replace the
+    defaults with the same meaning for `g g`, `g $`, `g h`, `D`, `<`, `>` and `y t`. WPE's
+    adapter was fixed on the way (commit b2f92ef): copy acts for the view it was asked of, pixel
+    scroll deltas undo WebKit's 2.5 times, and a link for another program goes to the core with
+    or without a gesture. *Evidence*: `crates/sighurt-core/tests/actions.rs` (8 tests at the
+    lane's end); on the desktop the light crates 625 passed, `sighurt-tui` 222, `tests/tui.rs`
+    54, both cross-checks clean; `headless.sh actions` 13 of 13; and on louise-pc on the merged
+    tree `engines.sh actions` 39 passed, 0 failed (`verify/engines-1-actions.log`), after the
+    first Servo and WPE run of the lane's scenario had failed 4 checks in WPE (copy, the
+    half-page scroll at 125 %, the cache test of the reload, a silent script's `mailto:`), which
+    the lane fixed. *Left for later*: `y f` in text mode was tested by a unit test of
+    `BrowserEvent::LinkFocused` only (the demo's links are not http); the diagnostics carry
+    neither status text nor zoom, so `headless.sh actions` reads a test-only `demo-status:` line
+    (`SIG_DEMO_STATUS_LOG`). Work: Claude Opus 5.5 (the lane lead: design, API, core, runtime,
+    adapters, defaults), Claude Sonnet 5.5 (three subagents: the terminal, the window and demo
+    engine, the `engines.sh` scenario).
+
+172. **Link hints** (29 November to 1 December 2026, branch `r4-hints`;
+    `docs/rewrite/hints-2026-11-29.md`). `page.hint [follow|tab|copy]`, bound to `f`, `F` and `y
+    l` (not Vimium's `y f`, which already copies the link under the pointer), labels what can be
+    activated in the visible page with prefix-free labels from `[hints] alphabet` (default
+    `asdfghjkl`; 2 to 32 distinct characters), and the user types a label. The core's hint mode
+    (`sighurt_core::hints`) starts only for the front tab's committed document while the window
+    and the page have the keyboard, and takes keys before the key engine: characters narrow the
+    labels, Backspace takes one back, Escape ends it, any other key ends it and is then handled
+    as usual; a click, a scroll, a command, the tab or page changing and `PageAreaChanged` end
+    it too. The targets (`sighurt_api::hints`: `HintTarget`, `HintTargets`, at most
+    `MAX_HINT_TARGETS` = 500 in document order, `truncated` when cut) come from the frontend
+    first (`Frontend::hints`: the terminal's text mode labels its own text) and otherwise from
+    an engine that declares `hints` (Servo, WPE WebKit and the demo engine) as
+    `EngineCommand::Hints` answered by `EngineEvent::HintTargets`, which counts only for the
+    current request, view and document and which the runtime drops when `HintTargets::check`
+    fails; other engines and `sig://home` answer that they cannot. The finder is
+    `sighurt-semantic`'s `hints.js`, in the extraction's world and sharing its node ids. A pick
+    acts through the semantic path (`Activate`, or `Focus` for a field: a user activation in the
+    page), opens a link in a new tab under the page-navigation rules (`By::Page`, no `sig:`), or
+    copies its address; an engine refusing the action reports `EngineEvent::SemanticRefused`.
+    The window draws the labels on a host-owned transparent shared-memory overlay above every
+    chrome surface and the prompt's surface below it, drawn by `sighurt_ui::hints` with a CPU
+    backend of its own whatever the renderer (not a chrome surface, so not counted in the
+    interface's cap); the terminal draws them as cells, kitty's picture sent again below the
+    cell backgrounds while they show. *The WPE defect the end-to-end test found*: with semantics
+    off (the window) nothing held WebKit's named world `sighurt`, so WebKit dropped it after the
+    script ran and the action after a label found no node table and was refused as missing;
+    `Then::Hints` now registers the message handler in that world first (commit eb4adaa), which
+    keeps it alive. *Limits*: a page that scrolls itself after the labels are drawn is not
+    noticed; cross-origin frames and closed shadow roots are not hinted; an element is judged
+    covered from two points only; in Servo the script runs in the page's main world, which a
+    page can observe; sixel draws the labels again after every frame; `hints.js` adds ids to the
+    shared reverse map past the extraction's cap and never evicts them, bounded per request but
+    growing over repeated `f` on a big page until the document goes. *Evidence*: on louise-pc
+    `headless.sh hints main labels` hints 88 of 88, main 29 of 29, labels 27 of 27; `engines.sh
+    hints` (local pages: a link, a new tab, a copied address, a field, Escape, a same-origin
+    frame, a page its script scrolled, 2 000 links cut at 500 with a notice) Servo 39 of 39 and
+    WPE 39 of 39 after the fix (WPE failed 7 checks before it); `tests/tui.rs` text-mode, kitty
+    and sixel tests, 3 hint tests; clippy of the Servo and WPE adapters clean. *Left for later*:
+    images were not a target kind (174 adds `page.hint image`); the full `engines.sh` and
+    `headless.sh` were not run by the lane (the lead's verification covers them); `sync_hints`
+    takes the scale from the first chrome lease, right with one window. Work: Claude Opus 5.5
+    (the lane, in two sessions), the lead's merge by Claude Fable 5.2.
+
+173. **Downloads run, and saving a page is a download** (1 December 2026, branches
+    `r4-downloads` and `r4-dlfix`). The user asked that Ctrl+S save a website's content into a
+    file and that `sig` allow downloading files from websites, and to "choose the most
+    philosophically pure path". The lead's ruling: one mechanism. `page.save` (no argument,
+    `ctrl-s` in NORMAL in both frontends) asks the existing download service for the shown
+    document's committed address, as the user's own request: no page throttle, no click needed,
+    the same policy, names, folder, cookies, notices and `download.cancel`. An `http` or `https`
+    address with a host is `DownloadSource::Url`; a `data:` address is `DownloadSource::Data`,
+    decoded by the core; WPE WebKit's own transfers are `DownloadSource::Engine`. Nothing is
+    saved for `file:`, `sig:`, `about:`, `blob:`, a page with no document or a failed one
+    ("There is nothing to save here"); a failed save is the notice `Couldn't save the page:
+    <error>` (the core tracks at most 8 in `Actions::saves`). Names: the server's
+    `Content-Disposition` name, then the final address's last path segment, then the host, and
+    `.html` added to an HTML response whose name has no extension (a host's `.com` does not
+    count: `example.com.html`); this applies to every download. The runtime asks the engine's
+    `CookieJar` for each hop of a fetch and never sends a cookie to another host after a
+    redirect, at most 8 downloads at once, never overwrites, never a dot file. *The first run on
+    the merged tree (1 December, 8d23d8b, louise-pc, the first run of the scenario ever) passed
+    23 and failed 13* (`verify/downloads-findings.md`): Servo downloaded nothing and `page.save`
+    never reached the server in either engine; WPE left `~` backups and partial files. The
+    causes, fixed by the `dlfix` lane (Claude Opus 5.5): the frontends' engine wrappers did not
+    forward `cookie_jar` or `cancel_download` (so every fetch had no cookies and
+    `download.cancel` never reached a WebKit transfer); WPE had no cookie jar (new
+    `engines/sighurt-engine-wpe/src/cookies.rs`, through `webkit_cookie_manager_get_cookies` on
+    the owner thread, HttpOnly included, SameSite=Strict filtered); the WPE adapter pre-created
+    `<name>.wkdownload`, which WebKit 2.52 opens with `g_file_replace(make_backup=TRUE)`, hence
+    the `~` backup and a `.goutputstream-XXXXXX` file a cancel left, so it now only checks that
+    the name is free; Servo's unknown-content check tested `location.origin`, which stays the
+    address's origin, and now tests `window.origin`; Servo reports no `LoadStatus::Started` for
+    an unknown-content document a link opened, so the navigator gave it the previous document's
+    generation and the once-per-document guard blocked every later download (the guard now marks
+    the DOM document); Servo 0.7 has no `download` property on links (the hook reads the plain
+    property); and it runs user scripts only in top-level documents (the hook installs itself
+    into each same-origin frame, and the adapter drops a queued address of another origin). *The
+    fourth servo-script patch*: Servo 0.7 ignores `Content-Disposition`, and an embedder sees
+    requests only (`load_web_resource`), never a response's headers before the commit, so an
+    attachment of a type Servo shows (text, CSV, JSON, HTML, an image) was shown. For a
+    top-level navigation whose response says `attachment` (the disposition type,
+    case-insensitive, read as bytes, `is_attachment`), `ParserContext::process_response` sets
+    the content type to `application/octet-stream`, Servo commits its "Unknown content type"
+    document and the adapter's existing path downloads that address; frames keep showing theirs.
+    `SIGHURT-PATCH.md` says how to drop it when Servo gives embedders downloads or headers. *The
+    lead's follow-up*: a header with a byte outside ASCII hid the attachment and its name, so
+    `is_attachment` reads bytes and the runtime's `header_text` reads UTF-8 and otherwise
+    Latin-1 (commit 45b0e85). *The loopback rule*: `page.save` fetches the committed address
+    even on `localhost` or a private network (the user's own request for the page they are
+    looking at; redirects stay on http and https); a page's own downloads in Servo are fetched
+    only for its own origin or address, the core's throttle (one a second per tab, 8 at once)
+    unchanged, and WPE's are WebKit's transfers. *Evidence*: on louise-pc on the merged tree
+    (439b748 plus the lane) `engines.sh downloads` passed 62 of 62, Servo and WPE WebKit (run 6
+    of the lane, from 12 failures in run 1; that run still held temporary diagnostics, which
+    commit 6ab3ae6 removes), including `ctrl-s` of a page behind an HttpOnly cookie, a redirect,
+    another site that is sent no cookie, a zip with no name, `<a download>`, a script's blob, a
+    text file sent as an attachment, a `data:` page, a picture, a download in a frame, a second
+    download while one runs, one that outlives its closed tab, `page.save` while loading, and
+    `download.cancel` with three running, nothing left in the folder; core tests in
+    `crates/sighurt-core/tests/actions.rs` (5 new, the harness gained a `servo` engine because
+    `data:` routes only there) and runtime tests in `services.rs`. WPE's adapter test, which
+    still expected `DownloadSource::Url`, now expects `Engine` (commit 83cce03). *Left for
+    later*: CEF downloads and a Wasm guest's `download_url` can name any http or https address,
+    loopback included, which `sig`'s own fetch gets without cookies and saves to the downloads
+    folder (SECURITY.md says so; the candidate fix is a destination rule in the runtime's
+    fetch); CEF has no cookie jar, so a login-protected page saved through CEF has no cookies;
+    Ladybird and NetSurf hand over buffered bytes as `Data`; in Servo an attachment inside a
+    frame stays in the frame, an `<a download>` in a frame of another origin is a navigation of
+    that frame, and an attachment or unknown content is asked of the server twice (a one-time
+    link or a POST's answer cannot be saved that way, and the tab shows Servo's "Unknown content
+    type" page for a moment); `page.save` refetches the address and is not a snapshot of the
+    page as it is now. The clippy of `cookies.rs` and the Servo runtime, the adapters' library
+    tests and `engines.sh links` were queued by the lane and not run by it; the rerun of
+    `engines.sh downloads` after the follow-up is part of the final verification. Work: Claude
+    Sonnet 5.5 (`page.save`, the merge of `r4-downloads`), Claude Opus 5.5 (`r4-dlfix`), Claude
+    Fable 5.2 (the ruling, the follow-up, the merges); the engine transfers, cookies per hop and
+    `download.cancel` of the first downloads lane were written before and the sources do not
+    record that lane's model.
+
+174. **Copy and paste work with text and pictures: `page.paste`, a page's one picture, and
+    `page.hint image`** (1 December 2026, branches `r4-clip` and `r4-image`; README's "Copy and
+    paste"). The user asked for copy and paste "to work with text and images". The lead's
+    ruling: copy and paste are commands that work in every mode (`page.copy`, 171;
+    `page.paste`), and copying a picture is a fetch whose destination is the clipboard.
+    *`page.paste`* (`Command::PagePaste`, `EngineCommand::Paste`, capability `paste`; `ctrl-v`
+    in NORMAL in the window, the terminal pastes by itself) stands in for the key press decision
+    164's paste rule requires and for nothing else: `BrowserState::clock` records the latest
+    time any event carried, and `page_paste` stamps the shown view's activation as a key
+    delivered to that document would (`View::key_activated`), so the front tab, keyboard,
+    focused window, 2 s, one-use and grant checks apply word for word, and with no event time at
+    all it fails closed. Each adapter does what its own paste key does (Servo and WPE start
+    `Service::Paste { files: true }`; CEF its text paste; the demo reports what it got; Wasm,
+    Ladybird and NetSurf say they cannot). *A page's clipboard write* may now carry one
+    `image/png` item beside its text and HTML, only when its bytes are a PNG (the signature and
+    an IHDR chunk of length 13 with width and height of 1 to 2^31-1, a valid depth and colour
+    type), at most `MAX_PASTE` (16 MiB), under the ordinary 5 s write activation rule
+    (`permissions::page_write_items`, `is_png`); a second picture, a fake PNG, other image
+    types, `text/uri-list` and file lists are dropped, so no page can plant file names. WPE
+    passes WebKit's `image/png` item; Servo 0.7 has no `navigator.clipboard.write` (read in the
+    pinned sources), so text only. A terminal frontend gives the picture to `wl-copy --type
+    image/png` alone when a Wayland session is present (the picture replaces the clipboard: one
+    type per run), else keeps the text and says the picture was not copied. *`page.hint image`*
+    (`y i`, in `docs/rewrite/hints-2026-11-29.md` section 7): the finder reports
+    `HintKind::Image` targets (visible `<img>` of at least 8 by 8 CSS px whose `currentSrc`,
+    else `src`, is `http:`, `https:` or `data:`) after the other targets; `follow`, `tab` and
+    `copy` never label them. A pick is `Effect::CopyPicture { view, document, url }` and uses no
+    activation. The runtime (`Services::copy_picture`, at most 2 at once) fetches as a download
+    does but into memory (the engine's cookies, no `Referer`, at most 16 MiB; a `data:` address
+    is decoded locally), makes a PNG (a PNG passes through byte for byte; JPEG, GIF's first
+    frame and WebP are decoded under `image::Limits` of 16384 pixels a side and 256 MiB and
+    encoded again; anything else is "not a picture sig can copy"), writes one `image/png` item
+    and says once what happened; if the document is gone, nothing is written. Text mode says it
+    shows no pictures. `Cargo.lock` gains the edge from `sighurt-runtime` to `image 0.25.10`. At
+    most `MAX_HINT_PICTURES` = 100 pictures are reported per answer, after the other targets;
+    the lead changed the lane's first version, in which cutting pictures set `truncated` and
+    made `f` say "Hints for the first N things you can click only" with every link labelled: now
+    the finder takes the cap from the API, pictures left out do not make an answer `truncated`,
+    and `page.hint image` says "Hints for the first N pictures only" when it got that many
+    (commit 1c375bb). *Evidence*: the core's `page_paste_*` tests and
+    `a_page_writes_one_png_to_the_clipboard_under_the_activation_rule`, the permission tests,
+    the runtime's `wl-copy` tests with a fake program; on louise-pc `headless.sh clipboard` 5 of
+    5 (a `wl-copy` PNG pasted as `image.png`, 73 bytes; a site's copy-image button puts the PNG
+    on the clipboard byte for byte), `engines.sh paste` 35 passed, 0 failed in Servo and WPE
+    (the lane's first run failed 2 checks that grepped a renamed log line), and for the picture
+    lane `headless.sh hints main` 129 of 129 (`wl-paste --list-types` shows `image/png`, the
+    clipboard holds the demo's 82-byte PNG byte for byte) and `engines.sh hints` 93 of 93, where
+    in Servo and WPE a cookie-gated PNG arrives byte for byte (157 bytes) and a JPEG becomes a
+    valid 48 by 32 PNG. *Left for later*: the picture's copy path is not exercised in the
+    terminal's graphics mode end to end (text mode's notice is tested, and the `wl-copy` path
+    has unit tests); CEF, Ladybird, NetSurf and Wasm were not run for `page.hint image`; the
+    lane's `headless.sh clipboard` and `engines.sh paste` were not rerun after the hints merge
+    (the lead's verification covers them); a site that refuses a request with no `Referer` gives
+    "HTTP 403" and nothing is copied; the runtime's notices ignore the tab, so a picture's
+    notice is global; `a_failing_wl_copy_is_a_line_for_the_status_strip` failed once under load
+    and passed three times alone. Work: Claude Sonnet 5.5 (`r4-clip` and `r4-image`, each by
+    itself), Claude Fable 5.2 (the rulings, the `1c375bb` fix, the merges).
+
+175. **The prompt: one question the browser puts to the user, owned by the core** (29 November
+    to 1 December 2026, branch `r4-ask`; `docs/rewrite/prompt-2026-11-29.md`, section 10 for
+    what differs). Before, a page's `alert` was dropped, `confirm` and `prompt` answered cancel,
+    `<select>` did not open in the window or in graphics mode, sign-ins were refused and
+    permissions were refused with a notice. Now each is a question shown over the page: a page's
+    `alert`, `confirm`, `prompt` and `beforeunload`, `<select>`, HTTP authentication and
+    permission requests, and the browser's own `tab.pick` (`b`, a list of the tabs). It is
+    answered with `prompt.accept`, `prompt.cancel`, `prompt.next` and `prompt.previous` (the
+    command area `prompt` is reserved) and the chrome's edits and clicks by prompt id. *Who may
+    ask*: only the front tab's document, with the page and the window having the keyboard and
+    the tab not held; otherwise the question is answered `Cancelled` with a notice. *Limits*: at
+    most 3 questions queued and at most 3 dialogs per 10 s per document (the loop guard). A
+    permission starts on Refuse, and a way out remembers nothing. *Ways out*: every command but
+    `prompt.*`, `input.mode` and `chrome.*` (a redraw is no way out: `chrome.refresh` is bound
+    to Ctrl+L in the terminal's line table), a click in the page, another tab, a new document;
+    losing the window's focus keeps the question. *The keyboard's three owners*: the line, the
+    prompt and hint mode never have the keys at once. A question opens only while the page has
+    the keyboard, which hint mode leaves where it is, so one can arrive during hint mode;
+    opening it moves the keyboard to the chrome, which ends hint mode, `page.hint` and
+    `tab.pick` end each other first, and nothing opens while the line has the keyboard
+    (`crates/sighurt-core/tests/hints.rs`). *Where it is drawn*: in the window on a surface of
+    its own, `prompt` (`MAX_SURFACES` 9: 7 chrome surfaces, the page, the prompt), above the
+    hint overlay, in the standard and the line chrome; in the terminal over the page's bottom
+    rows, drawn after the hint badges, in graphics and text mode, where a click in the page's
+    text gives the page the keyboard, which is a way out. A question's starting text is
+    selected, as in the window, so typing replaces a `prompt()`'s default. A password is a
+    `Secret`, never in a snapshot or a log. Servo and WPE WebKit hold each engine object until
+    it is answered once; CEF (which suppresses dialogs and cancels sign-ins), Ladybird and
+    NetSurf do not ask through it. *Differences from the design*: the chrome's commands are no
+    way out, the hint mode interplay above, text mode's click, the selected starting text, and
+    sign-in is asked only for a view with a committed document (both adapters), so the first
+    load of a new tab that wants a sign-in is refused; the title names the host the engine
+    reports for the challenge, which can differ from the asking page's origin. The lane fixed
+    two defects of its own in WPE: a double free on every `<select>`
+    (`webkit_option_menu_get_item` returns the menu's own item, which is never freed) and an
+    abort at shutdown (the inbox was dropped while borrowed, and a held menu's close signal
+    borrows it again; the crash lane made the same fix). *Servo's sign-in* failed end to end in
+    the lane's last run: the question opens and takes the password, but the server never saw the
+    signed-in page. The lead found the cause: Servo commits a page the user signed in to with
+    the credentials in its address, so the test page's `fetch()` of a relative address threw.
+    The core now keeps every committed address, and the session's entries, without user name and
+    password, one function for both (commit ec4ca0b, with a core test and a check in `engines.sh
+    ask`); a user may type them too. *Evidence*: on louise-pc `headless.sh` ask 24 of 24,
+    ask-line (the line chrome) 24 of 24, with main 29, hints 88 and labels 27 in the same run,
+    192 passed and 0 failed; `ui/sighurt-ui/tests/headless.sh` 35 of 35; `engines.sh ask` 59
+    passed and 1 failed, the failure being Servo's sign-in, before the commit above (WPE:
+    confirm, prompt, select, the alert loop guard, a background question dismissed, basic
+    authentication, beforeunload with Escape staying and Enter leaving, geolocation starting on
+    Refuse and a refusal remembered; Servo the same but for sign-in); 8 pty tests in
+    `tests/tui.rs` for both terminal modes; on the desktop 1350 tests of the listed crates
+    passed and the golden images are unchanged. **The engine run that confirms Servo's sign-in
+    after ec4ca0b belongs to the final verification and is not cited here**; until it is cited
+    the README's sentence that sign-in in Servo is unproven stands. *Left for later*: Servo 0.7
+    never calls `request_unload`, so "leave this page?" is not asked when leaving by the address
+    line; the terminal with Servo or WPE was not run end to end; the first address of a new tab
+    cannot ask for a sign-in; the WPE adapter's library tests stopped before the prompt part on
+    the merged tree because the downloads assertion expected `DownloadSource::Url` (fixed in
+    83cce03; their rerun is the verification's). Work: Claude Opus 5.5 (the lane), Claude Fable
+    5.2 (the design, `ec4ca0b`, the merge).
+
+176. **`sig --tab [ADDRESS...]` hands addresses to the running `sig`** (1 December 2026, branch
+    `r4-tab`). The lead's design: the instance is the state directory, so the running `sig` is
+    the one that holds `session.lock`; the flag is explicit and a bare `sig URL` is unchanged
+    (it opens its own `sig`, as before). The lock holder binds `sig.sock` beside the lock
+    (`Session::new`, a Unix socket, mode 0600, `SO_PEERCRED` checked on Linux, removed in
+    `Session::shutdown` before the lock is released), so `--dump`, a second `sig` and Windows
+    listen to nothing; a bind failure or a path over 108 bytes is one notice and no listener.
+    The runtime owns it (`crates/sighurt-runtime/src/remote.rs`); the accept thread only queues
+    and wakes the owner loop. The protocol carries addresses only, never a command: at most 16
+    addresses of 8 KiB, an optional activation token, 64 KiB, 2 s per request, 4 connections at
+    once, 16 requests pending. The core gets one event, `BrowserEvent::Opened { addresses }`,
+    and opens a tab per address as `tab.new <address>` does, shows the first, holds page input
+    as for any front-tab change the user did not choose, and says "Opened n address(es) from
+    another program." (no address: one new tab, the home page with the address line focused).
+    The client runs in `run` right after `parse_args` and before `Checked::new`, the
+    supervisor's fork and any thread, within 3 s with a non-blocking connect; any failure, or
+    `--engine`, starts a `sig` as without `--tab`; `--tab` with `--dump` or `--check-config` is
+    an argument error, and on a system without Unix sockets it says it is not available. The
+    client's socket uses neither `SOCK_NONBLOCK` nor `SOCK_CLOEXEC` (macOS has neither). The
+    window asks the compositor for attention through `xdg_activation_v1` with the token the
+    client brought (`XDG_ACTIVATION_TOKEN`, sent only if valid for the protocol;
+    `Frontend::activate`, about 30 lines in `sighurt-wayland`); the terminal ignores it.
+    `packaging/sig.desktop` has `Exec=sig --tab %U`; nothing installs it. *Evidence*: the core's
+    3 `handed_over_*` tests; 14 tests of `remote.rs` (every bound, garbage, the mode, a stale
+    file replaced, a regular file at the path left alone, the path too long, 17 addresses
+    refused, a slow client timed out in about 2 s, a fifth connection closed, shutdown removing
+    the file) with 3 seeded fuzz tests; 3 pty tests in `tests/tui.rs` (two addresses give two
+    tabs and the notice, no address gives one more, a second `sig` does not take the socket, a
+    `kill -9` leaves a stale file that the next `--tab` replaces); the whole pty suite 73
+    passed; the browser, runtime and gui tests 214 passed; both cross-checks clean; on louise-pc
+    `headless.sh tab` 10 of 10 (the first run 9 of 10: the test's tab number ignored the
+    restored session's tabs) and `main` 29 of 29. *Left for later*: the compositor's raising of
+    the window cannot be seen in a headless sway (the test passes a made-up token and shows only
+    that `sig` is unharmed); macOS builds (cross-check) but skips the peer uid check, relies on
+    the mode and the directory, and is not tested on a runner (PORTING.md says so); nothing
+    installs the `.desktop` file; `--engine` with `--tab` skips the hand-over because only
+    addresses cross the socket. The lane's README usage block had never been in step with
+    `USAGE`; it now is. Work: Claude Sonnet 5.5 (the lane, by itself), Claude Fable 5.2 (the
+    design).
+
+177. **Performance: what was measured and decided** (29 November and 1 December 2026, branch
+    `r4-perf`; `bench/results/R4-PERF.md`, "Results and what was decided"). Measured on
+    louise-pc in a private gles2 sway on a private D-Bus session, release builds of one tree
+    (`bench/r4/build.sh`; builds `base`, `je`, `thin`, each `light` and `full`), with
+    `bench/r4/measure1.sh`. The other session's jobs ran on the machine during parts of both
+    sets, and the harness flagged 6 of 52 latency runs "machine not quiet", so differences of a
+    few per cent are at the edge of what the runs show. *Thin LTO is the release profile*
+    (`[profile.release] lto = "thin"`, commit 56e1e7e). `thin-full` against `base-full`, two
+    rounds with the builds alternating: 12 real sites, exec to `loaded`, median of 24 visits,
+    805 ms to 737 ms on the first visit (thin over base 0.945 and 0.960 in the two rounds) and
+    628 ms to 541 ms after a restart (0.972 and 0.926); the first Servo frame of those visits
+    240 ms to 232 ms (0.871 and 0.901); CPU of Servo's busiest pages (`busy-fast`, `fast`,
+    `css-animation`) 90.6, 65.3 and 14.5 % to 87.5, 63.3 and 14.1 %, 1 to 3 % less in each
+    round; peak PSS 0 to 2 % more (4 % on `tab-churn`); input to screen, p50 and p95, no
+    consistent difference; `sig`'s text 165.4 MB to 169.0 MB. The same build measured twice
+    differed by 0.95 to 1.08 between the rounds, so the page-load gain (about 5 %) is small and
+    probably real and the CPU gain consistent. The cost: the full build with thin LTO took 15
+    min 7 s of cargo time under `tools/cargo`'s 9 G cap, so it fits the 15 GB machine the user's
+    Nix build runs on (it was to be adopted only if it did), and nothing at run time; no run of
+    the thin build crashed or hung (26 latency runs, 48 page loads). *jemalloc stays an opt-in
+    feature* (`alloc-jemalloc`, commit 41de6cb, off; it turns on `servo-allocator/use-jemalloc`
+    and adds tikv-jemallocator 0.6.1 to `Cargo.lock`). One run per workload: startup the same
+    (first chrome frame 43.4 and 44.2 ms, first Servo frame 159.5 and 159.6 ms, medians of 4),
+    peak PSS 3 to 28 MiB higher on short Servo sessions (idle 185 and 204 MiB, `busy-fast` 204
+    and 232), lower only under the Wasm flood (277 and 150 MiB, with higher input latency
+    there), CPU within noise; what jemalloc is for, fragmentation over days of use, was not
+    measured. *A correction to decision 26*: it says `sig` "declares a global allocator (Servo's
+    jemalloc is it)"; in Servo 0.7 `servo-allocator` holds the `#[global_allocator]` wherever it
+    is linked and is jemalloc only with its `use-jemalloc` feature (off by default;
+    `servo-allocator-0.7.0/lib.rs:10-12`), which `sig` never turned on, so that has been untrue
+    since 0.7: the allocator is glibc's malloc. Decision 26's rule, that nothing in `sig`
+    declares a second allocator, holds. *Servo's HTTP disk cache stays off*
+    (`network_http_disk_cache`): it would save every restart's and cold revisit's fetches, but
+    in 0.7 it is new code upstream ships off, a SQLite file without WAL, with `unwrap` on rows
+    it reads back and on its temporary directory (`third_party/servo-net/disk_cache.rs`) and
+    nothing that `site.forget` or `history.clear` could ask to drop a site's entries; a crash or
+    a privacy hole for a few seconds per restart is the wrong trade, and it is a candidate again
+    when Servo turns it on by default. *The embedder's hop for every request*
+    (`load_web_resource`, one owner-loop turn) was not patched out: an estimate of 1 to 2 % of a
+    page load at most, and it needs another change of the vendored servo-net. *Startup needs
+    nothing*: the first chrome frame is on screen 31 to 34 ms after exec in the light build and
+    43 ms in the full one, the first Servo page frame after 160 ms (medians of 4). *`tab.unload
+    [n]`* (commit 1fff507, and a "loaded" line in the diagnostics): with `n` tab `n`, without
+    every tab but the shown one; each live view of the tab becomes a record through the core's
+    existing `evict`, so the core decides and the engines only close views; the document, its
+    script state, form contents, scroll position and a page's own timers and connections are
+    lost and the page loads again as it is, while the tab's place, its history entries, title,
+    zoom and refused permissions are kept. It never unloads the shown tab, a tab with an engine
+    switch in flight, one running a terminal program, one with a service request in flight or
+    one holding element fullscreen (one notice names them); media playing in a background tab is
+    not known to the core, so `tab.unload` stops it. An automatic `[tabs] unload-after` and a
+    memory-pressure policy are proposed in the document and not built. *Not measured*: memory
+    with 1, 10 and 50 tabs per engine (`bench/r4/mem-tabs.sh` was written and did not run), so
+    what `tab.unload` saves is unknown; `-C target-cpu=x86-64-v3`; PGO; content blocking
+    (research only). Work: Claude Opus 5.5 (the perf lane: the harness, the builds, the
+    measurements), Claude Fable 5.2 (the decisions, the thin-LTO fit under the 9 G cap, the
+    merge).
+
+178. **The test scripts no longer hold the machine** (1 December 2026). Two incidents of that
+    day taught it. First, the supervisor scenario of `headless.sh` waited without bound for a
+    browser under louise-pc's lock: the crashed browser took 17 s to be reaped (the core dump
+    through `systemd-coredump`), the scenario waited 10 s for the next one and then forever, and
+    held the machine's lock for 90 minutes until the lead ended it by SIGTERM to the test's
+    supervisor. Second, a run of `headless.sh` that was cut off left `wtype -s 3600000` behind:
+    the compositor was gone, the helper slept on, and it had inherited the lock from
+    `tools/heavy`, so every job on louise-pc waited an hour (the ask lane's first run, killed by
+    its own timeout; nothing was killed by hand). The rule: whatever a command leaves running
+    holds `/tmp/gusahlg-heavy.lock`, and the kernel keeps a crashed process until its dump is
+    written. So every scenario of `headless.sh` is ended after 30 minutes (`timeout 1800`,
+    commit 8312e5d); the supervisor scenario turns core dumps off (`ulimit -c 0`), waits 60 s
+    for a browser and ends a supervisor that has not ended in 90 s, and the supervised runs of
+    `tests/tui.rs` set `RLIMIT_CORE` 0; and each of the 27 `wtype -s` keyboards the scripts keep
+    plugged in starts with `setpriv --pdeathsig TERM`, so it dies with its script however that
+    ends (commit 8b34fc8; the scripts of `headless.sh`, `ui/sighurt-ui`, `engines.sh`,
+    `faults.sh`, `soak.sh`, `stress.sh`, `sites.sh`, `coexist.sh`, `cef.sh` and
+    `real-terminals.sh` use it). `tools/heavy`'s header says why, and CLAUDE.md's machine rules
+    now hold the rule. Every wait in a test script is bounded. *Left for later*: the sources
+    record no timing of the finished scripts' runs; the final verification is the first run of
+    the whole set since. Work: Claude Fable 5.2 (the lead: both fixes and the rule).
