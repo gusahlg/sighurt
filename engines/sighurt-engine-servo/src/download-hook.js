@@ -96,15 +96,17 @@
     // `download` attribute whose address is a blob, a data URL or of the top document's origin
     // (a cross-origin `download` is a plain navigation, by the specification).
     function download(el) {
-      if (!isLink(el) || !el.hasAttribute('download')) return null;
+      // Servo 0.7 has no `download` property: a script's `a.download = name` is a plain one.
+      var named = isLink(el) && el.hasAttribute('download') ? el.getAttribute('download')
+        : typeof el.download === 'string' ? el.download : null;
+      if (!isLink(el) || named === null) return null;
       var url;
       try { url = new URL(String(el.href)); } catch (e) { return null; }
       var web = url.protocol === 'http:' || url.protocol === 'https:';
       if (web ? url.origin !== origin : url.protocol !== 'blob:' && url.protocol !== 'data:') {
         return null;
       }
-      var name = el.getAttribute('download');
-      return { href: url.href, web: web, name: name ? name : null };
+      return { href: url.href, web: web, name: named ? named : null };
     }
 
     // Queues the download of `el` when it is one, and says whether it was.
@@ -162,21 +164,41 @@
       return dispatch.apply(this, arguments);
     };
 
-    // A frame's document, each time one loads (a load event passes the window in its capture
-    // phase): installed when it has the top's origin.
-    function frame(element) {
+    // A frame's document, now and each time one loads: installed when it has the top's origin.
+    var watched = new WeakSet(); // frame elements
+    function enter(element) {
       try {
         var inner = element.contentWindow;
         if (inner && inner.location.origin === origin) install(inner);
       } catch (e) {}
     }
-    win.addEventListener('load', function (event) {
-      var t = event.target;
-      if (t && t.nodeType === 1 && (t.localName === 'iframe' || t.localName === 'frame')) frame(t);
-    }, true);
+    function frame(element) {
+      if (!watched.has(element)) {
+        watched.add(element);
+        element.addEventListener('load', function () { enter(element); });
+      }
+      enter(element);
+    }
+    function frames(root) {
+      try {
+        var all = root.querySelectorAll('iframe, frame');
+        for (var i = 0; i < all.length; i++) frame(all[i]);
+      } catch (e) {}
+    }
+    frames(doc);
     try {
-      var frames = doc.querySelectorAll('iframe, frame');
-      for (var i = 0; i < frames.length; i++) frame(frames[i]);
+      // Only added elements are looked at, not the whole document on every change.
+      new win.MutationObserver(function (records) {
+        for (var r = 0; r < records.length; r++) {
+          var added = records[r].addedNodes;
+          for (var n = 0; n < added.length; n++) {
+            var node = added[n];
+            if (node.nodeType !== 1) continue;
+            if (node.localName === 'iframe' || node.localName === 'frame') frame(node);
+            else if (node.firstElementChild) frames(node);
+          }
+        }
+      }).observe(doc, { childList: true, subtree: true });
     } catch (e) {}
   }
 
