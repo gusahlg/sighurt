@@ -651,7 +651,7 @@ the keys marked "from the address line too" run their commands.
 | `:` | `location.focus :`: the command line, where a command typed after `:` runs (`:tab.move left`, `:tab.duplicate`, `:tab.new <address>`) |
 | `/` | `page.find`: the [find field](#find-in-page) |
 | `n`, `N` | `page.find-next`, `page.find-previous`: the next and previous match of the search |
-| `f`, `F`, `y l` | `page.hint`, `page.hint tab`, `page.hint copy`: [link hints](#link-hints) |
+| `f`, `F`, `y l`, `y i` | `page.hint`, `page.hint tab`, `page.hint copy`, `page.hint image`: [link hints](#link-hints) |
 | `t`, `x` or `d`, `u` | `tab.new`, `tab.close`, `tab.reopen` |
 | `?`, `f1` | `help`: `sig://help` in a new tab (`f1` from the address line too) |
 | `J`, `K` | `tab.next`, `tab.previous` |
@@ -775,7 +775,8 @@ text and graphics ends the search.
 links, buttons, text fields, checkboxes, selects, and elements a page made clickable. Type a label
 and it is clicked, as the mouse would (a text field is focused instead); `F` (`page.hint tab`)
 labels the links only and opens the one you type in a new tab; `y l` (`page.hint copy`) copies its
-address. Labels are made of the home row (`[hints] alphabet`), as short as the number of things
+address; `y i` (`page.hint image`) labels the pictures only and copies the one you type to the
+clipboard as a PNG (see "Copy and paste"). Labels are made of the home row (`[hints] alphabet`), as short as the number of things
 allows, and none starts another, so a label is done the moment it is typed. Typing narrows the
 labels shown, `Backspace` takes a letter back, a letter no label continues with is ignored, and
 `Escape` ends it. So does any other key (which then does what it does), a click, scrolling, the

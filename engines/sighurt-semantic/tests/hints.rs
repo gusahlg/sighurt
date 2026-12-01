@@ -169,6 +169,31 @@ fn repeated_ids_bad_kinds_and_bad_targets_are_dropped() {
 }
 
 #[test]
+fn a_picture_is_its_address_and_may_share_a_node_with_another_target() {
+    let json = answer(
+        (100.0, 100.0),
+        concat!(
+            r#"{"id":1,"kind":"link","rect":[0,0,50,50],"href":"https://a.test/"},"#,
+            r#"{"id":1,"kind":"image","rect":[0,0,50,50],"href":"https://a.test/p.png"},"#,
+            r#"{"id":1,"kind":"image","rect":[0,0,50,50],"href":"https://a.test/again.png"},"#,
+            r#"{"id":2,"kind":"image","rect":[0,0,50,50]},"#,
+            r#"{"id":3,"kind":"image","rect":[0,0,50,50],"href":7}"#
+        ),
+    );
+    let got = parse_hints(&json, view(100, 100)).unwrap();
+    let kinds: Vec<(u64, HintKind)> = got.targets.iter().map(|t| (t.node.0, t.kind)).collect();
+    assert_eq!(kinds, [(1, HintKind::Link), (1, HintKind::Image)]);
+    assert_eq!(got.targets[1].href.as_deref(), Some("https://a.test/p.png"));
+}
+
+#[test]
+fn the_script_labels_pictures_by_their_source() {
+    let src = HINTS.as_str();
+    assert!(src.contains("\"image\""));
+    assert!(src.contains("currentSrc"));
+}
+
+#[test]
 fn an_overlong_or_non_string_href_leaves_the_target_without_one() {
     let long = "h".repeat(MAX_STRING_BYTES + 1);
     let json = answer(

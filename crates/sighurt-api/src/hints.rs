@@ -26,8 +26,8 @@ use crate::semantic::{NodeId, MAX_STRING_BYTES};
 /// order, and the answer says it was [`truncated`](HintTargets::truncated).
 pub const MAX_HINT_TARGETS: usize = 500;
 
-/// What a target is, which decides what following it does and whether `tab` and `copy` take
-/// it.
+/// What a target is, which decides what following it does and whether `tab`, `copy` and `image`
+/// take it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum HintKind {
     /// A link: following it is a click on it; `tab` and `copy` take its `href`.
@@ -40,6 +40,9 @@ pub enum HintKind {
     /// a click handler role or a tabindex.
     #[default]
     Other,
+    /// A picture (`page.hint image` only): a visible `<img>` whose current source is an
+    /// absolute `http:`, `https:` or `data:` address. `follow` does not label it.
+    Image,
 }
 
 /// One thing one can activate.
@@ -54,7 +57,8 @@ pub struct HintTarget {
     pub rect: SurfaceRect,
     /// What it is.
     pub kind: HintKind,
-    /// A link's absolute address; at most [`MAX_STRING_BYTES`].
+    /// A link's absolute address, or a picture's ([`HintKind::Image`]: its `http:`, `https:`
+    /// or `data:` source); at most [`MAX_STRING_BYTES`].
     pub href: Option<String>,
 }
 
@@ -72,7 +76,7 @@ pub struct HintTargets {
 pub enum HintsError {
     /// More than [`MAX_HINT_TARGETS`] targets.
     TooMany(usize),
-    /// Two targets name the same node.
+    /// Two targets name the same node (both pictures, or neither).
     DuplicateNode(NodeId),
     /// An `href` over [`MAX_STRING_BYTES`].
     LongHref(NodeId),
@@ -91,7 +95,7 @@ impl fmt::Display for HintsError {
 impl std::error::Error for HintsError {}
 
 impl HintTargets {
-    /// Checks the bounds: at most [`MAX_HINT_TARGETS`], one target per node, every `href`
+    /// Checks the bounds: at most [`MAX_HINT_TARGETS`], one target per node (and kind of target: a picture and another), every `href`
     /// within [`MAX_STRING_BYTES`].
     pub fn check(&self) -> Result<(), HintsError> {
         if self.targets.len() > MAX_HINT_TARGETS {
@@ -99,7 +103,9 @@ impl HintTargets {
         }
         let mut seen = std::collections::HashSet::with_capacity(self.targets.len());
         for target in &self.targets {
-            if !seen.insert(target.node) {
+            // A node may be a picture and something else too: `image` and the other actions
+            // take each kind apart.
+            if !seen.insert((target.node, target.kind == HintKind::Image)) {
                 return Err(HintsError::DuplicateNode(target.node));
             }
             if target

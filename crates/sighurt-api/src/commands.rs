@@ -133,9 +133,10 @@ pub enum Command {
     PageFindStop,
     /// `page.exit-fullscreen`: leave the element fullscreen of the page shown.
     PageExitFullscreen,
-    /// `page.hint [follow|tab|copy]`: label what one can activate in the visible page; typing
+    /// `page.hint [follow|tab|copy|image]`: label what one can activate in the visible page; typing
     /// a label follows it (`follow`, the default: as a click would), opens its link in a new
-    /// tab (`tab`) or copies its link's address (`copy`).
+    /// tab (`tab`), copies its link's address (`copy`) or, for a picture, copies the
+    /// picture as a PNG (`image`).
     PageHint(HintAction),
     /// `history.clear`: forget every page visited.
     HistoryClear,
@@ -414,8 +415,8 @@ pub const DOCS: [CommandDoc; 43] = [
     ),
     doc(
         "page.hint",
-        "[follow|tab|copy]",
-        "Label what you can click in the page; type a label to follow it, open it in a tab or copy it",
+        "[follow|tab|copy|image]",
+        "Label what you can click in the page; type a label to follow it, open it in a tab, copy its address, or copy a picture",
     ),
     doc(
         "location.focus",
@@ -580,6 +581,7 @@ impl FromStr for Command {
                     "" | "follow" => Ok(Self::PageHint(HintAction::Follow)),
                     "tab" => Ok(Self::PageHint(HintAction::Tab)),
                     "copy" => Ok(Self::PageHint(HintAction::Copy)),
+                    "image" => Ok(Self::PageHint(HintAction::Image)),
                     other => Err(CommandError::InvalidHintAction(other.to_owned())),
                 };
             }
@@ -648,6 +650,9 @@ pub enum HintAction {
     Tab,
     /// `copy`: put a link's address on the clipboard. Only links are labelled.
     Copy,
+    /// `image`: put a picture on the clipboard as a PNG. Only pictures (`<img>` with an
+    /// `http:`, `https:` or `data:` source) are labelled.
+    Image,
 }
 
 impl fmt::Display for HintAction {
@@ -656,6 +661,7 @@ impl fmt::Display for HintAction {
             Self::Follow => "follow",
             Self::Tab => "tab",
             Self::Copy => "copy",
+            Self::Image => "image",
         })
     }
 }
@@ -713,7 +719,7 @@ pub enum CommandError {
     InvalidReload(String),
     /// `input.mode`'s argument is not a mode's name.
     InvalidMode(String),
-    /// `page.hint`'s argument is not `follow`, `tab` or `copy`.
+    /// `page.hint`'s argument is not `follow`, `tab`, `copy` or `image`.
     InvalidHintAction(String),
     /// A `chrome.<action>` command whose action isn't 1 to 32 lower-case letters, digits and
     /// dashes, or that has an argument: chrome commands take none.
@@ -731,7 +737,7 @@ impl fmt::Display for CommandError {
                 write!(f, "{argument:?} is not a tab number (tabs count from 1)")
             }
             Self::InvalidHintAction(argument) => {
-                write!(f, "page.hint takes follow, tab or copy, not {argument:?}")
+                write!(f, "page.hint takes follow, tab, copy or image, not {argument:?}")
             }
             Self::InvalidTabMove(argument) => write!(
                 f,
@@ -1329,6 +1335,7 @@ mod tests {
             "page.hint",
             "page.hint tab",
             "page.hint copy",
+            "page.hint image",
             "page.find-next",
             "page.find-previous",
             "page.find-stop",

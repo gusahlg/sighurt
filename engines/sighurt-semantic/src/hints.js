@@ -21,10 +21,16 @@
  * evicts its own. This script adds at most MAX_HINT_TARGETS entries beyond extract.js's cap
  * of MAX_NODES * 2 and never evicts: past that the target is skipped and the answer truncated.
  *
+ * Pictures: a visible <img> (a box of at least 8 x 8 CSS pixels) whose currentSrc, else src, is
+ * an absolute http:, https: or data: address within MAX_STRING_BYTES is a target of kind "image"
+ * whose "href" is that address, even when the <img> is also a candidate or inside a link (one
+ * node may then be two targets, of different kinds). At most 100 are collected, apart from the
+ * others, and they come after them, in document order, in what room is left.
+ *
  * Records are null-prototype objects and the JSON is assembled by hand with the
  * JSON.stringify captured at the start, so a page that pollutes prototypes cannot change it.
  * Output, in CSS pixels of the top-level viewport:
- * {"viewport":[w,h],"truncated":b,"targets":[{"id":n,"kind":"link|button|field|other",
+ * {"viewport":[w,h],"truncated":b,"targets":[{"id":n,"kind":"link|button|field|other|image",
  * "rect":[x,y,w,h],"href":"..."}]}
  */
 (function () {
@@ -38,6 +44,9 @@
   var REV_CAP = MAX_NODES * 2;
   var HINT_REV_CAP = REV_CAP + MAX_HINT_TARGETS;
   var MAX_FRAME_DEPTH = 8;
+  // Pictures are collected apart and come last, so they never take a link's place.
+  var MAX_IMAGES = 100;
+  var MIN_IMAGE_SIDE = 8;
 
   var create = Object.create;
   var getOwn = Object.getOwnPropertyDescriptor;
@@ -311,12 +320,36 @@
   }
 
   var targets = [];
+  var pics = [];
+  var picsCut = false;
   var truncated = false;
   var stop = false;
+
+  // The picture's current source if it is an absolute http:, https: or data: address within
+  // the bound, else null.
+  function pictureSource(el) {
+    var src = "";
+    try { src = asString(el.currentSrc); } catch (e) { src = ""; }
+    if (!src) {
+      try { src = asString(el.src); } catch (e2) { src = ""; }
+    }
+    if (!src) return null;
+    var head = lowerAscii(src.substring(0, 8));
+    if (head.indexOf("http://") !== 0 && head.indexOf("https://") !== 0 &&
+        head.indexOf("data:") !== 0) return null;
+    if (utf8Len(src) > MAX_STRING_BYTES) return null;
+    return src;
+  }
 
   function candidate(ctx, el, kind) {
     var r = rectOf(el);
     if (!r) return;
+    var picture = null;
+    if (kind === "image") {
+      if (r.width < MIN_IMAGE_SIDE || r.height < MIN_IMAGE_SIDE) return;
+      picture = pictureSource(el);
+      if (picture === null) return;
+    }
     var x0 = r.left + ctx.ox, y0 = r.top + ctx.oy;
     var x1 = x0 + r.width, y1 = y0 + r.height;
     if (x0 < ctx.cl) x0 = ctx.cl;
@@ -327,7 +360,7 @@
     if (!(w >= 1) || !(h >= 1)) return;
     if (disabled(el)) return;
     if (!seenAt(ctx, el, x0 + w / 2, y0 + h / 2) && !seenAt(ctx, el, x0 + 0.5, y0 + 0.5)) return;
-    var href = null;
+    var href = picture;
     if (kind === "link") {
       var raw = attr(el, "href");
       try {
@@ -336,14 +369,18 @@
       } catch (e) { href = null; }
       if (href !== null && utf8Len(href) > MAX_STRING_BYTES) href = null;
     }
-    if (targets.length >= MAX_HINT_TARGETS) { truncated = true; stop = true; return; }
+    var list = targets;
+    if (kind === "image") {
+      list = pics;
+      if (pics.length >= MAX_IMAGES) { picsCut = true; return; }
+    } else if (targets.length >= MAX_HINT_TARGETS) { truncated = true; stop = true; return; }
     var id = idFor(el);
-    if (id < 0) { truncated = true; stop = true; return; }
+    if (id < 0) { truncated = true; if (kind !== "image") stop = true; return; }
     var parts = ['{"id":', num(id), ',"kind":"', kind, '","rect":[', num(x0), ",", num(y0), ",",
       num(w), ",", num(h), "]"];
     if (href !== null) parts[parts.length] = ',"href":' + stringify(href);
     parts[parts.length] = "}";
-    targets[targets.length] = arrJoin.call(parts, "");
+    list[list.length] = arrJoin.call(parts, "");
   }
 
   function frameCtx(ctx, el) {
@@ -402,6 +439,7 @@
       if (!isFrame) {
         var kind = classify(el, tag);
         if (kind) candidate(ctx, el, kind);
+        if (!stop && tag === "img") candidate(ctx, el, "image");
         if (stop) break;
       }
       // Pushed in reverse of document order: light children, then the frame, then shadow.
@@ -450,6 +488,11 @@
   } else {
     vw = 0; vh = 0;
   }
+  // Pictures fill what room the other targets leave; what does not fit is a cut answer.
+  var room = MAX_HINT_TARGETS - targets.length;
+  if (picsCut || pics.length > room) truncated = true;
+  if (pics.length > room) pics.length = room;
+  for (var pi = 0; pi < pics.length; pi++) targets[targets.length] = pics[pi];
   return '{"viewport":[' + num(vw) + "," + num(vh) + '],"truncated":' + (truncated ? "true" : "false") +
     ',"targets":[' + arrJoin.call(targets, ",") + "]}";
 })()

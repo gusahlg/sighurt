@@ -1,4 +1,4 @@
-//! Link hints (`page.hint [follow|tab|copy]`, docs/rewrite/hints-2026-11-29.md): hint mode's
+//! Link hints (`page.hint [follow|tab|copy|image]`, docs/rewrite/hints-2026-11-29.md): hint mode's
 //! state, its labels and the one implementation of matching what is typed against them.
 //!
 //! `page.hint` asks whoever can say what one can activate in the page shown
@@ -30,6 +30,15 @@ use sighurt_api::semantic::{NodeId, SemanticAction};
 
 use crate::state::{BrowserState, Effect, Fx};
 use crate::tabs::bounded;
+
+/// Whether `url` is an address a picture copy fetches: `http:`, `https:` or `data:`, in any case.
+fn picture_address(url: &str) -> bool {
+    let starts = |prefix: &str| {
+        url.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    starts("http://") || starts("https://") || starts("data:")
+}
 
 /// The alphabet labels are made of when `[hints] alphabet` is not set: the home row.
 pub const DEFAULT_ALPHABET: &str = "asdfghjkl";
@@ -115,10 +124,11 @@ impl Hints {
         alphabet: &[char],
     ) -> (usize, Option<Label>) {
         let takes = |target: &HintTarget| match self.action {
-            HintAction::Follow => true,
+            HintAction::Follow => target.kind != HintKind::Image,
             HintAction::Tab | HintAction::Copy => {
                 target.kind == HintKind::Link && target.href.is_some()
             }
+            HintAction::Image => target.kind == HintKind::Image && target.href.is_some(),
         };
         let targets: Vec<HintTarget> = targets.targets.into_iter().filter(takes).collect();
         let texts = labels(alphabet, targets.len());
@@ -413,6 +423,11 @@ impl BrowserState {
             let message = match hints.action {
                 HintAction::Follow => "Nothing to click in the visible page.",
                 HintAction::Tab | HintAction::Copy => "No links in the visible page.",
+                // Text mode shows no pictures: say that, not that the page has none.
+                HintAction::Image if source == HintSource::Frontend => {
+                    "Text mode shows no pictures: use graphics mode to copy one."
+                }
+                HintAction::Image => "No pictures in the visible page.",
             };
             self.end_hints(fx);
             return fx.push(Effect::Notice {
@@ -503,6 +518,22 @@ impl BrowserState {
                     self.active = tab;
                     self.navigate(tab, url, by, fx);
                     self.move_focus(KeyboardFocus::Page, fx);
+                }
+            }
+            HintAction::Image => {
+                let tab = Some(hints.tab);
+                match target.href.and_then(bounded).filter(|url| picture_address(url)) {
+                    Some(url) => fx.push(Effect::CopyPicture {
+                        view,
+                        document,
+                        url,
+                    }),
+                    None => fx.push(Effect::Notice {
+                        tab,
+                        message: "The picture could not be copied: its address is not one sig \
+                                  fetches."
+                            .to_owned(),
+                    }),
                 }
             }
             HintAction::Copy => {

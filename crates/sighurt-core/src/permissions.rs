@@ -263,7 +263,7 @@ pub(crate) fn page_may_write(mime_type: &str) -> bool {
 /// Whether `data` looks like a PNG: its signature, then an `IHDR` chunk (13 bytes) with a
 /// width and height of at least 1 and at most 2^31 - 1, a bit depth and a colour type PNG has;
 /// and no more than [`MAX_PASTE`] bytes.
-pub(crate) fn is_png(data: &[u8]) -> bool {
+pub fn is_png(data: &[u8]) -> bool {
     const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
     if data.len() < 33 || data.len() > MAX_PASTE || !data.starts_with(SIGNATURE) {
         return false;

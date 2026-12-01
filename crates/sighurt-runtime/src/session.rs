@@ -29,7 +29,7 @@
 //! Must not own: browser policy (the core), drawing, or windows. The frontend owns those, and
 //! the loop that calls in.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::marker::PhantomData;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,7 +42,7 @@ use sighurt_api::engine::{
 };
 use sighurt_api::events::EngineEvent;
 use sighurt_api::geometry::BufferSize;
-use sighurt_api::ids::{RequestId, TargetId, ViewId};
+use sighurt_api::ids::{DocumentGeneration, RequestId, TargetId, ViewId};
 use sighurt_api::services::{
     ClipboardData, PageRequest, PtyProgram, Selection, ServiceError, ServiceReply, ServiceResult,
 };
@@ -55,7 +55,7 @@ use crate::home::{self, EngineFact, Home};
 use crate::persistence::{self, Paths, SessionWriter};
 use crate::pty::{self, Ptys};
 use crate::registry::{Registry, State};
-use crate::services::{Completion, Services};
+use crate::services::{Completion, PictureEvent, Services};
 use crate::view::ViewEntry;
 
 /// Most service completions handled in one pass.
@@ -135,6 +135,9 @@ pub struct Session<F: Frontend> {
     /// `sig://config`'s editor ended and the frontend has not read the configuration file again
     /// yet ([`Session::take_config_edited`]).
     config_edited: bool,
+    /// The picture copies under way (`page.hint image`), by request: the view and document
+    /// that named the picture, and whether the clipboard write is what is awaited.
+    pictures: HashMap<RequestId, (ViewId, DocumentGeneration, bool)>,
     /// Engines due on the current pump. Reused so a pump does not allocate the list.
     due_scratch: Vec<&'static str>,
     /// Events from the runtime being pumped. Reused so a pump does not allocate the buffer.
@@ -188,6 +191,7 @@ impl<F: Frontend> Session<F> {
             handling: None,
             wake,
             config_edited: false,
+            pictures: HashMap::new(),
             due_scratch: Vec::new(),
             event_scratch: Vec::new(),
             _frontend: PhantomData,
@@ -529,6 +533,27 @@ impl<F: Frontend> Session<F> {
                 });
             }
             Effect::SiteData { engine, request } => self.site_data(engine.as_deref(), request),
+            Effect::CopyPicture {
+                view,
+                document,
+                url,
+            } => {
+                let cookies = self
+                    .views
+                    .get(&view)
+                    .map(|entry| entry.engine.clone())
+                    .and_then(|engine| self.registry.running(&engine))
+                    .and_then(|runtime| runtime.cookie_jar());
+                let request = RequestId::next();
+                match self.services().copy_picture(request, url, cookies) {
+                    Ok(()) => {
+                        self.pictures.insert(request, (view, document, false));
+                    }
+                    Err(why) => {
+                        frontend.notice(format!("The picture could not be copied: {why}."))
+                    }
+                }
+            }
             Effect::ClipboardWrite(text) => {
                 if text.len() > crate::services::MAX_CLIPBOARD {
                     frontend.notice(format!(
@@ -839,6 +864,10 @@ impl<F: Frontend> Session<F> {
             self.run_core(frontend);
             worked = true;
         }
+        for (request, event) in self.services().pictures_done(MAX_COMPLETIONS) {
+            worked = true;
+            self.picture_event(frontend, request, event);
+        }
         let ended = self.ptys.ended();
         if !ended.is_empty() {
             for (request, status, program) in ended {
@@ -889,6 +918,45 @@ impl<F: Frontend> Session<F> {
             worked = true;
         }
         worked
+    }
+
+    /// A picture copy reported `event` for `request`. A picture fetched for a document that is
+    /// no longer its view's is dropped without a word; otherwise the clipboard is written (the
+    /// terminal's write ends later, as another event) and the user hears exactly once how it
+    /// went.
+    fn picture_event(&mut self, frontend: &mut F, request: RequestId, event: PictureEvent) {
+        let Some(&(view, document, writing)) = self.pictures.get(&request) else {
+            return;
+        };
+        let alive = writing
+            || self
+                .core
+                .view(view)
+                .is_some_and(|v| v.document() == Some(document));
+        let outcome = match event {
+            _ if !alive => None,
+            PictureEvent::Ready(picture) => {
+                match self.services().write_picture(frontend, request, picture) {
+                    Some(outcome) => Some(outcome),
+                    None => {
+                        self.pictures.insert(request, (view, document, true));
+                        return;
+                    }
+                }
+            }
+            outcome => Some(outcome),
+        };
+        self.pictures.remove(&request);
+        self.services().picture_ended(request);
+        match outcome {
+            Some(PictureEvent::Copied { width, height }) => {
+                frontend.notice(format!("Copied the picture ({width}\u{d7}{height})."));
+            }
+            Some(PictureEvent::Failed(why)) => {
+                frontend.notice(format!("The picture could not be copied: {why}."));
+            }
+            Some(PictureEvent::Ready(_)) | None => {}
+        }
     }
 
     /// Pumps the runtimes that are due and hands their events on. Returns whether any was.
