@@ -895,7 +895,7 @@ impl<T: ServoTarget> ServoRuntime<T> {
                 }
                 if status == LoadStatus::Complete {
                     if let Some(w) = view.webview.clone() {
-                        w.evaluate_javascript("typeof window.__sighurtDownloads + ',' + typeof window.__sighurtPut + ',' + document.head", |r| log::warn!("DLFIX probe {r:?}"));
+                        w.evaluate_javascript(r#"(function(){try{var b=new Blob(['x']);var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='p';var f=document.querySelector('iframe');var fr='none';try{fr=f?String(f.contentWindow.HTMLElement.prototype.click).indexOf('handle')+'/'+(f.contentWindow.top===window)+'/'+f.contentWindow.location.origin+'/'+location.origin:'nof'}catch(e){fr='ferr '+e}return [typeof b.arrayBuffer,a.isConnected,String(a.href).slice(0,12),String(HTMLElement.prototype.click).indexOf('handle'),HTMLElement.prototype.click===HTMLAnchorElement.prototype.click,Object.getOwnPropertyNames(HTMLAnchorElement.prototype).indexOf('click'),String(URL.createObjectURL).indexOf('blobs'),fr].join(',')}catch(e){return 'err '+e}})()"#, |r| log::warn!("DLFIX probe {r:?}"));
                     }
                     view.navigator.load_completed();
                     begin_extract(view, &delegate);
