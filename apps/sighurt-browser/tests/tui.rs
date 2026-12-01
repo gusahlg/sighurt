@@ -4641,9 +4641,6 @@ fn a_label_line_follows_the_mode_the_tabs_and_the_zoom() {
     expect(&mut term, "\x1b", "[2/2] NORMAL 100%");
     expect(&mut term, "+", "[2/2] NORMAL 110%");
     let rows = screen(&term.got, 80, 24);
-    let dir = Path::new("/data/sig-builds/test-out/round-1129/labels");
-    let _ = fs::create_dir_all(dir);
-    let _ = fs::write(dir.join("tui-grid.txt"), rows.join("\n"));
     assert!(
         !rows[23].contains("NORMAL"),
         "the command line is below the label: {rows:?}"

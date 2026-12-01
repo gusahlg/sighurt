@@ -407,6 +407,7 @@ impl Terminal {
 
     /// Writes the terminal frontend's leave sequences, then puts the saved state back.
     fn restore(&self) {
+        #[cfg(feature = "frontend-tui")]
         use std::os::fd::AsFd;
         let stdout = std::io::stdout();
         #[cfg(feature = "frontend-tui")]

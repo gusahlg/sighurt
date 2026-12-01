@@ -48,7 +48,7 @@ impl Labels {
                             self.disabled.push(label.id);
                             notices.push(format!(
                                 "The label {:?} failed (its function panicked); it shows \
-                                 nothing until sig starts again.",
+                                 nothing until the interface changes or sig starts again.",
                                 text.describe
                             ));
                             Vec::new()
