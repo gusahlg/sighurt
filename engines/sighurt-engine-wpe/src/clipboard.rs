@@ -5,9 +5,9 @@
 //! a page that copies sets its content (`changed`, local), and a paste reads it (`read`) inside
 //! WebKit's handling of the web process's message. So:
 //!
-//! - A page's copy is handed to the engine as [`ClipboardCall::Written`], for a
-//!   `ClipboardWrite` request, and WebKit keeps nothing: another page can't paste it unless the
-//!   browser put it on the desktop's clipboard.
+//! - A page's copy (text, HTML and an `image/png` item if it wrote one) is handed to the engine
+//!   as [`ClipboardCall::Written`], for a `ClipboardWrite` request, and WebKit keeps nothing:
+//!   another page can't paste it unless the browser put it on the desktop's clipboard.
 //! - The clipboard always offers plain text. A paste reads it: with nothing granted, the read
 //!   finds nothing and the engine is told [`ClipboardCall::Wanted`], for a `ClipboardRead`
 //!   request; once the browser answers, the engine [`grant`](Clipboard::grant)s the text for
@@ -211,7 +211,8 @@ impl Clipboard {
     }
 }
 
-/// What a page copied, in the types the browser takes: text, and HTML if WebKit has it.
+/// What a page copied, in the types the browser takes: text, and HTML and a PNG picture if
+/// WebKit has them.
 ///
 /// # Safety
 ///
@@ -230,6 +231,16 @@ unsafe fn items(content: *mut ffi::WPEClipboardContent) -> Vec<ClipboardData> {
         let bytes: glib::Bytes = unsafe { from_glib_none(html) };
         items.push(ClipboardData {
             mime_type: "text/html".into(),
+            data: bytes.to_vec(),
+        });
+    }
+    // A site's "copy image" (`navigator.clipboard.write` with an `image/png` item): the core
+    // keeps at most one, and only if the bytes are a PNG.
+    let png = unsafe { ffi::wpe_clipboard_content_get_bytes(content, c"image/png".as_ptr()) };
+    if !png.is_null() {
+        let bytes: glib::Bytes = unsafe { from_glib_none(png) };
+        items.push(ClipboardData {
+            mime_type: "image/png".into(),
             data: bytes.to_vec(),
         });
     }

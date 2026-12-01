@@ -65,6 +65,7 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     },
     fullscreen: true,
     copy: true,
+    paste: true,
     reload_bypass_cache: true,
 };
 
@@ -530,6 +531,10 @@ impl<T: CpuTarget> EngineRuntime for CefRuntime<T> {
             // As Ctrl+C would: the selection Chromium reported, asked for as a clipboard write.
             EngineCommand::Copy => {
                 view.clipboard(ClipboardOp::Copy, &self.shared);
+            }
+            // As Ctrl+V would: the browser's clipboard text, typed into the focused field.
+            EngineCommand::Paste => {
+                view.clipboard(ClipboardOp::Paste, &self.shared);
             }
             EngineCommand::ExitFullscreen => {
                 // Chromium's page leaves it and `OnFullscreenModeChange` says so; with nothing

@@ -736,6 +736,10 @@ pub struct BrowserState {
     pub(crate) fullscreen: Fullscreen,
     /// Whether the window has the keyboard: until the frontend says it lost it, it has.
     window_focused: bool,
+    /// The latest time an event carried: what a command that must count as a key press in a
+    /// page (`page.paste`) stamps that press with, since commands carry no time. Never
+    /// invented: it stays what the events said, so an old one makes the press an old one.
+    pub(crate) clock: Option<Instant>,
     /// The tab that came to the front without the user's command (a page closed its tab):
     /// its page, an engine's or one the chrome draws, gets no typing until the user clicks it
     /// or runs a command, so keystrokes meant for one page never land in another. The chrome's
@@ -760,6 +764,14 @@ pub struct BrowserState {
 /// Applies `event` to `state` and returns what the executable should do.
 pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
     let mut fx = Fx::default();
+    if let BrowserEvent::Keyboard { at, .. }
+    | BrowserEvent::Pointer { at, .. }
+    | BrowserEvent::Button { at, .. }
+    | BrowserEvent::Semantic { at, .. }
+    | BrowserEvent::Engine { at, .. } = &event
+    {
+        state.clock = state.clock.max(Some(*at));
+    }
     let front = state.tabs.get(state.active).map(|tab| tab.id);
     // What the user does: the tab shown may change, and that is what they asked for.
     let by_user = matches!(
@@ -1339,6 +1351,7 @@ impl BrowserState {
             closed: VecDeque::new(),
             fullscreen: Fullscreen::default(),
             window_focused: true,
+            clock: None,
             held: None,
             pressed: HashMap::new(),
             ptys: Ptys::default(),
@@ -3238,16 +3251,13 @@ impl BrowserState {
                 service,
             });
         }
-        // A page writes text and HTML to the clipboard, never file names or pictures that a
-        // later paste would take for the user's own copy: other items are dropped, and a write
-        // left with none of its items is refused.
+        // A page writes text and HTML to the clipboard, and one PNG picture (a site's "copy
+        // image"), never file names that a later paste would take for the user's own copy:
+        // other items are dropped, and a write left with none of its items is refused.
         let service = match service {
             Service::ClipboardWrite { selection, items } => {
                 let asked = items.len();
-                let items: Vec<_> = items
-                    .into_iter()
-                    .filter(|item| permissions::page_may_write(&item.mime_type))
-                    .collect();
+                let items = permissions::page_write_items(items);
                 if asked > 0 && items.is_empty() {
                     return fx.push(refuse(ServiceError::Denied));
                 }

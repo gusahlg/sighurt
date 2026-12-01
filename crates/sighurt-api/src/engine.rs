@@ -181,6 +181,9 @@ pub struct EngineCapabilities {
     pub fullscreen: bool,
     /// Copying the document's selection with the engine's own copy ([`EngineCommand::Copy`]).
     pub copy: bool,
+    /// Pasting the clipboard where the document's focus is, as the engine's own paste key does
+    /// ([`EngineCommand::Paste`]).
+    pub paste: bool,
     /// Reloading past the engine's HTTP cache ([`EngineCommand::Reload`] with `bypass_cache`).
     pub reload_bypass_cache: bool,
 }
@@ -381,6 +384,12 @@ pub enum EngineCommand {
     /// like any of the page's ([`EngineCapabilities::copy`]). With nothing selected the engine
     /// writes nothing. An engine without the capability refuses it.
     Copy,
+    /// Paste the clipboard where the document's focus is, as the engine's own paste key does:
+    /// the page's `paste` event, then the clipboard through the browser's
+    /// [`Service::Paste`](crate::services::Service::Paste) (or the read that engine's key makes),
+    /// asked for as the key would ask. The core has counted the command as the user's key press
+    /// ([`EngineCapabilities::paste`]). An engine without the capability refuses it.
+    Paste,
 }
 
 /// What [`EngineCommand::Find`] does. Each names the search it belongs to, so the engine can

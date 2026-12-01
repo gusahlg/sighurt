@@ -1268,6 +1268,57 @@ fn y_s_copies_the_engines_selection_with_osc_52() {
     assert!(copied, "y s did not copy the selection\n{}", term.context());
 }
 
+/// `:page.paste` (not bound in the terminal, which pastes by itself) asks the engine to paste
+/// the clipboard, which the terminal answers over OSC 52, into the page.
+#[test]
+fn page_paste_pastes_the_terminals_clipboard_into_the_page() {
+    let mut term = Terminal::start("page-paste", &["demo://pattern"]);
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    let since = term.got.len();
+    term.type_bytes(b":page.paste\r");
+    let asked = term.wait(since, Duration::from_secs(10), |got| has(got, OSC52_QUERY));
+    assert!(
+        asked,
+        "page.paste did not query the clipboard\n{}",
+        term.context()
+    );
+    let since = term.got.len();
+    term.type_bytes(&osc52(b"clip-text"));
+    let typed = term.wait(since, Duration::from_secs(10), |got| {
+        shows(got, "clip-text")
+    });
+    assert!(
+        typed,
+        "the page did not get the pasted text\n{}",
+        term.context()
+    );
+}
+
+/// A page that copies a picture (`demo://copy-image`, on a click) in a terminal with no Wayland
+/// session: a terminal copies text only, so the user is told and nothing is written as OSC 52.
+#[test]
+fn a_pages_picture_is_not_copied_in_a_terminal_without_wl_copy_and_the_user_is_told() {
+    let mut term = Terminal::start("copy-image", &["demo://copy-image"]);
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    let since = term.got.len();
+    term.type_bytes(b"\x1b[<0;10;5M\x1b[<0;10;5m");
+    let told = term.wait(since, Duration::from_secs(10), |got| {
+        shows(got, "picture could not be copied")
+    });
+    assert!(told, "the user was not told\n{}", term.context());
+    assert!(
+        !has(&term.got[since..], b"\x1b]52;"),
+        "something was written to the clipboard\n{}",
+        term.context()
+    );
+}
+
 /// Ctrl+V in the address line queries OSC 52 and inserts the terminal's answer.
 #[test]
 fn ctrl_v_in_the_line_pastes_the_terminals_answer() {

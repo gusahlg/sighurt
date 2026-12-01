@@ -123,6 +123,7 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     site_data: sighurt_api::engine::SiteDataKinds::NONE,
     fullscreen: true,
     copy: true,
+    paste: true,
     reload_bypass_cache: true,
 };
 
@@ -1300,6 +1301,33 @@ impl<T: WpeTarget> WpeRuntime<T> {
         }
     }
 
+    /// Starts the user's paste in `view` (its paste key's, or `page.paste`), unless one is in
+    /// flight: asks the browser for `Service::Paste { files: true }`, against which WebKit's own
+    /// read of the clipboard is held.
+    fn start_paste(&mut self, view: ViewId) {
+        let Some(page) = self.pages.get_mut(&view) else {
+            return;
+        };
+        if page.paste.is_some() {
+            return;
+        }
+        let service = Service::Paste {
+            selection: Selection::Clipboard,
+            limit: MAX_PASTE,
+            files: true,
+        };
+        // The document the files may go to, as the request names it now.
+        let expect = sighurt_semantic::paste::Expect::of(page.origin(), page.navigator.url());
+        let requests =
+            expect.and_then(|expect| Some((expect, page.ask(vec![service], RequestKind::Paste)?)));
+        if let Some((expect, requests)) = requests {
+            let first = &requests[0];
+            log::debug!("wpe: a paste starts as paste {:?}", first.id);
+            page.paste = Some(view::Paste::new(first.id, first.document, expect));
+            push_requests(&mut self.events, requests);
+        }
+    }
+
     fn input(&mut self, view: ViewId, kind: InputKind) {
         if !self.pages.contains_key(&view) {
             return;
@@ -1314,30 +1342,12 @@ impl<T: WpeTarget> WpeRuntime<T> {
         if pressed {
             self.note_input(view);
         }
-        let page = self.pages.get_mut(&view).expect("checked above");
         // WebKit's paste keys start the user's paste, which may carry files; WebKit's own read
         // of the clipboard (`Wanted`) is then held against it.
-        if let InputKind::Key(key) = &kind {
-            if page.paste.is_none() && crate::input::pastes(key) {
-                let service = Service::Paste {
-                    selection: Selection::Clipboard,
-                    limit: MAX_PASTE,
-                    files: true,
-                };
-                // The document the files may go to, as the request names it now.
-                let expect =
-                    sighurt_semantic::paste::Expect::of(page.origin(), page.navigator.url());
-                let requests = expect.and_then(|expect| {
-                    Some((expect, page.ask(vec![service], RequestKind::Paste)?))
-                });
-                if let Some((expect, requests)) = requests {
-                    let first = &requests[0];
-                    log::debug!("wpe: the paste key asks for paste {:?}", first.id);
-                    page.paste = Some(view::Paste::new(first.id, first.document, expect));
-                    push_requests(&mut self.events, requests);
-                }
-            }
+        if matches!(&kind, InputKind::Key(key) if crate::input::pastes(key)) {
+            self.start_paste(view);
         }
+        let page = self.pages.get_mut(&view).expect("checked above");
         let wpe = page.wpe();
         let events = match kind {
             InputKind::Pointer(event) => {
@@ -2263,6 +2273,19 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
         if command == EngineCommand::Copy && self.pages.contains_key(&view) {
             self.note_input(view);
         }
+        // The browser's paste is the user's act on this view, as its paste key is: the paste
+        // starts as the key starts it, and WebKit's own paste (the page's `paste` event, then
+        // its read of the clipboard) is held against it.
+        if command == EngineCommand::Paste {
+            if !self.pages.contains_key(&view) {
+                return Err(EngineError::UnknownView(view));
+            }
+            self.note_input(view);
+            self.start_paste(view);
+            let web = self.pages[&view].web();
+            unsafe { ffi::webkit_web_view_execute_editing_command(web, c"Paste".as_ptr()) };
+            return Ok(());
+        }
         let page = self
             .pages
             .get_mut(&view)
@@ -2465,6 +2488,7 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
             EngineCommand::Copy => unsafe {
                 ffi::webkit_web_view_execute_editing_command(web, c"Copy".as_ptr())
             },
+            EngineCommand::Paste => unreachable!("handled before the page is borrowed"),
             EngineCommand::ExitFullscreen => {
                 // The toplevel leaving fullscreen asks the page to leave; `leave-fullscreen`
                 // reports it. With nothing fullscreen, nothing to do.

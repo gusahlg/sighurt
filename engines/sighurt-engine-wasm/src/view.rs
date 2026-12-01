@@ -442,6 +442,7 @@ impl View {
             EngineCommand::Find(_) => return Err(EngineError::Unsupported("find in page")),
             EngineCommand::ExitFullscreen => return Err(EngineError::Unsupported("fullscreen")),
             EngineCommand::Copy => return Err(EngineError::Unsupported("copying the selection")),
+            EngineCommand::Paste => return Err(EngineError::Unsupported("pasting")),
         }
         Ok(())
     }

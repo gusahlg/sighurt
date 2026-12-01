@@ -27,6 +27,13 @@
 //! - `demo:open-sig`: a click asks to open `sig://help` in the page's own view and in a new
 //!   tab, as a hostile page would: the browser refuses both.
 //!
+//! - `demo:copy-image`: a click asks for a `ClipboardWrite` of one `image/png` item, [`DEMO_PNG`],
+//!   as a site's "copy image" button does.
+//!
+//! `page.paste` (`EngineCommand::Paste`) asks for a `Service::Paste` with files, and reports what
+//! the browser answered: the text is typed into the page, a picture or copied files are named
+//! (`pasted file <name> <type> <bytes> bytes`) and answered `PasteOutcome::Claimed`.
+//!
 //! `page.copy` (`EngineCommand::Copy`) asks for a `ClipboardWrite` of the text `demo selection`
 //! when the view has a document; a reload that bypasses the cache sets the status text to
 //! `reloaded past the cache`; and a wheel or pixel scroll over `demo:resize` sets the status
@@ -34,7 +41,8 @@
 //! number `{:.0}`), so a test can see what reached the page.
 //!
 //! With `SIG_DEMO_STATUS_LOG` set in the environment, each of those three also prints a line
-//! `demo-status: <text>` on stderr (`copy requested` for a copy), so an end-to-end test can read
+//! `demo-status: <text>` on stderr (`copy requested` for a copy, `paste requested` and then
+//! `pasted text <text>`, `pasted file ...` or `paste refused` for a paste), so an end-to-end test can read
 //! what the engine received where the diagnostics never show page text.
 //!
 //! Both `demo:page` and `demo://page` name a page; the address bar keeps only the second form as
@@ -84,7 +92,10 @@ use sighurt_api::input::{
 };
 use sighurt_api::present::CpuTarget;
 use sighurt_api::semantic::{NodeId, NodeKind, SemanticAction, SemanticNode, SemanticSnapshot};
-use sighurt_api::services::{ClipboardData, Selection, Service, ServiceRequest};
+use sighurt_api::services::{
+    ClipboardData, Pasted, Selection, Service, ServiceReply, ServiceRequest, ServiceResult,
+    MAX_PASTE,
+};
 
 /// Prints `demo-status: <text>` on stderr when `SIG_DEMO_STATUS_LOG` is set: what the engine
 /// received from the three actions the end-to-end tests check. Test-only, and the text is the
@@ -122,8 +133,18 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     },
     fullscreen: true,
     copy: true,
+    paste: true,
     reload_bypass_cache: true,
 };
+
+/// The picture `demo:copy-image` puts on the clipboard: a valid 2 by 2 PNG.
+pub const DEMO_PNG: [u8; 73] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x72, 0xb6, 0x0d,
+    0x24, 0x00, 0x00, 0x00, 0x10, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+    0x1f, 0x0a, 0x21, 0x14, 0x00, 0x45, 0xcc, 0x07, 0xf9, 0x66, 0xcb, 0xff, 0x39, 0x00, 0x00, 0x00,
+    0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
 
 /// How long `demo:slow` takes to have a frame for a new layout: longer than the host's resize
 /// grace period (150 ms), so the fallback shows.
@@ -154,6 +175,8 @@ pub enum Page {
     /// A page that asks to open `sig://help`, in its own view and in a new tab, when clicked:
     /// what no page may do.
     OpenSig,
+    /// A page whose click writes a PNG picture to the clipboard, as a "copy image" button does.
+    CopyImage,
 }
 
 impl Page {
@@ -173,6 +196,7 @@ impl Page {
             "fullscreen" => Ok(Self::Fullscreen),
             "fullscreen-unasked" => Ok(Self::FullscreenUnasked),
             "open-sig" => Ok(Self::OpenSig),
+            "copy-image" => Ok(Self::CopyImage),
             "error" => Err(NavigationError::Load(
                 "demo:error fails to load on purpose; the previous page stays".into(),
             )),
@@ -192,6 +216,7 @@ impl Page {
             Self::Fullscreen => "Demo: click for fullscreen",
             Self::FullscreenUnasked => "Demo: fullscreen, unasked",
             Self::OpenSig => "Demo: click to open sig://help",
+            Self::CopyImage => "Demo: click to copy an image",
         }
     }
 }
@@ -394,6 +419,8 @@ pub struct DemoRuntime<T: CpuTarget> {
     sites: BTreeSet<String>,
     /// Site-data requests accepted and not yet answered. The next pump answers them.
     site_jobs: Vec<SiteDataRequest>,
+    /// Pastes asked for and not yet answered, by request.
+    pastes: BTreeMap<RequestId, ViewId>,
     shut_down: bool,
 }
 
@@ -404,6 +431,7 @@ impl<T: CpuTarget> Default for DemoRuntime<T> {
             queue: Vec::new(),
             sites: BTreeSet::new(),
             site_jobs: Vec::new(),
+            pastes: BTreeMap::new(),
             shut_down: false,
         }
     }
@@ -474,7 +502,7 @@ impl<T: CpuTarget> DemoRuntime<T> {
                 });
                 let cursor = match page {
                     Page::Resize => Cursor::Crosshair,
-                    Page::Crash | Page::Fullscreen => Cursor::Pointer,
+                    Page::Crash | Page::Fullscreen | Page::CopyImage => Cursor::Pointer,
                     _ => Cursor::Default,
                 };
                 queue.push(EngineEvent::CursorChanged { view: id, cursor });
@@ -560,6 +588,37 @@ impl<T: CpuTarget> DemoRuntime<T> {
         }
         self.queue.extend(view.snapshot_event(id));
         Ok(())
+    }
+
+    /// A paste's answer: text is typed into the page; files are named and claimed.
+    fn pasted(&mut self, id: ViewId, request: RequestId, result: ServiceResult) {
+        let Some(view) = self.views.get_mut(&id) else {
+            return;
+        };
+        match result {
+            Ok(ServiceReply::Paste(Pasted::Text(text))) => {
+                note(&format!("pasted text {text}"));
+                view.typed.push_str(&text);
+                keep_last_chars(&mut view.typed, MAX_TYPED);
+                view.typed_changed(id, &mut self.queue);
+            }
+            Ok(ServiceReply::Paste(Pasted::Files(files))) => {
+                for file in &files {
+                    note(&format!(
+                        "pasted file {} {} {} bytes",
+                        file.name,
+                        file.mime_type,
+                        file.data.len()
+                    ));
+                }
+                self.queue.push(EngineEvent::PasteOutcome {
+                    view: id,
+                    request,
+                    outcome: sighurt_api::events::PasteOutcome::Claimed,
+                });
+            }
+            _ => note("paste refused"),
+        }
     }
 
     fn input(&mut self, id: ViewId, kind: InputKind) {
@@ -654,6 +713,22 @@ impl<T: CpuTarget> DemoRuntime<T> {
                         disposition,
                     });
                 }
+            }
+            Some(Page::CopyImage) if pressed => {
+                let document = view.document.expect("a page has a document");
+                queue.push(EngineEvent::ServiceRequested(ServiceRequest {
+                    id: RequestId::next(),
+                    view: id,
+                    document,
+                    origin: None,
+                    service: Service::ClipboardWrite {
+                        selection: Selection::Clipboard,
+                        items: vec![ClipboardData {
+                            mime_type: "image/png".into(),
+                            data: DEMO_PNG.to_vec(),
+                        }],
+                    },
+                }));
             }
             Some(Page::Crash) if activated && !view.failed => {
                 view.failed = true;
@@ -882,8 +957,12 @@ impl<T: CpuTarget> EngineRuntime for DemoRuntime<T> {
             EngineCommand::Input(event) => self.input(id, event.kind),
             // The demo engine's one service request, the copy's, needs no answer; it has no
             // links either, so there is nothing to resolve.
-            EngineCommand::ResolveServiceRequest { .. }
-            | EngineCommand::AnswerNavigation { .. } => {}
+            EngineCommand::AnswerNavigation { .. } => {}
+            EngineCommand::ResolveServiceRequest { request, result } => {
+                if let Some(view) = self.pastes.remove(&request) {
+                    self.pasted(view, request, result);
+                }
+            }
             EngineCommand::SetSemantics(on) => {
                 view.semantics = on;
                 self.queue.extend(view.snapshot_event(id).filter(|_| on));
@@ -910,6 +989,27 @@ impl<T: CpuTarget> EngineRuntime for DemoRuntime<T> {
                                     mime_type: "text/plain;charset=utf-8".into(),
                                     data: b"demo selection".to_vec(),
                                 }],
+                            },
+                        }));
+                }
+            }
+            // The paste key's work: the user's paste, which may carry files, reported when it
+            // is answered. At most 16 wait.
+            EngineCommand::Paste => {
+                if let (Some(document), true) = (view.document, self.pastes.len() < 16) {
+                    note("paste requested");
+                    let request = RequestId::next();
+                    self.pastes.insert(request, id);
+                    self.queue
+                        .push(EngineEvent::ServiceRequested(ServiceRequest {
+                            id: request,
+                            view: id,
+                            document,
+                            origin: None,
+                            service: Service::Paste {
+                                selection: Selection::Clipboard,
+                                limit: MAX_PASTE,
+                                files: true,
                             },
                         }));
                 }

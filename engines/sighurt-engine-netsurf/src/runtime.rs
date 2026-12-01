@@ -940,6 +940,7 @@ impl<T: CpuTarget> EngineRuntime for NetSurfRuntime<T> {
             }
             EngineCommand::ExitFullscreen => return Err(EngineError::Unsupported("fullscreen")),
             EngineCommand::Copy => return Err(EngineError::Unsupported("copying the selection")),
+            EngineCommand::Paste => return Err(EngineError::Unsupported("pasting")),
         }
         self.collect();
         Ok(())

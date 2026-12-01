@@ -51,6 +51,7 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     site_data: sighurt_api::engine::SiteDataKinds::NONE,
     fullscreen: false,
     copy: false,
+    paste: false,
     reload_bypass_cache: false,
 };
 
@@ -1304,6 +1305,7 @@ impl<T: CpuTarget> EngineRuntime for LadybirdRuntime<T> {
             }
             EngineCommand::ExitFullscreen => return Err(EngineError::Unsupported("fullscreen")),
             EngineCommand::Copy => return Err(EngineError::Unsupported("copying the selection")),
+            EngineCommand::Paste => return Err(EngineError::Unsupported("pasting")),
         }
         Ok(())
     }

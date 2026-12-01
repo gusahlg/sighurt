@@ -45,12 +45,14 @@ fn engines(names: &[&str]) -> BTreeMap<String, EngineCapabilities> {
     let full = EngineCapabilities {
         history_traversal: true,
         page_zoom: true,
+        paste: true,
         ..EngineCapabilities::default()
     };
     let capabilities = |name| match name {
         "demo" => EngineCapabilities::default(),
         "wasm" => EngineCapabilities {
             find_in_page: true,
+            paste: false,
             ..full
         },
         _ => full,
@@ -5710,6 +5712,227 @@ fn a_paste_while_a_file_choice_holds_the_line_carries_no_files() {
     assert_eq!(b.state.focus(), KeyboardFocus::Chrome);
     let (_, effects) = b.request(view, paste(MAX_PASTE));
     assert_ne!(paste_granted(&effects).map(|(files, _)| files), Some(true));
+}
+
+// ── page.paste: the paste as a command ──────────────────────────────────────────────────────
+
+/// The browser of a mode that gives the page no text (as NORMAL does) and binds Ctrl+V to
+/// `page.paste`, with a tab for each of `urls`.
+fn paste_browser(config: &str, urls: &[&str]) -> Harness {
+    use sighurt_api::keymap::{Fallback, Keys, Mode};
+    let mut mode = Mode::new("normal")
+        .page_text(false)
+        .unmatched(Fallback::Take);
+    mode.bindings = vec![script::bind("ctrl-v", script::run(&["page.paste"]))];
+    let keys = Keys {
+        modes: vec![mode],
+        initial: "normal".into(),
+        line: Vec::new(),
+    };
+    Harness::start_keys(keys, config, urls)
+}
+
+/// The engine commands `effects` send.
+fn sent(effects: &[Effect]) -> Vec<&EngineCommand> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Engine { command, .. } => Some(command),
+            _ => None,
+        })
+        .collect()
+}
+
+fn denied(effects: &[Effect], view: ViewId) -> bool {
+    matches!(answers(effects, view)[..], [(_, Err(ServiceError::Denied))])
+}
+
+#[test]
+fn page_paste_stands_in_for_the_key_press_the_paste_rule_needs() {
+    let mut b = paste_browser("", &["https://a.test/"]);
+    let view = b.shown();
+    // Ctrl+V in a mode that gives the page no key and no text: the engine is asked to paste, and
+    // no key reaches it.
+    let effects = b.key(press(47, "v", CTRL));
+    assert_eq!(sent(&effects), [&EngineCommand::Paste], "{effects:?}");
+    // The paste the engine then asks for carries files, up to `MAX_PASTE`.
+    let (_, effects) = b.request(view, paste(usize::MAX));
+    assert_eq!(paste_granted(&effects), Some((true, MAX_PASTE)));
+    // The activation is used up, as a key's is: a second request has none.
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert!(denied(&effects, view), "{effects:?}");
+    // The mode did not change, and no focus moved.
+    assert_eq!(b.state.focus(), KeyboardFocus::Page);
+    // The command alone (the line's `:page.paste`) does the same.
+    let effects = b.apply(command("page.paste"));
+    assert_eq!(sent(&effects), [&EngineCommand::Paste], "{effects:?}");
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((true, MAX_PASTE)));
+}
+
+#[test]
+fn page_paste_is_a_key_press_for_its_own_document_only() {
+    let mut b = paste_browser("", &["https://a.test/"]);
+    let view = b.shown();
+    b.apply(command("page.paste"));
+    // The page navigated before its request came: the key was for the old document, so the new
+    // one's paste carries text only.
+    b.apply(command("page.open https://b.test/"));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_ne!(paste_granted(&effects).map(|(files, _)| files), Some(true));
+}
+
+#[test]
+fn page_paste_is_not_a_weaker_rule() {
+    // Old: two seconds, as for a key.
+    let mut b = paste_browser("", &["https://a.test/", "https://b.test/"]);
+    b.apply(command("tab.select 2"));
+    let view = b.shown();
+    b.apply(command("page.paste"));
+    b.tick(Duration::from_secs(2));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((false, MAX_PASTE)));
+    b.apply(command("page.paste"));
+    b.tick(Duration::from_millis(1999));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((true, MAX_PASTE)));
+    // A background tab's document may ask, for text only.
+    b.apply(command("page.paste"));
+    b.apply(command("tab.select 1"));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((false, MAX_PASTE)));
+    b.apply(command("tab.select 2"));
+    // The window lost the keyboard: text.
+    b.apply(command("page.paste"));
+    b.update(BrowserEvent::Keyboard {
+        event: InputEvent {
+            seat: b.seat,
+            kind: InputKind::Focus(FocusEvent::Deactivated),
+        },
+        at: b.now,
+    });
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((false, MAX_PASTE)));
+    b.update(BrowserEvent::Keyboard {
+        event: InputEvent {
+            seat: b.seat,
+            kind: InputKind::Focus(FocusEvent::Activated),
+        },
+        at: b.now,
+    });
+    // The chrome has the keyboard: text.
+    b.apply(command("page.paste"));
+    b.apply(command("location.focus"));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((false, MAX_PASTE)));
+    // Without the command a paste has no activation at all.
+    b.apply(command("page.open https://c.test/"));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert!(denied(&effects, view), "{effects:?}");
+    // A page's own read after the command's paste was used is not a paste.
+    b.apply(command("page.paste"));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((true, MAX_PASTE)));
+    let read = Service::ClipboardRead {
+        selection: Selection::Clipboard,
+        mime_types: vec!["text/plain".into()],
+        limit: 1 << 20,
+    };
+    let (_, effects) = b.request(view, read);
+    assert!(denied(&effects, view), "{effects:?}");
+}
+
+#[test]
+fn page_paste_where_it_cannot_is_a_notice() {
+    let notices = |effects: &[Effect]| -> Vec<String> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Notice { message, .. } => Some(message.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    // An engine without the capability.
+    let mut b = paste_browser("[engines]\ndefault = \"demo\"\n", &["https://a.test/"]);
+    let effects = b.apply(command("page.paste"));
+    assert!(sent(&effects).is_empty(), "{effects:?}");
+    assert_eq!(notices(&effects), ["demo can't paste into the page."]);
+    // A page the chrome draws.
+    let mut b = paste_browser("", &["sig://home"]);
+    let effects = b.apply(command("page.paste"));
+    assert!(sent(&effects).is_empty(), "{effects:?}");
+    assert_eq!(notices(&effects), ["This page has nothing to paste into."]);
+    // An internal page, which takes its pastes another way (the Wasm engine has no paste).
+    let mut b = paste_browser("", &["sig://help"]);
+    let effects = b.apply(command("page.paste"));
+    assert!(sent(&effects).is_empty(), "{effects:?}");
+    assert_eq!(notices(&effects).len(), 1);
+}
+
+#[test]
+fn a_page_writes_one_png_to_the_clipboard_under_the_activation_rule() {
+    let png = |extra: u8| {
+        let mut data =
+            b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x02\x08\x06\0\0\0".to_vec();
+        data.resize(40, 0);
+        data.push(extra);
+        data
+    };
+    let item = |mime: &str, data: Vec<u8>| ClipboardData {
+        mime_type: mime.into(),
+        data,
+    };
+    let write = |items| Service::ClipboardWrite {
+        selection: Selection::Clipboard,
+        items,
+    };
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let written = |effects: &[Effect]| {
+        effects.iter().find_map(|e| match e {
+            Effect::Service {
+                service: Service::ClipboardWrite { items, .. },
+                ..
+            } => Some(
+                items
+                    .iter()
+                    .map(|i| i.mime_type.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+    };
+    // No activation: dropped, as text is.
+    let (_, effects) = b.request(view, write(vec![item("image/png", png(0))]));
+    assert!(denied(&effects, view), "{effects:?}");
+    b.click(view, PointerButton::Left, ButtonState::Pressed);
+    // One PNG, text beside it; a second PNG, a fake, another type and a file list are dropped.
+    let (_, effects) = b.request(
+        view,
+        write(vec![
+            item("text/plain", b"alt".to_vec()),
+            item("image/png", png(1)),
+            item("image/png", png(2)),
+            item("image/jpeg", png(3)),
+            item("text/uri-list", b"file:///etc/passwd".to_vec()),
+        ]),
+    );
+    assert_eq!(written(&effects).unwrap(), ["text/plain", "image/png"]);
+    // A write of only a fake PNG is refused.
+    let (_, effects) = b.request(view, write(vec![item("image/png", b"GIF89a".to_vec())]));
+    assert!(denied(&effects, view), "{effects:?}");
+    // An oversized one too.
+    let mut big = png(0);
+    big.resize(MAX_PASTE + 1, 0);
+    let (_, effects) = b.request(view, write(vec![item("image/png", big)]));
+    assert!(denied(&effects, view), "{effects:?}");
+    // Never file names: a uri-list alone is refused as always.
+    let (_, effects) = b.request(
+        view,
+        write(vec![item("text/uri-list", b"file:///x".to_vec())]),
+    );
+    assert!(denied(&effects, view), "{effects:?}");
 }
 
 // ── Commands of the experience (docs/rewrite/customization-2026-11-29.md, D) ───────────────

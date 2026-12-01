@@ -495,7 +495,6 @@ fn normal_runs_commands_in_a_field_and_passes_nothing() {
             named("Backspace", 14),
             named("Delete", 111),
             named("Insert", 110),
-            ctrl('v'),
             ctrl('a'),
             named("Shift", 42),
             named("Control", 29),
@@ -614,6 +613,11 @@ fn terminal_bindings_exist_only_in_the_terminal() {
     assert_eq!(keymap.press(&ctrl('c'), PAGE, &gui), run("page.copy"));
     assert_eq!(keymap.press(&typed('m'), PAGE, &gui), KeyAction::Take);
     assert_eq!(keymap.press(&ctrl('l'), PAGE, &gui), KeyAction::Take);
+    // Pasting into the page in the window, in a field or not; the terminal pastes by itself, so
+    // the key is taken there.
+    assert_eq!(keymap.press(&ctrl('v'), PAGE, &gui), run("page.paste"));
+    assert_eq!(keymap.press(&ctrl('v'), FIELD, &gui), run("page.paste"));
+    assert_eq!(keymap.press(&ctrl('v'), PAGE, &term), KeyAction::Take);
     assert_eq!(keymap.press(&ctrl('c'), PAGE, &term), run("browser.quit"));
     assert_eq!(
         keymap.press(&typed('m'), PAGE, &term),

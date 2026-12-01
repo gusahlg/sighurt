@@ -98,6 +98,10 @@ pub enum Command {
     /// `page.copy`: copy what is selected in the page shown, as the engine's own copy does (the
     /// page's `copy` event included), in any mode.
     PageCopy,
+    /// `page.paste`: paste the clipboard where the page's focus is, as the engine's own paste
+    /// key does (pictures and copied files included, as the core's paste rule allows), in any
+    /// mode.
+    PagePaste,
     /// `page.scroll <direction> [amount]`: scroll the page shown, while the page has the
     /// keyboard: `up`, `down`, `left` or `right` by lines (1 when no amount is given), `half` a
     /// page or a `page`; or to its `top` or `bottom`.
@@ -170,7 +174,7 @@ pub enum Command {
 
 impl Command {
     /// Every command name. The chrome's commands, `chrome.<action>`, depend on the chrome.
-    pub const NAMES: [&'static str; 41] = [
+    pub const NAMES: [&'static str; 42] = [
         "tab.new",
         "tab.duplicate",
         "tab.move",
@@ -194,6 +198,7 @@ impl Command {
         "page.zoom-reset",
         "page.send-key",
         "page.copy",
+        "page.paste",
         "page.scroll",
         "page.open-clipboard",
         "page.find",
@@ -241,6 +246,7 @@ impl Command {
             Self::PageZoomReset => "page.zoom-reset",
             Self::PageSendKey(_) => "page.send-key",
             Self::PageCopy => "page.copy",
+            Self::PagePaste => "page.paste",
             Self::PageScroll(_) => "page.scroll",
             Self::PageOpenClipboard => "page.open-clipboard",
             Self::PageFind(_) => "page.find",
@@ -308,7 +314,7 @@ const fn doc(name: &'static str, argument: &'static str, description: &'static s
 }
 
 /// Every built-in command, in [`Command::NAMES`] order, with what it does.
-pub const DOCS: [CommandDoc; 41] = [
+pub const DOCS: [CommandDoc; 42] = [
     doc(
         "tab.new",
         "[address]",
@@ -372,6 +378,11 @@ pub const DOCS: [CommandDoc; 41] = [
         "Press a named key in the page: down, pageup, shift-space, ...",
     ),
     doc("page.copy", "", "Copy what is selected in the page"),
+    doc(
+        "page.paste",
+        "",
+        "Paste the clipboard (text, a picture or copied files) into the page",
+    ),
     doc(
         "page.scroll",
         "<up|down|left|right [n|half|page]|top|bottom>",
@@ -539,6 +550,7 @@ impl FromStr for Command {
             "tab.last" => Self::TabLast,
             "tab.open-clipboard" => Self::TabOpenClipboard,
             "page.copy" => Self::PageCopy,
+            "page.paste" => Self::PagePaste,
             "page.open-clipboard" => Self::PageOpenClipboard,
             "page.reload" => Self::PageReload,
             "page.stop" => Self::PageStop,
@@ -1241,6 +1253,7 @@ mod tests {
             "page.reload",
             "page.reload hard",
             "page.copy",
+            "page.paste",
             "page.scroll down",
             "page.scroll up 3",
             "page.scroll left half",
