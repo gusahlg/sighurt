@@ -2541,7 +2541,8 @@ tab)
   timeout 10 "${sig_bin:-$tdir/debug/sig-headless-e2e}" --tab demo://animation > "$out/client2.log" 2>&1
   code=$?
   sleep 0.5
-  check "and now listens: the next --tab is handed over" "$(( code + $(shows_tab 2) ))" "exit code $code; $(tabs_now)"
+  # The session the first run saved (two tabs) is restored beside the address: the new tab is the fourth.
+  check "and now listens: the next --tab is handed over" "$(( code + $(shows_tab 4) ))" "exit code $code; $(tabs_now)"
   kill -TERM "$sig_pid"
   wait "$sig_pid"
   ;;
