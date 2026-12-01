@@ -847,7 +847,8 @@ fn wpe_views_navigate_present_ask_and_fail_distinctly() {
         else {
             unreachable!()
         };
-        assert_eq!(source, DownloadSource::Url(url(path)));
+        // WebKit transfers it itself once the browser names the file.
+        assert_eq!(source, DownloadSource::Engine(url(path)));
         if let Some(name) = name {
             assert_eq!(suggested_name.as_deref(), Some(name));
         }
