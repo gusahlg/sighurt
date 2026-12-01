@@ -11,8 +11,10 @@
 //!
 //! While a guarded call runs, [`guarded`] is true on its thread, and the process's panic hooks
 //! honour it: the terminal's (`sighurt-tui`'s sessions) leave the terminal as it is, since the
-//! loop carries on in it, and `sig`'s logs only that a function of the experience panicked,
-//! never the payload.
+//! loop carries on in it, and `sig`'s logs only that a guarded call panicked, never the payload.
+//!
+//! The runtime guards one more kind of call the same way: a picture's decoder, third-party code
+//! fed a page's bytes (`sighurt_runtime::picture`), whose panic is that picture's failure.
 //!
 //! Must not own: what the caller does after a panic, or the notice's wording beyond
 //! [`Panicked`]'s.

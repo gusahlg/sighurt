@@ -319,7 +319,10 @@ fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if sighurt_core::guard::guarded() {
-            log::error!("a function of the experience panicked; sig carries on (see the notice)");
+            log::error!(
+                "a guarded call panicked (a function of the experience, or a picture's decoder); \
+                 sig carries on (see the notice)"
+            );
             return;
         }
         // Panics Servo catches itself (image decoding).
