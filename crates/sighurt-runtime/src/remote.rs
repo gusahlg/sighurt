@@ -16,10 +16,17 @@
 //! [`SERVE_TIME`]; at most [`MAX_CONNECTIONS`] connections are served at once and more are
 //! closed; at most [`MAX_PENDING`] requests wait for the owner.
 //!
-//! The accept thread blocks in `accept`: no timer. It only queues requests and calls the wake
-//! the owner loop gave; [`Listener::take`] hands them over on the owner thread, where the
-//! session turns each into one event. [`Listener::shutdown`] (and drop) sets a flag, connects
-//! to the socket to wake `accept`, joins the thread and removes the file.
+//! The accept thread blocks in `poll` on the listener and on a pipe of its own: no timer. It
+//! only queues requests and calls the wake the owner loop gave; [`Listener::take`] hands them
+//! over on the owner thread, where the session turns each into one event. A connection is
+//! answered `ok` only once the owner has taken its request; if the owner does not within the
+//! connection's [`SERVE_TIME`] the request is withdrawn and the answer is `no busy`, and when
+//! the listener shuts down every request not taken is answered `no`, so the client starts its
+//! own `sig` with those addresses. [`Listener::shutdown`] (and drop) wakes the accept thread
+//! through its pipe, never through the socket's path, so it returns at once whatever is at that
+//! path, joins the thread and removes the socket file if it is still the one this listener
+//! made. Connections being served are not waited for: each ends by itself within [`SERVE_TIME`]
+//! of reading (and as long again for writing its answer to a client that does not read).
 //!
 //! The client half ([`send`], [`socket_path`]) is what `sig --tab` runs before anything else
 //! starts. There is no listener and no client on other systems than Unix: [`send`] says so.
@@ -81,20 +88,10 @@ pub fn parse(bytes: &[u8]) -> Result<Request, String> {
             if request.addresses.len() == MAX_ADDRESSES {
                 return Err("too many addresses".into());
             }
-            if address.is_empty() || address.len() > MAX_ADDRESS {
-                return Err("bad address length".into());
-            }
-            if address.chars().any(char::is_control) {
-                return Err("control character in an address".into());
-            }
+            check_address(address)?;
             request.addresses.push(address.to_owned());
         } else if let Some(token) = line.strip_prefix("token ") {
-            if token.is_empty() || token.len() > MAX_TOKEN {
-                return Err("bad token length".into());
-            }
-            if !token.bytes().all(|b| b.is_ascii_graphic()) {
-                return Err("bad token".into());
-            }
+            check_token(token)?;
             request.token = Some(token.to_owned());
         } else {
             return Err("unknown line".into());
@@ -103,21 +100,48 @@ pub fn parse(bytes: &[u8]) -> Result<Request, String> {
     Ok(request)
 }
 
-/// The bytes of a request, or why it cannot be one: the client then starts `sig` itself.
+/// The bytes of a request, or why it cannot be one: the client then starts `sig` itself with
+/// its arguments as given. Each address and the token are checked by the rules the listener
+/// applies, one by one, before anything is written, so none can turn into several lines.
 pub fn encode(addresses: &[String], token: Option<&str>) -> Result<Vec<u8>, String> {
+    if addresses.len() > MAX_ADDRESSES {
+        return Err("too many addresses".into());
+    }
     let mut text = format!("{HEADER}\n");
     for address in addresses {
+        check_address(address)?;
         text.push_str("open ");
         text.push_str(address);
         text.push('\n');
     }
     if let Some(token) = token {
+        check_token(token)?;
         text.push_str("token ");
         text.push_str(token);
         text.push('\n');
     }
     parse(text.as_bytes())?;
     Ok(text.into_bytes())
+}
+
+fn check_address(address: &str) -> Result<(), String> {
+    if address.is_empty() || address.len() > MAX_ADDRESS {
+        return Err("bad address length".into());
+    }
+    if address.chars().any(char::is_control) {
+        return Err("control character in an address".into());
+    }
+    Ok(())
+}
+
+fn check_token(token: &str) -> Result<(), String> {
+    if token.is_empty() || token.len() > MAX_TOKEN {
+        return Err("bad token length".into());
+    }
+    if !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("bad token".into());
+    }
+    Ok(())
 }
 
 /// The socket of the session at `session` (`session.toml`): `sig.sock` beside it.
@@ -172,13 +196,23 @@ mod unix {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc, Mutex, PoisonError};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
+    /// A request waiting for the owner. The owner takes it with [`Listener::take`], which
+    /// claims it (`state`) and then acknowledges; the connection that queued it waits for that.
+    struct Pending {
+        request: Request,
+        /// 0 waiting, 1 taken by the owner, 2 given up by its connection.
+        state: Arc<AtomicU8>,
+        /// The owner's acknowledgement. Dropped unanswered, the connection answers `no`.
+        ack: mpsc::Sender<()>,
+    }
+
     struct Shared {
-        queue: Mutex<VecDeque<Request>>,
+        queue: Mutex<VecDeque<Pending>>,
         stop: AtomicBool,
         live: AtomicUsize,
         wake: Arc<dyn Fn() + Send + Sync>,
@@ -187,7 +221,11 @@ mod unix {
     /// The bound socket and the thread that accepts on it.
     pub struct Listener {
         path: PathBuf,
+        /// The socket file's device and inode, so that only our own file is removed.
+        identity: Option<(u64, u64)>,
         shared: Arc<Shared>,
+        /// Written to end the accept thread, whatever is at `path`.
+        stop_pipe: OwnedFd,
         thread: Option<JoinHandle<()>>,
     }
 
@@ -201,10 +239,10 @@ mod unix {
 
     impl Listener {
         /// Binds `path` (the caller holds the session lock: an old socket file there is a
-        /// dead sig's and is replaced) and starts accepting. `wake` is called, from the
-        /// accept thread's connections, when a request is waiting. The error says why there
-        /// is no listener.
+        /// dead sig's and is replaced) and starts accepting. `wake` is called when a request
+        /// is waiting. The error says why there is no listener.
         pub fn bind(path: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
+            use std::os::unix::fs::MetadataExt;
             if path.as_os_str().as_bytes().len() >= 108 {
                 return Err("its path is too long for a socket".into());
             }
@@ -221,6 +259,17 @@ mod unix {
                 let _ = std::fs::remove_file(path);
                 return Err(e.to_string());
             }
+            let identity = std::fs::symlink_metadata(path)
+                .ok()
+                .map(|m| (m.dev(), m.ino()));
+            let fail = |e: String| {
+                let _ = std::fs::remove_file(path);
+                e
+            };
+            listener
+                .set_nonblocking(true)
+                .map_err(|e| fail(e.to_string()))?;
+            let (read, write) = pipe().map_err(|e| fail(e.to_string()))?;
             let shared = Arc::new(Shared {
                 queue: Mutex::new(VecDeque::new()),
                 stop: AtomicBool::new(false),
@@ -230,38 +279,75 @@ mod unix {
             let accepting = Arc::clone(&shared);
             let thread = std::thread::Builder::new()
                 .name("sighurt-remote".into())
-                .spawn(move || accept(listener, accepting))
-                .map_err(|e| {
-                    let _ = std::fs::remove_file(path);
-                    e.to_string()
-                })?;
+                .spawn(move || accept(listener, read, accepting))
+                .map_err(|e| fail(e.to_string()))?;
             Ok(Self {
                 path: path.to_owned(),
+                identity,
                 shared,
+                stop_pipe: write,
                 thread: Some(thread),
             })
         }
 
-        /// The requests that arrived since the last call, oldest first.
+        /// The requests that arrived since the last call, oldest first. Each one's connection
+        /// is told `ok` now; a request its connection already gave up on is not returned.
         pub fn take(&self) -> Vec<Request> {
-            let mut queue = self
-                .shared
-                .queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            queue.drain(..).collect()
+            let pending: Vec<Pending> = {
+                let mut queue = self
+                    .shared
+                    .queue
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                queue.drain(..).collect()
+            };
+            let mut taken = Vec::new();
+            for p in pending {
+                if p.state
+                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    taken.push(p.request);
+                    let _ = p.ack.send(());
+                }
+            }
+            taken
         }
 
-        /// Ends the accept thread and removes the socket file. Idempotent.
+        /// Ends the accept thread, answers `no` to every request not taken, and removes the
+        /// socket file if it is still ours. Idempotent. It returns at once, whatever is at the
+        /// socket's path: the thread is woken through a pipe of its own. A connection being
+        /// served is ended within [`SERVE_TIME`] of its start for reading and, when its answer
+        /// is not taken by a client that never reads, the same again for the write; no more
+        /// than that outlives this call, and nothing waits for it.
         pub fn shutdown(&mut self) {
             let Some(thread) = self.thread.take() else {
                 return;
             };
             self.shared.stop.store(true, Ordering::Release);
-            // `accept` blocks: a connection of our own wakes it.
-            let _ = UnixStream::connect(&self.path);
+            // Dropping the queue drops every acknowledgement: their connections answer `no`.
+            self.shared
+                .queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            // SAFETY: a valid descriptor and a one-byte buffer.
+            unsafe {
+                libc::write(
+                    std::os::fd::AsRawFd::as_raw_fd(&self.stop_pipe),
+                    b"x".as_ptr().cast(),
+                    1,
+                )
+            };
             let _ = thread.join();
-            let _ = std::fs::remove_file(&self.path);
+            use std::os::unix::fs::MetadataExt;
+            let ours = match (std::fs::symlink_metadata(&self.path), self.identity) {
+                (Ok(m), Some(id)) => m.file_type().is_socket() && (m.dev(), m.ino()) == id,
+                _ => false,
+            };
+            if ours {
+                let _ = std::fs::remove_file(&self.path);
+            }
         }
     }
 
@@ -271,19 +357,70 @@ mod unix {
         }
     }
 
-    fn accept(listener: UnixListener, shared: Arc<Shared>) {
-        for incoming in listener.incoming() {
-            if shared.stop.load(Ordering::Acquire) {
+    /// A pipe, both ends close-on-exec; the write end non-blocking.
+    fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+        let mut fds = [0; 2];
+        // SAFETY: `fds` holds two ints, as `pipe` writes.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: both descriptors are new and nothing else owns them.
+        let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        for fd in [&read, &write] {
+            let raw = std::os::fd::AsRawFd::as_raw_fd(fd);
+            // SAFETY: `fcntl` on a descriptor we own.
+            let ok = unsafe {
+                let flags = libc::fcntl(raw, libc::F_GETFL);
+                libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) == 0
+                    && flags >= 0
+                    && libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+            };
+            if !ok {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok((read, write))
+    }
+
+    fn accept(listener: UnixListener, stop: OwnedFd, shared: Arc<Shared>) {
+        use std::os::fd::AsRawFd;
+        loop {
+            let mut fds = [
+                libc::pollfd {
+                    fd: stop.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: `fds` is two valid `pollfd`s.
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            if ready < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
                 break;
             }
-            let stream = match incoming {
-                Ok(stream) => stream,
+            if fds[0].revents != 0 || shared.stop.load(Ordering::Acquire) {
+                break;
+            }
+            let stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
                 Err(_) => {
                     // Out of descriptors or the like: do not spin.
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 }
             };
+            // Some systems pass the listener's non-blocking mode on.
+            if stream.set_nonblocking(false).is_err() {
+                continue;
+            }
             if shared.live.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
                 shared.live.fetch_sub(1, Ordering::AcqRel);
                 continue;
@@ -302,21 +439,10 @@ mod unix {
     }
 
     fn serve(mut stream: UnixStream, shared: &Shared) {
-        let answer = match read_request(&mut stream) {
+        let deadline = Instant::now() + SERVE_TIME;
+        let answer = match read_request(&mut stream, deadline) {
             Ok(bytes) => match parse(&bytes) {
-                Ok(request) => {
-                    let mut queue = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
-                    if shared.stop.load(Ordering::Acquire) {
-                        "no shutting down\n".to_owned()
-                    } else if queue.len() >= MAX_PENDING {
-                        "no busy\n".to_owned()
-                    } else {
-                        queue.push_back(request);
-                        drop(queue);
-                        (shared.wake)();
-                        "ok\n".to_owned()
-                    }
-                }
+                Ok(request) => queue_and_wait(request, shared, deadline),
                 Err(reason) => format!("no {reason}\n"),
             },
             Err(reason) => format!("no {reason}\n"),
@@ -325,13 +451,48 @@ mod unix {
         let _ = stream.write_all(answer.as_bytes());
     }
 
+    /// Queues `request` and waits, until `deadline`, for the owner to take it: `ok` only then.
+    fn queue_and_wait(request: Request, shared: &Shared, deadline: Instant) -> String {
+        let (ack, acked) = mpsc::channel();
+        let state = Arc::new(AtomicU8::new(0));
+        {
+            let mut queue = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            if shared.stop.load(Ordering::Acquire) {
+                return "no shutting down\n".into();
+            }
+            if queue.len() >= MAX_PENDING {
+                return "no busy\n".into();
+            }
+            queue.push_back(Pending {
+                request,
+                state: Arc::clone(&state),
+                ack,
+            });
+        }
+        (shared.wake)();
+        let left = deadline.saturating_duration_since(Instant::now());
+        match acked.recv_timeout(left) {
+            Ok(()) => "ok\n".into(),
+            Err(mpsc::RecvTimeoutError::Disconnected) => "no shutting down\n".into(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Give up unless the owner took it this instant.
+                match state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire) {
+                    Ok(_) => "no busy\n".into(),
+                    Err(_) => match acked.recv_timeout(SERVE_TIME) {
+                        Ok(()) => "ok\n".into(),
+                        Err(_) => "no shutting down\n".into(),
+                    },
+                }
+            }
+        }
+    }
+
     /// The peer's request: at most [`MAX_REQUEST`] bytes, up to the end of its writing side,
     /// within [`SERVE_TIME`], from a process of this user.
-    fn read_request(stream: &mut UnixStream) -> Result<Vec<u8>, String> {
+    fn read_request(stream: &mut UnixStream, deadline: Instant) -> Result<Vec<u8>, String> {
         if !same_user(stream) {
             return Err("not your socket".into());
         }
-        let deadline = Instant::now() + SERVE_TIME;
         let mut bytes = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {

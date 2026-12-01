@@ -107,6 +107,26 @@ mod listener {
         answer
     }
 
+    /// Runs `send` on a thread while this one is the owner taking what arrives.
+    fn send_and_take(
+        listener: &Listener,
+        path: &Path,
+        addresses: &[String],
+        token: Option<&str>,
+    ) -> Vec<Request> {
+        let mut got = Vec::new();
+        std::thread::scope(|scope| {
+            let sent = scope.spawn(|| send(path, addresses, token));
+            let start = Instant::now();
+            while !sent.is_finished() && start.elapsed() < Duration::from_secs(4) {
+                got.extend(listener.take());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            sent.join().unwrap().unwrap();
+        });
+        got
+    }
+
     #[test]
     fn a_request_arrives_and_the_owner_is_woken() {
         let dir = tempfile::tempdir().unwrap();
@@ -115,10 +135,15 @@ mod listener {
         let mut listener = Listener::bind(&path, wake).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        send(&path, &strings(&["a.test", "b.test"]), Some("tok")).unwrap();
+        let got = send_and_take(
+            &listener,
+            &path,
+            &strings(&["a.test", "b.test"]),
+            Some("tok"),
+        );
         assert_eq!(count.load(Ordering::SeqCst), 1);
         assert_eq!(
-            listener.take(),
+            got,
             vec![Request {
                 addresses: strings(&["a.test", "b.test"]),
                 token: Some("tok".into())
@@ -157,8 +182,7 @@ mod listener {
         assert!(path.exists(), "the crash left the file");
         assert!(send(&path, &[], None).is_err(), "nobody listens");
         let listener = Listener::bind(&path, counting().1).unwrap();
-        send(&path, &[], None).unwrap();
-        assert_eq!(listener.take().len(), 1);
+        assert_eq!(send_and_take(&listener, &path, &[], None).len(), 1);
         drop(listener);
         std::fs::write(&path, "mine").unwrap();
         assert!(Listener::bind(&path, counting().1).is_err());
@@ -221,5 +245,107 @@ mod listener {
     fn the_client_without_a_socket_says_why() {
         let dir = tempfile::tempdir().unwrap();
         assert!(send(&dir.path().join("none.sock"), &[], None).is_err());
+    }
+}
+
+#[test]
+fn an_address_that_cannot_cross_stops_the_hand_over() {
+    assert!(encode(&strings(&["a.test", "b\nopen c"]), None).is_err());
+    assert!(encode(&strings(&["a\rb"]), None).is_err());
+    assert!(encode(&strings(&["a\u{7f}"]), None).is_err());
+    assert!(encode(&strings(&[""]), None).is_err());
+    assert!(encode(&strings(&["a"]), Some("t\nopen x")).is_err());
+    assert!(encode(&strings(&["a"]), Some("two words")).is_err());
+}
+
+#[cfg(unix)]
+mod lifecycle {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn quiet() -> Arc<dyn Fn() + Send + Sync> {
+        Arc::new(|| {})
+    }
+
+    #[test]
+    fn shutdown_does_not_depend_on_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sig.sock");
+        let mut listener = Listener::bind(&path, quiet()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let began = Instant::now();
+        listener.shutdown();
+        assert!(began.elapsed() < Duration::from_secs(1));
+
+        let mut listener = Listener::bind(&path, quiet()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "not a socket").unwrap();
+        let began = Instant::now();
+        listener.shutdown();
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a socket");
+    }
+
+    /// Sends a whole request on a connection of its own and returns the stream to read from.
+    fn request(path: &Path) -> UnixStream {
+        let mut stream = UnixStream::connect(path).unwrap();
+        stream.write_all(b"sig-tab 1\nopen a.test\n").unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(6)))
+            .unwrap();
+        stream
+    }
+
+    #[test]
+    fn a_request_the_owner_never_takes_is_answered_no_and_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sig.sock");
+        let listener = Listener::bind(&path, quiet()).unwrap();
+        let began = Instant::now();
+        let mut answer = String::new();
+        request(&path).read_to_string(&mut answer).unwrap();
+        assert_eq!(answer, "no busy\n");
+        assert!(began.elapsed() < Duration::from_secs(4));
+        assert!(
+            listener.take().is_empty(),
+            "a withdrawn request is not opened"
+        );
+    }
+
+    #[test]
+    fn a_request_pending_at_shutdown_is_answered_no_promptly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sig.sock");
+        let mut listener = Listener::bind(&path, quiet()).unwrap();
+        let mut stream = request(&path);
+        std::thread::sleep(Duration::from_millis(300));
+        let began = Instant::now();
+        listener.shutdown();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("no "), "{answer:?}");
+        assert!(began.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_taken_request_is_answered_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sig.sock");
+        let listener = Listener::bind(&path, quiet()).unwrap();
+        let mut stream = request(&path);
+        let mut taken = Vec::new();
+        let start = Instant::now();
+        while taken.is_empty() && start.elapsed() < Duration::from_secs(1) {
+            taken = listener.take();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(taken.len(), 1);
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert_eq!(answer, "ok\n");
     }
 }
