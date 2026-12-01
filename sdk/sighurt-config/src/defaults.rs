@@ -24,6 +24,8 @@
 //!   `y f` the link under the pointer (in the terminal's text mode, the link its focus is on),
 //!   `c o` closes the other tabs. `y s`, and Ctrl+C in the window, copy what is selected in the
 //!   page (`page.copy`). Ctrl+S in NORMAL saves the page shown (`page.save`).
+//! - **Link hints**: `f` labels what one can click in the visible page and follows the label
+//!   typed, `F` opens a labelled link in a new tab, `y l` copies a labelled link's address.
 //! - **The interface** is the standard one: tabs at the top, the toolbar, the page and the status
 //!   strip in the window; the summary line, the page and the command line in the terminal.
 //!
@@ -141,6 +143,11 @@ pub fn experience() -> Experience {
         .bind("y f", custom("copy the link under the pointer", copy_link))
         .bind("y t", custom("copy the page's title", copy_title))
         .bind("c o", custom("close the other tabs", close_other_tabs));
+    // Link hints: label what one can click, type a label (docs/rewrite/hints-2026-11-29.md).
+    keys.normal()
+        .bind("f", "page.hint")
+        .bind("F", "page.hint tab")
+        .bind("y l", "page.hint copy");
 
     keys.mode("insert").bind(
         "escape",

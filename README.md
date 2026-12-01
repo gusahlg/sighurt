@@ -553,6 +553,7 @@ command, typed into the address line) all run them.
 | `page.send-key <key>` | press and release a named key in the page, as if typed: `down`, `pageup`, `end`, `space`, `enter`, `f5`, `shift-space`, … |
 | `page.find [text]`, `page.find-next`, `page.find-previous`, `page.find-stop` | find text (at most 1024 bytes) in the page shown, wrapping around (case-sensitive only when the text has a capital letter), or with no text open the chrome's [find field](#find-in-page); move between the matches; end the search. A page nothing can search says so |
 | `page.exit-fullscreen` | leave the [fullscreen](#fullscreen) a page put one of its elements in (a video, a game) |
+| `page.hint [follow\|tab\|copy]` | label what you can click in the visible page; typing a label follows it (`follow`, the default), opens its link in a new tab (`tab`) or copies its address (`copy`): [link hints](#link-hints) |
 | `location.focus [text]` | focus the address line with its text selected; with text, the line holds that text instead (`location.focus :` opens the command line) |
 | `history.clear` | forget the pages you visited: the history file is emptied at once (in a `sig` that doesn't own it, only its own memory, and it says so) |
 | `download.cancel` | stop every download in progress; what they wrote is removed (a notice says how many) |
@@ -649,6 +650,7 @@ the keys marked "from the address line too" run their commands.
 | `:` | `location.focus :`: the command line, where a command typed after `:` runs (`:tab.move left`, `:tab.duplicate`, `:tab.new <address>`) |
 | `/` | `page.find`: the [find field](#find-in-page) |
 | `n`, `N` | `page.find-next`, `page.find-previous`: the next and previous match of the search |
+| `f`, `F`, `y l` | `page.hint`, `page.hint tab`, `page.hint copy`: [link hints](#link-hints) |
 | `t`, `x` or `d`, `u` | `tab.new`, `tab.close`, `tab.reopen` |
 | `?`, `f1` | `help`: `sig://help` in a new tab (`f1` from the address line too) |
 | `J`, `K` | `tab.next`, `tab.previous` |
@@ -764,6 +766,24 @@ The page's engine searches, where it can: Servo and the Wasm engine can't. In th
 mode `sig` searches the page's text itself, with any engine that has page text: the find field
 is the bottom line, and the match found is highlighted and scrolled into view. Switching between
 text and graphics ends the search.
+
+### Link hints
+
+`f` (`page.hint`) puts a short label on everything you can click in the visible part of the page:
+links, buttons, text fields, checkboxes, selects, and elements a page made clickable. Type a label
+and it is clicked, as the mouse would (a text field is focused instead); `F` (`page.hint tab`)
+labels the links only and opens the one you type in a new tab; `y l` (`page.hint copy`) copies its
+address. Labels are made of the home row (`[hints] alphabet`), as short as the number of things
+allows, and none starts another, so a label is done the moment it is typed. Typing narrows the
+labels shown, `Backspace` takes a letter back, a letter no label continues with is ignored, and
+`Escape` ends it. So does any other key (which then does what it does), a click, scrolling, the
+page changing or the tab leaving the front. The keyboard stays where it was, and following a field
+leaves the key mode as it was: switch to INSERT (`Escape` by default) to type into it.
+
+The page's engine finds the targets where it can: Servo, WPE WebKit and the demo engine; the other
+engines say they can't. Same-origin frames are included, cross-origin frames are not. In the
+terminal's text mode `sig` labels the links and controls of its own text. The labels are the
+browser's: they are drawn over the page, not put into it, and a page can't see or move them.
 
 ### Completing addresses
 

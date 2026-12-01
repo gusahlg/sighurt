@@ -17,7 +17,7 @@ use sighurt_api::commands::{ScrollAmount, ScrollDirection};
 use sighurt_api::engine::FindCommand;
 use sighurt_api::events::Cursor;
 use sighurt_api::geometry::LogicalSize;
-use sighurt_api::ids::{TargetId, ViewId};
+use sighurt_api::ids::{RequestId, TargetId, ViewId};
 use sighurt_api::input::{InputEvent, KeyboardFocus, TextInputState};
 use sighurt_api::semantic::SemanticSnapshot;
 use sighurt_core::BrowserEvent;
@@ -84,6 +84,21 @@ pub trait Frontend: Clipboard {
         queue: &mut VecDeque<BrowserEvent>,
     ) -> bool {
         let _ = (view, command, queue);
+        false
+    }
+
+    /// A hint request for `view`'s page (`page.hint`), before its engine is asked. Return
+    /// `true` to answer it here: a frontend that shows the page as text lists the links and
+    /// controls it shows, with their cells, and answers with `BrowserEvent::HintTargets` in
+    /// `queue` (rectangles in its own units). `false` leaves it to the engine, or, if the
+    /// engine has no hints, to the runtime's answer that nobody can.
+    fn hints(
+        &mut self,
+        view: ViewId,
+        request: RequestId,
+        queue: &mut VecDeque<BrowserEvent>,
+    ) -> bool {
+        let _ = (view, request, queue);
         false
     }
 

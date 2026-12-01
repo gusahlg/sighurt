@@ -129,6 +129,10 @@ pub enum Command {
     PageFindStop,
     /// `page.exit-fullscreen`: leave the element fullscreen of the page shown.
     PageExitFullscreen,
+    /// `page.hint [follow|tab|copy]`: label what one can activate in the visible page; typing
+    /// a label follows it (`follow`, the default: as a click would), opens its link in a new
+    /// tab (`tab`) or copies its link's address (`copy`).
+    PageHint(HintAction),
     /// `history.clear`: forget every page visited.
     HistoryClear,
     /// `download.cancel`: stop every download in progress and remove what they wrote.
@@ -170,7 +174,7 @@ pub enum Command {
 
 impl Command {
     /// Every command name. The chrome's commands, `chrome.<action>`, depend on the chrome.
-    pub const NAMES: [&'static str; 41] = [
+    pub const NAMES: [&'static str; 42] = [
         "tab.new",
         "tab.duplicate",
         "tab.move",
@@ -201,6 +205,7 @@ impl Command {
         "page.find-previous",
         "page.find-stop",
         "page.exit-fullscreen",
+        "page.hint",
         "location.focus",
         "input.mode",
         "history.clear",
@@ -248,6 +253,7 @@ impl Command {
             Self::PageFindPrevious => "page.find-previous",
             Self::PageFindStop => "page.find-stop",
             Self::PageExitFullscreen => "page.exit-fullscreen",
+            Self::PageHint(_) => "page.hint",
             Self::LocationFocus(_) => "location.focus",
             Self::InputMode(_) => "input.mode",
             Self::HistoryClear => "history.clear",
@@ -308,7 +314,7 @@ const fn doc(name: &'static str, argument: &'static str, description: &'static s
 }
 
 /// Every built-in command, in [`Command::NAMES`] order, with what it does.
-pub const DOCS: [CommandDoc; 41] = [
+pub const DOCS: [CommandDoc; 42] = [
     doc(
         "tab.new",
         "[address]",
@@ -394,6 +400,11 @@ pub const DOCS: [CommandDoc; 41] = [
         "page.exit-fullscreen",
         "",
         "Leave the fullscreen of an element of the page",
+    ),
+    doc(
+        "page.hint",
+        "[follow|tab|copy]",
+        "Label what you can click in the page; type a label to follow it, open it in a tab or copy it",
     ),
     doc(
         "location.focus",
@@ -552,6 +563,14 @@ impl FromStr for Command {
             "page.find-previous" => Self::PageFindPrevious,
             "page.find-stop" => Self::PageFindStop,
             "page.exit-fullscreen" => Self::PageExitFullscreen,
+            "page.hint" => {
+                return match argument {
+                    "" | "follow" => Ok(Self::PageHint(HintAction::Follow)),
+                    "tab" => Ok(Self::PageHint(HintAction::Tab)),
+                    "copy" => Ok(Self::PageHint(HintAction::Copy)),
+                    other => Err(CommandError::InvalidHintAction(other.to_owned())),
+                };
+            }
             "history.clear" => Self::HistoryClear,
             "download.cancel" => Self::DownloadCancel,
             "page.save" => Self::PageSave,
@@ -595,12 +614,37 @@ impl fmt::Display for Command {
                 None => write!(f, " {engine}"),
             },
             Self::PageSendKey(key) => write!(f, " {key}"),
+            Self::PageHint(HintAction::Follow) => Ok(()),
+            Self::PageHint(action) => write!(f, " {action}"),
             Self::PageScroll(scroll) => write!(f, " {scroll}"),
             Self::PageReloadHard => f.write_str(" hard"),
             Self::SiteForget(Some(host)) => write!(f, " {host}"),
             Self::Chrome(action) => write!(f, ".{action}"),
             _ => Ok(()),
         }
+    }
+}
+
+/// What `page.hint` does with the target the user picks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HintAction {
+    /// `follow`: activate it as a click would: a link is followed, a button pressed, a
+    /// checkbox toggled; a text field is focused.
+    #[default]
+    Follow,
+    /// `tab`: open a link's address in a new tab. Only links are labelled.
+    Tab,
+    /// `copy`: put a link's address on the clipboard. Only links are labelled.
+    Copy,
+}
+
+impl fmt::Display for HintAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Follow => "follow",
+            Self::Tab => "tab",
+            Self::Copy => "copy",
+        })
     }
 }
 
@@ -657,6 +701,8 @@ pub enum CommandError {
     InvalidReload(String),
     /// `input.mode`'s argument is not a mode's name.
     InvalidMode(String),
+    /// `page.hint`'s argument is not `follow`, `tab` or `copy`.
+    InvalidHintAction(String),
     /// A `chrome.<action>` command whose action isn't 1 to 32 lower-case letters, digits and
     /// dashes, or that has an argument: chrome commands take none.
     InvalidChromeAction(String),
@@ -671,6 +717,9 @@ impl fmt::Display for CommandError {
             Self::UnexpectedArgument(name) => write!(f, "{name} takes no argument"),
             Self::InvalidTabNumber(argument) => {
                 write!(f, "{argument:?} is not a tab number (tabs count from 1)")
+            }
+            Self::InvalidHintAction(argument) => {
+                write!(f, "page.hint takes follow, tab or copy, not {argument:?}")
             }
             Self::InvalidTabMove(argument) => write!(
                 f,
@@ -1264,6 +1313,9 @@ mod tests {
             "page.find",
             "page.find Hello  world",
             "page.exit-fullscreen",
+            "page.hint",
+            "page.hint tab",
+            "page.hint copy",
             "page.find-next",
             "page.find-previous",
             "page.find-stop",

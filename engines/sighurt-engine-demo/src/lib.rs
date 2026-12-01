@@ -26,6 +26,12 @@
 //!   it commits, with no click: what a page may not do by itself.
 //! - `demo:open-sig`: a click asks to open `sig://help` in the page's own view and in a new
 //!   tab, as a hostile page would: the browser refuses both.
+//! - `demo:hints`: a page of link-hint targets at fixed places ([`HINTS_PAGE`]: three links, two
+//!   buttons' worth of controls, a text field, one element half outside a small view and one
+//!   below the first 400 logical pixels), painted in flat colours whatever the view's size.
+//!   Activating the button counts in the title, the checkbox toggles; one link asks to open
+//!   `sig://help`, which the browser refuses. `demo:hints-many` is [`MANY_COUNT`] small links
+//!   in a grid, more than one answer to [`EngineCommand::Hints`] may hold.
 //!
 //! `page.copy` (`EngineCommand::Copy`) asks for a `ClipboardWrite` of the text `demo selection`
 //! when the view has a document; a reload that bypasses the cache sets the status text to
@@ -78,6 +84,7 @@ use sighurt_api::events::{
     Cursor, EngineEvent, NavigationError, OpenDisposition, SiteDataOutcome, SiteEntry, MAX_SITES,
 };
 use sighurt_api::geometry::{Metrics, SurfacePoint, SurfaceRect};
+use sighurt_api::hints::{HintKind, HintTarget, HintTargets, MAX_HINT_TARGETS};
 use sighurt_api::ids::{DocumentGeneration, LayoutEpoch, NavigationId, RequestId, ViewId};
 use sighurt_api::input::{
     ButtonState, InputKind, Key, PointerEvent, ScrollDelta, TextInputState, TextPurpose,
@@ -100,8 +107,9 @@ pub const NAME: &str = "demo";
 
 /// What the demo engine supports: content as structure (a small fixed tree, see [`snapshot`]),
 /// find in page over that tree's text, cookies and storage in memory
-/// ([`EngineRuntime::site_data`]), and element fullscreen (`demo:fullscreen`). None of the
-/// other optional operations. `text_input` is IME composition, not the text field's focus, which is
+/// ([`EngineRuntime::site_data`]), element fullscreen (`demo:fullscreen`) and link hints (the
+/// targets of `demo:hints` and `demo:hints-many`; every other page has none). None of the other
+/// optional operations. `text_input` is IME composition, not the text field's focus, which is
 /// reported as `TextInputChanged`.
 pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     history_traversal: false,
@@ -121,6 +129,7 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
         hsts: false,
     },
     fullscreen: true,
+    hints: true,
     copy: true,
     reload_bypass_cache: true,
 };
@@ -154,7 +163,233 @@ pub enum Page {
     /// A page that asks to open `sig://help`, in its own view and in a new tab, when clicked:
     /// what no page may do.
     OpenSig,
+    /// A page of link-hint targets at fixed places ([`HINTS_PAGE`]).
+    Hints,
+    /// [`MANY_COUNT`] small links in a grid.
+    HintsMany,
 }
+
+/// What a [`HINTS_PAGE`] item is painted and reported as, in the page's own coordinates.
+#[derive(Clone, Copy, Debug)]
+pub struct HintItem {
+    /// The semantic node's id.
+    pub node: u64,
+    /// Where it is painted: logical pixels from the top-left of the view, whatever the view's
+    /// size.
+    pub rect: SurfaceRect,
+    /// What it is reported as.
+    pub kind: HintKind,
+    /// A link's address.
+    pub href: Option<&'static str>,
+    /// Its flat colour, `0xrrggbb`.
+    pub colour: u32,
+    /// Its text in the snapshot.
+    pub label: &'static str,
+}
+
+const fn item(
+    node: u64,
+    (x, y, width, height): (i32, i32, u32, u32),
+    kind: HintKind,
+    href: Option<&'static str>,
+    colour: u32,
+    label: &'static str,
+) -> HintItem {
+    HintItem {
+        node,
+        rect: SurfaceRect {
+            x,
+            y,
+            width,
+            height,
+        },
+        kind,
+        href,
+        colour,
+        label,
+    }
+}
+
+/// Node of the hints page's text field.
+pub const NODE_HINT_FIELD: u64 = 106;
+/// Node of the hints page's counting button.
+pub const NODE_HINT_BUTTON: u64 = 104;
+/// Node of the hints page's checkbox.
+pub const NODE_HINT_CHECKBOX: u64 = 105;
+
+/// What `demo:hints` paints and reports, in document order. The geometry is fixed: a layout of
+/// 640 by 400 logical pixels that does not follow the view's size. A link to `sig://help`
+/// (node 103) asks the browser to open what no page may; the button (104) adds one to the
+/// title's count; the checkbox (105) toggles; the field (106) takes focus. Node 107 is half
+/// outside a view of 300 by 200 and node 108 is below 400 pixels.
+pub const HINTS_PAGE: &[HintItem] = &[
+    item(
+        101,
+        (40, 40, 160, 32),
+        HintKind::Link,
+        Some("demo:pattern"),
+        0xef4444,
+        "Pattern link",
+    ),
+    item(
+        102,
+        (40, 90, 160, 32),
+        HintKind::Link,
+        Some("demo:animation"),
+        0xf59e0b,
+        "Animation link",
+    ),
+    item(
+        103,
+        (40, 140, 160, 32),
+        HintKind::Link,
+        Some("sig://help"),
+        0xa855f7,
+        "Help link",
+    ),
+    item(
+        104,
+        (240, 40, 120, 32),
+        HintKind::Button,
+        None,
+        0x22d3ee,
+        "Press",
+    ),
+    item(
+        105,
+        (240, 90, 32, 32),
+        HintKind::Other,
+        None,
+        0xfacc15,
+        "Toggle",
+    ),
+    item(
+        106,
+        (240, 140, 240, 32),
+        HintKind::Field,
+        None,
+        0x84cc16,
+        "Name",
+    ),
+    item(
+        107,
+        (260, 180, 100, 60),
+        HintKind::Link,
+        Some("demo:pattern#partial"),
+        0xec4899,
+        "Partly outside",
+    ),
+    item(
+        108,
+        (40, 420, 160, 32),
+        HintKind::Link,
+        Some("demo:pattern#below"),
+        0x3b82f6,
+        "Below",
+    ),
+];
+
+/// How many links `demo:hints-many` has.
+pub const MANY_COUNT: u64 = 2000;
+/// The node of `demo:hints-many`'s first link; the others follow.
+pub const MANY_FIRST_NODE: u64 = 1000;
+/// Links in one row of `demo:hints-many`.
+const MANY_COLUMNS: u64 = 35;
+
+/// Where link `n` (from 0) of `demo:hints-many` is: 16 by 12 logical pixels, 2 apart, 35 to a
+/// row from (4, 32).
+pub fn many_rect(n: u64) -> SurfaceRect {
+    SurfaceRect {
+        x: 4 + (n % MANY_COLUMNS) as i32 * 18,
+        y: 32 + (n / MANY_COLUMNS) as i32 * 14,
+        width: 16,
+        height: 12,
+    }
+}
+
+/// The targets `page` has, in document order, with their whole rectangles.
+fn page_targets(page: Page) -> Vec<HintTarget> {
+    match page {
+        Page::Hints => HINTS_PAGE
+            .iter()
+            .map(|i| HintTarget {
+                node: NodeId(i.node),
+                rect: i.rect,
+                kind: i.kind,
+                href: i.href.map(String::from),
+            })
+            .collect(),
+        Page::HintsMany => (0..MANY_COUNT)
+            .map(|n| HintTarget {
+                node: NodeId(MANY_FIRST_NODE + n),
+                rect: many_rect(n),
+                kind: HintKind::Link,
+                href: Some(format!("demo:pattern#{n}")),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The answer to a hint request: the targets of `page` that meet a view of `width` by
+/// `height` logical pixels, each cut to it, in document order, at most [`MAX_HINT_TARGETS`].
+fn hint_answer(page: Page, width: u32, height: u32) -> HintTargets {
+    let (w, h) = (i64::from(width), i64::from(height));
+    let mut answer = HintTargets::default();
+    for mut target in page_targets(page) {
+        let r = target.rect;
+        let (x0, y0) = (i64::from(r.x).max(0), i64::from(r.y).max(0));
+        let x1 = (i64::from(r.x) + i64::from(r.width)).min(w);
+        let y1 = (i64::from(r.y) + i64::from(r.height)).min(h);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        if answer.targets.len() == MAX_HINT_TARGETS {
+            answer.truncated = true;
+            break;
+        }
+        target.rect = SurfaceRect {
+            x: x0 as i32,
+            y: y0 as i32,
+            width: (x1 - x0) as u32,
+            height: (y1 - y0) as u32,
+        };
+        answer.targets.push(target);
+    }
+    answer
+}
+
+/// The link a node of `page` is, if it is one: its address.
+fn link_href(page: Page, node: u64) -> Option<String> {
+    match page {
+        Page::Hints => HINTS_PAGE
+            .iter()
+            .find(|i| i.node == node && i.kind == HintKind::Link)
+            .and_then(|i| i.href.map(String::from)),
+        Page::HintsMany => (MANY_FIRST_NODE..MANY_FIRST_NODE + MANY_COUNT)
+            .contains(&node)
+            .then(|| format!("demo:pattern#{}", node - MANY_FIRST_NODE)),
+        _ => None,
+    }
+}
+
+/// Whether `page`'s content has a node `node`.
+fn has_node(page: Page, node: u64) -> bool {
+    match page {
+        Page::Hints => {
+            matches!(node, 1 | 2)
+                || HINTS_PAGE.iter().any(|i| i.node == node)
+                || (HINT_PARAGRAPH..HINT_PARAGRAPH + HINTS_PAGE.len() as u64).contains(&node)
+        }
+        Page::HintsMany => {
+            matches!(node, 1 | 2) || (MANY_FIRST_NODE..MANY_FIRST_NODE + MANY_COUNT).contains(&node)
+        }
+        _ => matches!(node, 1..=10 | 20..=25),
+    }
+}
+
+/// The first of the paragraphs that hold the hints page's controls, one each.
+const HINT_PARAGRAPH: u64 = 200;
 
 impl Page {
     /// The page for `url` (`demo:pattern`, `demo://animation`, ...), or why it can't be shown.
@@ -173,6 +408,8 @@ impl Page {
             "fullscreen" => Ok(Self::Fullscreen),
             "fullscreen-unasked" => Ok(Self::FullscreenUnasked),
             "open-sig" => Ok(Self::OpenSig),
+            "hints" => Ok(Self::Hints),
+            "hints-many" => Ok(Self::HintsMany),
             "error" => Err(NavigationError::Load(
                 "demo:error fails to load on purpose; the previous page stays".into(),
             )),
@@ -192,6 +429,8 @@ impl Page {
             Self::Fullscreen => "Demo: click for fullscreen",
             Self::FullscreenUnasked => "Demo: fullscreen, unasked",
             Self::OpenSig => "Demo: click to open sig://help",
+            Self::Hints => "Hints",
+            Self::HintsMany => "Demo: many hints",
         }
     }
 }
@@ -229,6 +468,8 @@ struct View<T: CpuTarget> {
     find: Option<(RequestId, u32, u32)>,
     /// The page's element is fullscreen (`demo:fullscreen`).
     fullscreen: bool,
+    /// `demo:hints`: how often its button was pressed (its checkbox is `agreed`).
+    presses: u32,
 }
 
 impl<T: CpuTarget> View<T> {
@@ -253,23 +494,39 @@ impl<T: CpuTarget> View<T> {
             colour: 0,
             find: None,
             fullscreen: false,
+            presses: 0,
         }
     }
 
     /// The page's content as the frontend asked for it, if it did and there is a page.
     fn snapshot_event(&self, id: ViewId) -> Option<EngineEvent> {
-        let (page, _) = self.page.as_ref()?;
         let document = self.document.filter(|_| self.semantics)?;
-        let snapshot = snapshot(
-            document,
-            page.title(),
-            &self.typed,
-            self.agreed,
-            self.colour,
-        );
+        let snapshot = self.snapshot_of(document)?;
         Some(EngineEvent::SemanticsChanged {
             view: id,
             snapshot: Box::new(snapshot),
+        })
+    }
+
+    /// The page's content for `document`.
+    fn snapshot_of(&self, document: DocumentGeneration) -> Option<SemanticSnapshot> {
+        let title = self.base_title()?;
+        Some(match self.page()? {
+            Page::Hints => hints_snapshot(document, &title, &self.typed, self.agreed),
+            Page::HintsMany => many_snapshot(document, &title),
+            _ => snapshot(document, &title, &self.typed, self.agreed, self.colour),
+        })
+    }
+
+    /// The page's title before what was typed: `demo:hints` shows its state in it.
+    fn base_title(&self) -> Option<String> {
+        Some(match self.page()? {
+            Page::Hints => format!(
+                "Hints: pressed {}, {}",
+                self.presses,
+                if self.agreed { "checked" } else { "unchecked" }
+            ),
+            page => page.title().to_owned(),
         })
     }
 
@@ -286,20 +543,12 @@ impl<T: CpuTarget> View<T> {
                 text,
                 case_sensitive,
             } => {
-                let Some((page, _)) = self
-                    .page
-                    .as_ref()
-                    .filter(|_| self.document == Some(document))
-                else {
+                if self.document != Some(document) {
+                    return;
+                }
+                let Some(snapshot) = self.snapshot_of(document) else {
                     return;
                 };
-                let snapshot = snapshot(
-                    document,
-                    page.title(),
-                    &self.typed,
-                    self.agreed,
-                    self.colour,
-                );
                 let total = count_matches(&snapshot, &text, case_sensitive);
                 self.find = Some((search, total, u32::from(total > 0)));
                 (search, u32::from(total > 0))
@@ -339,10 +588,10 @@ impl<T: CpuTarget> View<T> {
     }
 
     fn title(&self) -> Option<String> {
-        let page = self.page()?;
+        let title = self.base_title()?;
         Some(match self.typed.is_empty() {
-            true => page.title().to_owned(),
-            false => format!("{} · {}", page.title(), self.typed),
+            true => title,
+            false => format!("{title} · {}", self.typed),
         })
     }
 
@@ -451,6 +700,7 @@ impl<T: CpuTarget> DemoRuntime<T> {
                 view.document = Some(document);
                 view.find = None;
                 view.agreed = false;
+                view.presses = 0;
                 view.colour = 0;
                 // The old document's element went with it.
                 view.fullscreen = page == Page::FullscreenUnasked;
@@ -502,6 +752,75 @@ impl<T: CpuTarget> DemoRuntime<T> {
 
     /// A semantic action on the demo page's fixed tree ([`snapshot`]).
     fn act(&mut self, id: ViewId, action: SemanticAction) -> Result<(), EngineError> {
+        let view = self.views.get_mut(&id).expect("checked by the caller");
+        let document = view.document.expect("checked by the caller");
+        if view.page().is_some_and(|p| !has_node(p, action.node().0)) {
+            self.queue.push(EngineEvent::SemanticRefused {
+                view: id,
+                document,
+                node: action.node(),
+                why: "missing",
+            });
+            // Refused, as the contract says: reported, never a failure of the view.
+            return Ok(());
+        }
+        if let (SemanticAction::Activate(NodeId(node)), Some(page)) = (&action, view.page()) {
+            if let Some(url) = link_href(page, *node) {
+                self.queue.push(EngineEvent::OpenRequested {
+                    view: id,
+                    document,
+                    url,
+                    disposition: OpenDisposition::CurrentView,
+                });
+                return Ok(());
+            }
+        }
+        match action {
+            SemanticAction::Activate(NodeId(NODE_HINT_BUTTON))
+                if view.page() == Some(Page::Hints) =>
+            {
+                view.presses += 1;
+                view.dirty = true;
+                view.typed_changed(id, &mut self.queue);
+            }
+            SemanticAction::Activate(NodeId(NODE_HINT_CHECKBOX))
+                if view.page() == Some(Page::Hints) =>
+            {
+                view.agreed = !view.agreed;
+                view.dirty = true;
+                view.typed_changed(id, &mut self.queue);
+            }
+            SemanticAction::SetValue {
+                node: NodeId(NODE_HINT_FIELD),
+                value,
+            } if view.page() == Some(Page::Hints) => {
+                view.typed = value;
+                keep_last_chars(&mut view.typed, MAX_TYPED);
+                view.field = true;
+                view.typed_changed(id, &mut self.queue);
+                self.queue.push(EngineEvent::TextInputChanged {
+                    view: id,
+                    state: Some(text_field_state()),
+                });
+            }
+            SemanticAction::Focus(NodeId(NODE_HINT_FIELD)) if view.page() == Some(Page::Hints) => {
+                if !view.field {
+                    view.field = true;
+                    self.queue.push(EngineEvent::TextInputChanged {
+                        view: id,
+                        state: Some(text_field_state()),
+                    });
+                }
+                return Ok(());
+            }
+            _ => return self.act_base(id, action),
+        }
+        self.queue.extend(view.snapshot_event(id));
+        Ok(())
+    }
+
+    /// A semantic action on the content every other demo page has.
+    fn act_base(&mut self, id: ViewId, action: SemanticAction) -> Result<(), EngineError> {
         let view = self.views.get_mut(&id).expect("checked by the caller");
         match action {
             SemanticAction::Activate(NodeId(node @ (NODE_LINK_ANIMATION | NODE_LINK_RESIZE))) => {
@@ -740,6 +1059,94 @@ fn snapshot(
     }
 }
 
+/// The content of `demo:hints`: a heading and one paragraph for each of [`HINTS_PAGE`]'s items,
+/// as a link, a button, a checkbox or a text field holding `typed`.
+fn hints_snapshot(
+    document: DocumentGeneration,
+    title: &str,
+    typed: &str,
+    agreed: bool,
+) -> SemanticSnapshot {
+    let node = |id: u64, kind: NodeKind| SemanticNode {
+        id: NodeId(id),
+        kind,
+        ..SemanticNode::default()
+    };
+    let mut nodes = vec![node(1, NodeKind::Document), node(2, NodeKind::Heading(1))];
+    nodes[1].text = Some(title.into());
+    let mut children = vec![NodeId(2)];
+    for (i, item) in HINTS_PAGE.iter().enumerate() {
+        let paragraph = HINT_PARAGRAPH + i as u64;
+        let mut control = match item.kind {
+            HintKind::Link => node(item.node, NodeKind::Link),
+            HintKind::Button => node(item.node, NodeKind::Button),
+            HintKind::Field => node(item.node, NodeKind::TextField),
+            HintKind::Other => node(item.node, NodeKind::Checkbox),
+        };
+        match control.kind {
+            NodeKind::TextField => {
+                control.label = Some(item.label.into());
+                control.value = Some(typed.into());
+            }
+            NodeKind::Checkbox => {
+                control.label = Some(item.label.into());
+                control.checked = Some(agreed);
+            }
+            _ => control.text = Some(item.label.into()),
+        }
+        control.href = item.href.map(String::from);
+        let mut line = node(paragraph, NodeKind::Paragraph);
+        line.children = vec![control.id];
+        children.push(line.id);
+        nodes.push(line);
+        nodes.push(control);
+    }
+    nodes[0].children = children;
+    SemanticSnapshot {
+        document,
+        root: NodeId(1),
+        nodes,
+        focus: None,
+        truncated: false,
+    }
+}
+
+/// The content of `demo:hints-many`: a heading and its [`MANY_COUNT`] links.
+fn many_snapshot(document: DocumentGeneration, title: &str) -> SemanticSnapshot {
+    let mut nodes = vec![
+        SemanticNode {
+            id: NodeId(1),
+            kind: NodeKind::Document,
+            children: vec![NodeId(2)],
+            ..SemanticNode::default()
+        },
+        SemanticNode {
+            id: NodeId(2),
+            kind: NodeKind::Heading(1),
+            text: Some(title.into()),
+            ..SemanticNode::default()
+        },
+    ];
+    for n in 0..MANY_COUNT {
+        let id = NodeId(MANY_FIRST_NODE + n);
+        nodes[0].children.push(id);
+        nodes.push(SemanticNode {
+            id,
+            kind: NodeKind::Link,
+            text: Some(format!("link {n}")),
+            href: Some(format!("demo:pattern#{n}")),
+            ..SemanticNode::default()
+        });
+    }
+    SemanticSnapshot {
+        document,
+        root: NodeId(1),
+        nodes,
+        focus: None,
+        truncated: false,
+    }
+}
+
 /// How many times `text` occurs, without overlapping, in the strings of `snapshot`: its nodes'
 /// text, labels, values and options. Without `case_sensitive`, case does not matter.
 fn count_matches(snapshot: &SemanticSnapshot, text: &str, case_sensitive: bool) -> u32 {
@@ -895,6 +1302,18 @@ impl<T: CpuTarget> EngineRuntime for DemoRuntime<T> {
                 }
             }
             EngineCommand::Find(command) => view.find(id, command, &mut self.queue),
+            EngineCommand::Hints { request, document } => {
+                // A request for another document is dropped, as a semantic action is.
+                if let (Some(page), true) = (view.page(), view.document == Some(document)) {
+                    let size = view.target.metrics().rect();
+                    self.queue.push(EngineEvent::HintTargets {
+                        view: id,
+                        document,
+                        request,
+                        targets: hint_answer(page, size.width, size.height),
+                    });
+                }
+            }
             EngineCommand::Copy => {
                 if let Some(document) = view.document {
                     note("copy requested");
@@ -1582,6 +2001,237 @@ mod tests {
             ),
             "{events:?}"
         );
+    }
+    /// A runtime with one view of `width` by `height` logical pixels on `url`: it and the
+    /// committed document, with the events so far taken.
+    fn hints_view(
+        url: &str,
+        width: u32,
+        height: u32,
+    ) -> (DemoRuntime<Mem>, ViewId, DocumentGeneration) {
+        use sighurt_api::geometry::{Scale, WindowRect};
+
+        let mut runtime = DemoRuntime::new();
+        let view = ViewId::next();
+        let metrics = Metrics::new(
+            LayoutEpoch::next(),
+            WindowRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            Scale::ONE,
+        );
+        runtime
+            .open_view(view, ViewOptions::default(), Mem { metrics })
+            .unwrap();
+        runtime
+            .command(
+                view,
+                EngineCommand::Navigate {
+                    navigation: NavigationId::next(),
+                    url: url.into(),
+                },
+            )
+            .unwrap();
+        let document = pump_all(&mut runtime)
+            .iter()
+            .find_map(|event| match event {
+                EngineEvent::NavigationCommitted { document, .. } => Some(*document),
+                _ => None,
+            })
+            .expect("committed");
+        (runtime, view, document)
+    }
+
+    fn hint_answers(
+        runtime: &mut DemoRuntime<Mem>,
+        view: ViewId,
+        document: DocumentGeneration,
+    ) -> Vec<HintTargets> {
+        let request = RequestId::next();
+        runtime
+            .command(view, EngineCommand::Hints { request, document })
+            .unwrap();
+        pump_all(runtime)
+            .into_iter()
+            .filter_map(|event| match event {
+                EngineEvent::HintTargets {
+                    request: r,
+                    document: d,
+                    targets,
+                    ..
+                } => {
+                    assert_eq!((r, d), (request, document));
+                    Some(targets)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_hints_page_answers_its_table_in_a_large_view() {
+        let (mut runtime, view, document) = hints_view("demo:hints", 800, 600);
+        let answers = hint_answers(&mut runtime, view, document);
+        assert_eq!(answers.len(), 1);
+        let answer = &answers[0];
+        assert_eq!(answer.check(), Ok(()));
+        assert!(!answer.truncated);
+        let expected: Vec<_> = HINTS_PAGE
+            .iter()
+            .map(|i| (i.node, i.rect, i.kind, i.href.map(String::from)))
+            .collect();
+        let got: Vec<_> = answer
+            .targets
+            .iter()
+            .map(|t| (t.node.0, t.rect, t.kind, t.href.clone()))
+            .collect();
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn a_small_view_cuts_and_drops() {
+        let (mut runtime, view, document) = hints_view("demo://hints", 300, 200);
+        let answer = hint_answers(&mut runtime, view, document).remove(0);
+        let ids: Vec<u64> = answer.targets.iter().map(|t| t.node.0).collect();
+        assert_eq!(
+            ids,
+            [101, 102, 103, 104, 105, 106, 107],
+            "108 is below the view"
+        );
+        let by = |id: u64| answer.targets.iter().find(|t| t.node.0 == id).unwrap().rect;
+        let rect = |x, y, width, height| SurfaceRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert_eq!(by(106), rect(240, 140, 60, 32), "cut at the right edge");
+        assert_eq!(by(107), rect(260, 180, 40, 20), "cut at both edges");
+        assert_eq!(by(101), rect(40, 40, 160, 32), "whole");
+    }
+
+    #[test]
+    fn a_stale_document_gets_no_answer() {
+        let (mut runtime, view, document) = hints_view("demo:hints", 800, 600);
+        assert!(hint_answers(&mut runtime, view, DocumentGeneration::next()).is_empty());
+        assert_eq!(hint_answers(&mut runtime, view, document).len(), 1);
+    }
+
+    #[test]
+    fn a_page_without_targets_answers_an_empty_list() {
+        let (mut runtime, view, document) = hints_view("demo:pattern", 800, 600);
+        assert_eq!(
+            hint_answers(&mut runtime, view, document),
+            [HintTargets::default()]
+        );
+    }
+
+    #[test]
+    fn many_links_are_cut_at_the_most_an_answer_holds() {
+        let (mut runtime, view, document) = hints_view("demo:hints-many", 800, 800);
+        let answers = hint_answers(&mut runtime, view, document);
+        let answer = &answers[0];
+        assert_eq!(answer.targets.len(), MAX_HINT_TARGETS);
+        assert!(answer.truncated);
+        assert_eq!(answer.check(), Ok(()));
+        assert_eq!(answer.targets[0].href.as_deref(), Some("demo:pattern#0"));
+        assert_eq!(answer.targets[0].rect, many_rect(0));
+    }
+
+    #[test]
+    fn pressing_the_hints_button_counts_in_the_title() {
+        let (mut runtime, view, document) = hints_view("demo:hints", 800, 600);
+        runtime
+            .command(
+                view,
+                EngineCommand::Semantic {
+                    document,
+                    action: SemanticAction::Activate(NodeId(NODE_HINT_BUTTON)),
+                },
+            )
+            .unwrap();
+        let events = pump_all(&mut runtime);
+        let title = events.iter().rev().find_map(|event| match event {
+            EngineEvent::TitleChanged { title, .. } => title.clone(),
+            _ => None,
+        });
+        assert_eq!(title.as_deref(), Some("Hints: pressed 1, unchecked"));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::FrameReady { .. })));
+        runtime
+            .command(
+                view,
+                EngineCommand::Semantic {
+                    document,
+                    action: SemanticAction::Activate(NodeId(NODE_HINT_CHECKBOX)),
+                },
+            )
+            .unwrap();
+        let events = pump_all(&mut runtime);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EngineEvent::TitleChanged { title: Some(t), .. } if t == "Hints: pressed 1, checked"
+        )));
+    }
+
+    #[test]
+    fn activating_a_link_asks_to_open_its_address() {
+        let (mut runtime, view, document) = hints_view("demo:hints", 800, 600);
+        for (node, url) in [(101, "demo:pattern"), (103, "sig://help")] {
+            runtime
+                .command(
+                    view,
+                    EngineCommand::Semantic {
+                        document,
+                        action: SemanticAction::Activate(NodeId(node)),
+                    },
+                )
+                .unwrap();
+            assert!(pump_all(&mut runtime).iter().any(|e| matches!(
+                e,
+                EngineEvent::OpenRequested { url: u, disposition: OpenDisposition::CurrentView, .. }
+                    if u == url
+            )));
+        }
+    }
+
+    #[test]
+    fn an_action_on_a_missing_node_is_refused() {
+        let (mut runtime, view, document) = hints_view("demo:hints", 800, 600);
+        let result = runtime.command(
+            view,
+            EngineCommand::Semantic {
+                document,
+                action: SemanticAction::Activate(NodeId(NODE_LINK_ANIMATION)),
+            },
+        );
+        assert!(result.is_ok());
+        let events = pump_all(&mut runtime);
+        assert!(events.contains(&EngineEvent::SemanticRefused {
+            view,
+            document,
+            node: NodeId(NODE_LINK_ANIMATION),
+            why: "missing",
+        }));
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::OpenRequested { .. })));
+    }
+
+    #[test]
+    fn the_hints_snapshots_are_well_formed() {
+        let hints = hints_snapshot(DocumentGeneration::next(), "t", "x", true);
+        assert_eq!(hints.check(), Ok(()));
+        for item in HINTS_PAGE {
+            let node = hints.nodes.iter().find(|n| n.id.0 == item.node).unwrap();
+            assert_eq!(node.href.as_deref(), item.href);
+        }
+        let many = many_snapshot(DocumentGeneration::next(), "t");
+        assert_eq!(many.check(), Ok(()));
     }
 
     /// A runtime with one view showing `url`, its events drained.

@@ -64,6 +64,7 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
         hsts: true,
     },
     fullscreen: true,
+    hints: false,
     copy: true,
     reload_bypass_cache: true,
 };
@@ -527,6 +528,7 @@ impl<T: CpuTarget> EngineRuntime for CefRuntime<T> {
                 return Err(EngineError::Unsupported("semantics"));
             }
             EngineCommand::Find(find) => shared.find(find),
+            EngineCommand::Hints { .. } => return Err(EngineError::Unsupported("link hints")),
             // As Ctrl+C would: the selection Chromium reported, asked for as a clipboard write.
             EngineCommand::Copy => {
                 view.clipboard(ClipboardOp::Copy, &self.shared);

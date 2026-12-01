@@ -84,7 +84,7 @@ use sighurt_api::engine::{
 };
 use sighurt_api::events::{Cursor, EngineEvent, NavigationError, OpenDisposition, PasteOutcome};
 use sighurt_api::geometry::{Metrics, SurfaceRect};
-use sighurt_api::ids::{LayoutEpoch, NavigationId, RequestId, ViewId};
+use sighurt_api::ids::{DocumentGeneration, LayoutEpoch, NavigationId, RequestId, ViewId};
 use sighurt_api::input::{
     ButtonState, FocusEvent, InputKind, PointerEvent, TextInputState, TextPurpose,
 };
@@ -122,6 +122,7 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     semantics: true,
     site_data: sighurt_api::engine::SiteDataKinds::NONE,
     fullscreen: true,
+    hints: true,
     copy: true,
     reload_bypass_cache: true,
 };
@@ -1006,14 +1007,46 @@ impl<T: WpeTarget> WpeRuntime<T> {
         let on = page.semantics.on;
         let mut deliver = None;
         let mut extract_again = false;
+        // An event for the browser once `page` is no longer borrowed.
+        let mut refused = None;
         match tag {
             Tag::Test | Tag::Paste(_) => {}
-            Tag::Action(document) => {
-                if current == Some(document) && on {
-                    if result.is_err() {
-                        log::debug!("semantic action failed");
+            Tag::Action(document, node) => {
+                if current == Some(document) {
+                    if let Some(why) = sighurt_semantic::action_refusal(&result) {
+                        log::debug!("semantic action refused: {why}");
+                        refused = Some(EngineEvent::SemanticRefused {
+                            view,
+                            document,
+                            node,
+                            why,
+                        });
                     }
+                }
+                if current == Some(document) && on {
                     extract_again = true;
+                }
+            }
+            // The answer always comes for the current document, empty when the script failed:
+            // the core then says there is nothing to click.
+            Tag::Hints { document, request } => {
+                if current == Some(document) {
+                    let targets = result
+                        .map_err(|message| contained(&message, 160))
+                        .and_then(|json| {
+                            sighurt_semantic::parse_hints(&json, page.logical)
+                                .map_err(|error| error.to_string())
+                        })
+                        .unwrap_or_else(|why| {
+                            log::debug!("link hints failed: {why}");
+                            sighurt_api::hints::HintTargets::default()
+                        });
+                    refused = Some(EngineEvent::HintTargets {
+                        view,
+                        document,
+                        request,
+                        targets,
+                    });
                 }
             }
             Tag::Extract(document) => {
@@ -1024,6 +1057,9 @@ impl<T: WpeTarget> WpeRuntime<T> {
                 }
                 extract_again = again && on;
             }
+        }
+        if let Some(event) = refused {
+            self.push(event);
         }
         if let Some((document, result)) = deliver {
             match result {
@@ -1174,6 +1210,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
         page.epoch = metrics.epoch();
         page.buffer = metrics.buffer();
         let size = metrics.rect().size();
+        page.logical = size;
         let (width, height) = (size.width as i32, size.height as i32);
         if let Some(platform) = self.platform.as_ref() {
             platform.display.screen().set_size((width, height));
@@ -2238,6 +2275,7 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                 fullscreen: None,
                 epoch: metrics.epoch(),
                 buffer: metrics.buffer(),
+                logical: metrics.rect().size(),
                 slot,
                 target,
             },
@@ -2272,7 +2310,8 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
         enum Then {
             Nothing,
             Watch,
-            Act(String),
+            Act(String, sighurt_api::semantic::NodeId),
+            Hints(DocumentGeneration, RequestId),
         }
         let mut then = Then::Nothing;
         match command {
@@ -2403,7 +2442,7 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                 // An action for another document is dropped here: its nodes are gone. The script
                 // is not logged.
                 if page.navigator.document() == Some(document) {
-                    then = Then::Act(sighurt_semantic::action_script(&action));
+                    then = Then::Act(sighurt_semantic::action_script(&action), action.node());
                 }
             }
             EngineCommand::Find(find) => {
@@ -2460,6 +2499,12 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                     }
                 }
             }
+            EngineCommand::Hints { request, document } => {
+                // A request for another document is dropped: the core has ended its hint mode.
+                if page.navigator.document() == Some(document) {
+                    then = Then::Hints(document, request);
+                }
+            }
             // WebKit's own copy: the page's `copy` event, then the selection through its
             // clipboard (`ClipboardCall::Written`), a request like any of the page's.
             EngineCommand::Copy => unsafe {
@@ -2479,7 +2524,7 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                 self.listen(view);
                 self.extract(view);
             }
-            Then::Act(script) => {
+            Then::Act(script, node) => {
                 if let Some(page) = self.pages.get(&view) {
                     if let Some(document) = page.navigator.document() {
                         run_script(
@@ -2487,9 +2532,25 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                             &self.inbox,
                             &script,
                             Some(semantic::WORLD),
-                            Tag::Action(document),
+                            Tag::Action(document, node),
                         )?;
                     }
+                }
+            }
+            // In the extraction's isolated world, where its node ids are. WebKit keeps a named
+            // world only while something holds it: without the message handler registered in it
+            // (semantics off, as in the window), the world and the hint ids would be gone before
+            // the action that follows a label looks them up ("missing").
+            Then::Hints(document, request) => {
+                self.listen(view);
+                if let Some(page) = self.pages.get(&view) {
+                    run_script(
+                        page,
+                        &self.inbox,
+                        sighurt_semantic::HINTS.as_str(),
+                        Some(semantic::WORLD),
+                        Tag::Hints { document, request },
+                    )?;
                 }
             }
         }

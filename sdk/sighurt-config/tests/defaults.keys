@@ -73,6 +73,9 @@ Gui	NORMAL	y y	copy the page's address	in the page
 Gui	NORMAL	y f	copy the link under the pointer	in the page
 Gui	NORMAL	y t	copy the page's title	in the page
 Gui	NORMAL	c o	close the other tabs	in the page
+Gui	NORMAL	f	page.hint	in the page
+Gui	NORMAL	F	page.hint tab	in the page
+Gui	NORMAL	y l	page.hint copy	in the page
 Gui	INSERT	escape	NORMAL mode (or leave a page's fullscreen)	in the page, except on sig://terminal, sig://config
 Gui	INSERT	ctrl-escape	NORMAL mode	on sig://terminal
 Gui	INSERT	f12	NORMAL mode	on sig://terminal
@@ -151,6 +154,9 @@ Terminal	NORMAL	y y	copy the page's address	in the page
 Terminal	NORMAL	y f	copy the link under the pointer	in the page
 Terminal	NORMAL	y t	copy the page's title	in the page
 Terminal	NORMAL	c o	close the other tabs	in the page
+Terminal	NORMAL	f	page.hint	in the page
+Terminal	NORMAL	F	page.hint tab	in the page
+Terminal	NORMAL	y l	page.hint copy	in the page
 Terminal	INSERT	escape	NORMAL mode (or leave a page's fullscreen)	in the page, except on sig://terminal, sig://config
 Terminal	INSERT	ctrl-escape	NORMAL mode	on sig://terminal
 Terminal	INSERT	f12	NORMAL mode	on sig://terminal

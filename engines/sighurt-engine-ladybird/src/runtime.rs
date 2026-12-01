@@ -50,6 +50,7 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     semantics: false,
     site_data: sighurt_api::engine::SiteDataKinds::NONE,
     fullscreen: false,
+    hints: false,
     copy: false,
     reload_bypass_cache: false,
 };
@@ -1302,6 +1303,7 @@ impl<T: CpuTarget> EngineRuntime for LadybirdRuntime<T> {
                     view.find.not_asked();
                 }
             }
+            EngineCommand::Hints { .. } => return Err(EngineError::Unsupported("link hints")),
             EngineCommand::ExitFullscreen => return Err(EngineError::Unsupported("fullscreen")),
             EngineCommand::Copy => return Err(EngineError::Unsupported("copying the selection")),
         }
