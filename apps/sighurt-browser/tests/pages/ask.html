@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>ask</title>
+<!-- Questions for the user (engines.sh ask): ask.html?WHAT&TAG. A click anywhere asks WHAT, and
+     the page reports what it got as a request to /said/TAG/WHAT/VALUE, which the server logs:
+     confirm (yes or no), prompt (the text, or null), select (the value chosen), loop (six alerts
+     in a row; after each, its index), later (a confirm 2 s after the click), geo (the position:
+     granted, or error and the code), leave (asks to stay when it is left; a click first, which
+     beforeunload needs). -->
+<style>html, body { margin: 0; height: 100%; } button, select { position: fixed; inset: 0; width: 100%; height: 100%; font: 24px sans-serif; }</style>
+<script>
+  const [what, tag] = location.search.slice(1).split("&");
+  const say = (value) => {
+    document.title = String(value);
+    fetch("/said/" + tag + "/" + what + "/" + encodeURIComponent(String(value))).catch(() => {});
+  };
+  addEventListener("DOMContentLoaded", () => {
+    if (what == "select") {
+      document.body.innerHTML = "<select><option value=a>A</option><option value=b>B</option><option value=c>C</option></select>";
+      document.querySelector("select").onchange = (e) => say(e.target.value);
+      return;
+    }
+    document.body.innerHTML = "<button>ask</button>";
+    document.querySelector("button").onclick = () => {
+      if (what == "confirm") say(confirm("Sure?") ? "yes" : "no");
+      else if (what == "prompt") say(prompt("Name?", "dflt"));
+      else if (what == "loop") for (let i = 0; i < 6; i++) { alert("again " + i); say(i); }
+      else if (what == "later") setTimeout(() => say(confirm("Later?") ? "yes" : "no"), 2000);
+      else if (what == "geo") navigator.geolocation.getCurrentPosition(() => say("granted"), (e) => say("error" + e.code));
+      else if (what == "leave") { addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = ""; }); say("armed"); }
+    };
+  });
+</script>

@@ -114,6 +114,13 @@
 #           in WPE (the server logs conditional requests), in Servo it shows the notice that it
 #           can't and reloads; a click on a mailto: link hands the address to xdg-open (a fake
 #           one first on sig's PATH) and a script's navigation to mailto: doesn't
+#   ask     the prompt (docs/rewrite/prompt-2026-11-29.md) in Servo and in WPE, from
+#           pages/ask.html, whose answers the server logs: confirm (Enter yes, Down Enter no), prompt
+#           (typed over the default; Escape is null), a <select> (Down, Enter), six alerts in a row
+#           (three answered, the rest dismissed by the loop guard, no prompt left), a confirm asked
+#           while its tab is in the background (dismissed), HTTP basic authentication (user name,
+#           then password; the password in no log), beforeunload (Escape stays, Enter leaves), and
+#           in WPE geolocation (Enter refuses, Up Enter allows, a refusal remembered)
 #
 # Exits with the number of failed checks.
 set -u
@@ -131,7 +138,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: engines.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo crash wasm cross settings links wpe showcase labels switch find fullscreen paste choose actions downloads hints)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo crash wasm cross settings links wpe showcase labels switch find fullscreen paste choose actions downloads hints ask)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (the demo engine's tests build it with other
   # features); this link keeps the binary these runs use. It is made under the same hold of the
@@ -2067,6 +2074,155 @@ CONF
   }
   hints_in servo "$base"
   hints_in wpe "$lh"
+  ;;
+ask)
+  lh=http://localhost:$(cat "$out/port")
+  cat >> "$out/config/sighurt/config.toml" <<CONF
+[routing.wpe]
+hosts = ["localhost"]
+CONF
+  prompt_up="bool([x for x in t if x['role']=='prompt' and x['mapped']])"
+  # said TAG WHAT VALUE: the page reported VALUE (GET /said/TAG/WHAT/VALUE) within 10 s.
+  said() {
+    local path="/said/$1/$2/$3"
+    for _ in $(seq 40); do
+      grep -q " GET $path\$" "$out/server.log" && break
+      sleep 0.25
+    done
+    answer "$(grep -q " GET $path\$" "$out/server.log"; echo $?)" \
+      "said: $(grep -o " GET /said/$1/$2/.*" "$out/server.log" | tail -3 | tr '\n' ' ')"
+  }
+  # page ENGINE URL: opens URL in the shown tab and waits for it in ENGINE.
+  page() {
+    open "$2"
+    check "$1: $2 opens in $1" "$(sess 30 "url(1)=='$2' and seg(1)['engine']=='$1', (seg(1)['engine'], url(1))")"
+    sleep 1
+  }
+  ask_in() {
+    local engine=$1 site=$2
+    step "$engine: confirm"
+    start_sig "$site/ask.html?confirm&$engine" "$site/count.html"
+    check "$engine: ask.html opens in $engine" "$(sess 30 "seg(1)['engine']=='$engine', seg(1)['engine']")"
+    sleep 1
+    click 640 400
+    check "$engine: a confirm maps the prompt's surface" "$(dg 10 "$prompt_up, d['status']")"
+    shot "$engine-01-confirm"
+    key -k Return
+    check "$engine: Enter answers OK" "$(said "$engine" confirm yes)"
+    check "$engine: and the prompt is gone" "$(dg 5 "not $prompt_up, 'mapped'")"
+    click 640 400
+    sleep 0.7
+    key -k Down
+    key -k Return
+    check "$engine: Down, Enter answers Cancel" "$(said "$engine" confirm no)"
+
+    step "$engine: prompt"
+    page "$engine" "$site/ask.html?prompt&$engine"
+    click 640 400
+    sleep 0.7
+    shot "$engine-02-prompt"
+    key "Bo"
+    key -k Return
+    check "$engine: what is typed replaces the default" "$(said "$engine" prompt Bo)"
+    click 640 400
+    sleep 0.7
+    key -k Escape
+    check "$engine: Escape answers null" "$(said "$engine" prompt null)"
+
+    step "$engine: select"
+    page "$engine" "$site/ask.html?select&$engine"
+    click 640 400
+    check "$engine: a <select> maps the prompt's surface" "$(dg 10 "$prompt_up, 'not mapped'")"
+    shot "$engine-03-select"
+    key -k Down
+    key -k Return
+    check "$engine: Down, Enter chooses B" "$(said "$engine" select b)"
+
+    step "$engine: six alerts in a row"
+    page "$engine" "$site/ask.html?loop&$engine"
+    click 640 400
+    for _ in 1 2 3; do
+      sleep 0.8
+      key -k Return
+    done
+    check "$engine: the loop guard dismisses the rest: the page went on to its sixth" "$(said "$engine" loop 5)"
+    check "$engine: no prompt is left" "$(dg 5 "not $prompt_up, 'mapped'")"
+    shot "$engine-04-loop"
+
+    step "$engine: a question asked while its tab is in the background"
+    page "$engine" "$site/ask.html?later&$engine"
+    click 640 400
+    key -M ctrl -k Tab -m ctrl
+    sleep 3
+    check "$engine: no prompt over the other tab" "$(dg 3 "not $prompt_up and d['active_tab']==2, (d['active_tab'], 'prompt')")"
+    key -M alt 1 -m alt
+    check "$engine: the background question was dismissed" "$(said "$engine" later no)"
+    check "$engine: and nothing is open on return" "$(dg 3 "not $prompt_up, 'mapped'")"
+
+    step "$engine: HTTP authentication"
+    open "$site/auth/$engine"
+    if [[ $(dg 10 "$prompt_up, 'no prompt'") == 0* ]]; then
+      shot "$engine-05-auth-user"
+      key "user"
+      key -k Return
+      sleep 0.5
+      key "secret"
+      shot "$engine-06-auth-password" 0.3
+      key -k Return
+      check "$engine: the credentials reach the server" "$(said "$engine" auth ok)"
+    else
+      check "$engine: HTTP authentication asks" "1 no prompt for $site/auth/$engine"
+    fi
+    check "$engine: the password is in no log" "$(answer "$(grep -q secret "$out/sig.log" "$out/diag.json"; echo $((1 - $?)))" "grep secret")"
+
+    step "$engine: beforeunload"
+    page "$engine" "$site/ask.html?leave&$engine"
+    click 640 400
+    check "$engine: the page arms beforeunload" "$(said "$engine" leave armed)"
+    open "$site/count.html"
+    if [[ $(dg 10 "$prompt_up, 'no prompt'") == 0* ]]; then
+      shot "$engine-07-leave"
+      key -k Escape
+      sleep 1
+      check "$engine: Escape stays on the page" "$(sess 5 "url(1)=='$site/ask.html?leave&$engine', url(1)")"
+      open "$site/count.html"
+      check "$engine: asked again" "$(dg 10 "$prompt_up, 'no prompt'")"
+      key -k Return
+      check "$engine: Enter leaves" "$(sess 10 "url(1).startswith('$site/count.html'), url(1)")"
+    else
+      info "$engine: no leave question (the engine did not ask): $(value "d['status']")"
+      check "$engine: the page is left" "$(sess 10 "url(1).startswith('$site/count.html'), url(1)")"
+    fi
+
+    if [[ $engine == wpe ]]; then
+      step "wpe: geolocation"
+      page wpe "$site/ask.html?geo&wpe"
+      click 640 400
+      check "wpe: a permission maps the prompt's surface" "$(dg 10 "$prompt_up, 'not mapped'")"
+      shot "wpe-08-permission"
+      key -k Up
+      key -k Return
+      check "wpe: Up, Enter allows (no position here: error 2, or granted)" \
+        "$(answer "$(grep -qE " GET /said/wpe/geo/(granted|error2)\$" <(sleep 3; cat "$out/server.log"); echo $?)" "$(grep -o ' GET /said/wpe/geo/.*' "$out/server.log" | tr '\n' ' ')")"
+      page wpe "$site/ask.html?geo&wpe"
+      click 640 400
+      check "wpe: a new document asks again" "$(dg 10 "$prompt_up, 'not mapped'")"
+      key -k Return
+      check "wpe: Enter refuses" "$(said wpe geo error1)"
+      : > "$out/server.log"
+      page wpe "$site/ask.html?geo&wpe"
+      click 640 400
+      check "wpe: the refusal is remembered for the site in the tab: no prompt" "$(dg 3 "not $prompt_up, 'mapped'")"
+      check "wpe: and the page is refused" "$(said wpe geo error1)"
+    fi
+
+    key -M ctrl q -m ctrl
+    wait_sig; code=$?
+    check "$engine: ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
+    rm -f "$session"
+  }
+  ask_in servo "$base"
+  ask_in wpe "$lh"
   ;;
 esac
 finish

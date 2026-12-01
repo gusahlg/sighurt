@@ -16,6 +16,8 @@ and the path), so the tests can count loads. Besides the files in PAGES:
                        answered 304 and logged as "GET <path> conditional" (others as "GET <path>")
     /slow.html?s=N     a page that answers after N seconds
     /hold.png          an image held for a minute, or until the client gives up
+    /auth/TAG          wants HTTP basic credentials user:secret (realm "sig test"): with them a
+                       page that reports /said/TAG/auth/ok, without them a 401
     /coexist.html      coexist.sh's page: its title, background and link depend on the Host
                        header (127.0.0.N); a script reports what is typed into its field as
                        GET /typed/HOST/VALUE
@@ -111,6 +113,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 <a href="http://127.0.0.2:{port}/coexist.html?from={host}" style="position:absolute;left:20px;top:100px;width:500px;height:60px;display:block;background:#c33;color:#fff">link to 127.0.0.2</a>
 <p style="position:absolute;left:20px;top:200px">page of {host}</p>
 <script>document.getElementById('field').addEventListener('input', e => fetch('/typed/' + location.hostname + '/' + encodeURIComponent(e.target.value)));</script>""")
+        elif url.path.startswith("/auth/"):
+            tag = url.path.removeprefix("/auth/")
+            if self.headers.get("Authorization", "") == "Basic dXNlcjpzZWNyZXQ=":
+                self.page("<!DOCTYPE html><meta charset=utf-8><title>auth ok</title>"
+                          f"<script>fetch('/said/{tag}/auth/ok')</script>")
+            else:
+                data = b"<!DOCTYPE html><title>auth denied</title>denied"
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="sig test"')
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
         elif url.path == "/slow.html":
             time.sleep(float(query.get("s", ["3"])[0]))
             self.page("<!DOCTYPE html><meta charset=utf-8><title>slow</title>"
