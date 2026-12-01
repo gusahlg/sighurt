@@ -97,7 +97,7 @@ print(n)
 PY
 }
 
-wtype -s 3600000 ' ' &
+setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
 keyboard=$!
 mkfifo "$XDG_RUNTIME_DIR/pointer"
 "$out/bin/virtual-pointer" < "$XDG_RUNTIME_DIR/pointer" &

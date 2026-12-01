@@ -116,7 +116,7 @@ note() { echo "NOTE $scenario: $*"; }
 step() { echo "[$(date +%T.%3N)] $*" >> "$out/steps.log"; }
 shot() { sleep "${2:-0.5}"; grim -t ppm "$out/$1.ppm"; python3 "$probe" png "$out/$1.ppm" "$out/$1.png"; step "screenshot $1"; }
 
-wtype -s 3600000 ' ' &
+setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
 keyboard=$!
 mkfifo "$XDG_RUNTIME_DIR/pointer"
 "$vptr" < "$XDG_RUNTIME_DIR/pointer" &

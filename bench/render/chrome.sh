@@ -35,7 +35,7 @@ done
 bench=$(cd "$(dirname "$0")/.." && pwd)
 [[ ${SIG_SWAY_RENDERER:-} == gles2 ]] || { echo "chrome.sh: run me in tools/headless-sway --renderer gles2" >&2; exit 2; }
 mkdir -p "$out"
-wtype -s 3600000 ' ' &
+setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
 keyboard=$!
 trap 'kill $keyboard 2>/dev/null' EXIT
 hz=$(getconf CLK_TCK)

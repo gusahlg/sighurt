@@ -14,7 +14,7 @@ set -u
 out=$(realpath -m "$1") reps=$2 label=$3 variants=$4 urls=$(realpath "$5")
 bin=${R4_BIN:-$HOME/sig-out/round-1129/perf/bin}
 mkdir -p "$out"
-wtype -s 4200000 ' ' &
+setpriv --pdeathsig TERM wtype -s 4200000 ' ' &
 keyboard=$!
 trap 'kill $keyboard 2>/dev/null' EXIT
 sleep 0.5

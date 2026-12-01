@@ -34,7 +34,7 @@ for _ in $(seq 50); do
 done
 
 # One virtual keyboard and one virtual pointer for the whole compositor.
-wtype -s 3600000 ' ' >/dev/null 2>&1 &
+setpriv --pdeathsig TERM wtype -s 3600000 ' ' >/dev/null 2>&1 &
 keyboard_pid=$!
 mkfifo "$XDG_RUNTIME_DIR/pointer"
 "$pointer_bin" <"$XDG_RUNTIME_DIR/pointer" >"$out_root/pointer.log" 2>&1 &

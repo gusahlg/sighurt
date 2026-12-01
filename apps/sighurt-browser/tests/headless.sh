@@ -236,7 +236,7 @@ shot() { sleep "${2:-0.5}"; grim "$out/$1.png"; step "screenshot $1"; }
 
 # Input devices that stay plugged in (wtype and wlrctl plug in a new device per command, so
 # sig could miss events sent before it has bound the new wl_keyboard or wl_pointer).
-wtype -s 3600000 ' ' &
+setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
 keyboard=$!
 mkfifo "$XDG_RUNTIME_DIR/pointer"
 "$tdir/debug/examples/virtual-pointer" < "$XDG_RUNTIME_DIR/pointer" &

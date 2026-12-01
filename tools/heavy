@@ -4,7 +4,10 @@
 # - one heavy job per machine at a time: /tmp/gusahlg-heavy.lock is shared with the other Claude
 #   session working on this user's machines (tensor-ash), which takes it for all of its builds,
 #   benchmarks and GPU jobs too. Always take it before any other lock. While we hold it,
-#   /tmp/gusahlg-heavy.owner says what is running, for the other session to read;
+#   /tmp/gusahlg-heavy.owner says what is running, for the other session to read. Whatever
+#   the command leaves behind holds the lock too (it is inherited), so a helper that sleeps
+#   long, as the test scripts' `wtype -s` keyboards, is started with
+#   `setpriv --pdeathsig TERM`: it then dies with its script, however that ends;
 # - memory-capped (SIG_MEM, default 9G), so a Servo link can't take the machine down;
 # - inside the repo's nix-shell, which NixOS needs for the native libraries.
 #

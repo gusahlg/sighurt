@@ -26,7 +26,7 @@ shift 2
 sigs=()
 for s in "$@"; do sigs+=("$(realpath "$s")"); done
 mkdir -p "$out"
-wtype -s 3600000 ' ' &
+setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
 keyboard=$!
 trap 'kill $keyboard 2>/dev/null' EXIT
 sleep 0.5
