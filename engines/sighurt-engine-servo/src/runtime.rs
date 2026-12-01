@@ -887,7 +887,6 @@ impl<T: ServoTarget> ServoRuntime<T> {
                 },
             ),
             Note::Load(status) => {
-                log::warn!("DLFIX load {status:?}");
                 let started = status == LoadStatus::Started;
                 view.navigator.load_status(started, counted);
                 if status == LoadStatus::HeadParsed {
@@ -1217,7 +1216,6 @@ impl<T: ServoTarget> ServoRuntime<T> {
                 );
             }
             Note::DownloadHint => {
-                log::warn!("DLFIX hint taking={}", view.downloads.taking);
                 if view.downloads.taking {
                     view.downloads.again = true;
                 } else {
@@ -1225,20 +1223,6 @@ impl<T: ServoTarget> ServoRuntime<T> {
                 }
             }
             Note::Download(Scripted::Take, document, result) => {
-                log::warn!(
-                    "DLFIX take current={} result={:?}",
-                    view.document() == Some(document),
-                    result.as_ref().map(|v| match v {
-                        JSValue::Array(a) => a
-                            .iter()
-                            .map(|i| match i {
-                                JSValue::Object(o) => format!("{:?}", o.get("name")),
-                                _ => "?".into(),
-                            })
-                            .collect::<Vec<_>>(),
-                        _ => vec![],
-                    })
-                );
                 view.downloads.taking = false;
                 if view.document() == Some(document) && !view.crashed {
                     if let Ok(value) = result {
@@ -1271,11 +1255,6 @@ impl<T: ServoTarget> ServoRuntime<T> {
                 }
             }
             Note::Download(Scripted::Unknown, document, result) => {
-                log::warn!(
-                    "DLFIX unknown current={} result={:?}",
-                    view.document() == Some(document),
-                    result.as_ref().map(|v| matches!(v, JSValue::String(_)))
-                );
                 // The check answers an address once per document (it marks the document), so
                 // a document is handed over once however many checks ran.
                 let address = result.ok().and_then(|v| download::unknown_address(&v));
@@ -1802,7 +1781,6 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                         }
                         // The unknown-content page was handed over: back to the page before.
                         (_, Pending::Download { leave }) => {
-                            log::warn!("DLFIX answered leave={leave} ok={}", result.is_ok());
                             if leave && result.is_ok() {
                                 view.leave_document();
                             }

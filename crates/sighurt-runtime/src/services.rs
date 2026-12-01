@@ -29,8 +29,9 @@
 //! has had the first URL's origin (`strict`, for `SameSite=Strict` cookies). Any host is
 //! fetched, loopback and private addresses included: which addresses reach this fetch is the
 //! core's and the engines' decision (`page.save` is the shown tab's own address; the Servo
-//! adapter hands over only addresses of the asking document's origin). A cookie, and a URL with userinfo, is never logged. The file's name is, in this order: the page's suggested name,
-//! the final response's `Content-Disposition` (`filename*` before `filename`), the last
+//! adapter hands over only addresses of the asking document's origin). A cookie, and a URL
+//! with userinfo, is never logged. The file's name is, in this order: the page's suggested
+//! name, the final response's `Content-Disposition` (`filename*` before `filename`), the last
 //! segment of the final URL, else its host, else `download`; `.html` is added to the name of an
 //! HTML response that has none (`page.save` of an address ending in a slash is `example.com.html`);
 //! always through [`sanitize`]. A download of
@@ -797,7 +798,6 @@ impl Services {
                     Err(e) => Some(format!("Download of {name} failed: {e}")),
                 };
                 if let Some(last) = last {
-                    log::warn!("DLFIX {last}");
                     report.send(Completion::Status(last));
                 }
                 report.send(Completion::Finished(id));

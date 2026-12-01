@@ -112,7 +112,7 @@
     // Queues the download of `el` when it is one, and says whether it was.
     function handle(el) {
       var d;
-      try { d = download(el); } catch (e) { put({ name: 'DLFIXJS download ' + e, error: 'x' }); return false; }
+      try { d = download(el); } catch (e) { return false; }
       if (!d) return false;
       if (d.web) {
         put({ url: d.href, name: d.name });
@@ -123,8 +123,8 @@
         return blob.arrayBuffer().then(function (buffer) {
           put({ name: d.name, data: base64(new Uint8Array(buffer)) });
         });
-      }).catch(function (e) {
-        put({ name: 'DLFIXJS blob ' + e, error: 'unreadable' });
+      }).catch(function () {
+        put({ name: d.name, error: 'unreadable' });
       });
       return true;
     }
@@ -150,8 +150,7 @@
 
     // A detached anchor gets no event in the document: web apps save files with these.
     win.HTMLElement.prototype.click = function () {
-      put({ name: 'DLFIXJS click ' + this.isConnected + ' ' + String(this.href).slice(0, 12), error: 'x' });
-      try { if (!this.isConnected && handle(this)) return; } catch (e) { put({ name: 'DLFIXJS ce ' + e, error: 'x' }); }
+      try { if (!this.isConnected && handle(this)) return; } catch (e) {}
       return click.apply(this, arguments);
     };
     win.EventTarget.prototype.dispatchEvent = function (event) {
