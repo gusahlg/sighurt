@@ -126,7 +126,8 @@ impl BrowserState {
         ) {
             self.dismiss_choice(fx);
         }
-        // The prompt is modal: any other command ends it first (a way out).
+        // The prompt is modal: any other command ends it first (a way out). The chrome's own
+        // (`chrome.refresh` redraws the terminal) concern only its drawing.
         if !matches!(
             command,
             Command::PromptAccept
@@ -135,6 +136,7 @@ impl BrowserState {
                 | Command::PromptPrevious
                 | Command::InputMode(_)
                 | Command::Custom(..)
+                | Command::Chrome(_)
         ) {
             self.end_prompt(fx);
         }

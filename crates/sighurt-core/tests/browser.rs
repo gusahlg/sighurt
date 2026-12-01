@@ -6164,6 +6164,16 @@ fn a_mode_switch_keeps_the_prompt() {
 }
 
 #[test]
+fn a_chrome_command_keeps_the_prompt() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    ask(&mut b, view, confirm("?"));
+    // `chrome.refresh` (Ctrl+L in the terminal, bound in the line's table too) only redraws.
+    b.apply(command("chrome.refresh"));
+    assert!(b.state.prompt().is_some());
+}
+
+#[test]
 fn a_withdrawn_question_closes_its_prompt_with_a_notice() {
     let mut b = Harness::start("", &["https://a.test/"]);
     let view = b.shown();
