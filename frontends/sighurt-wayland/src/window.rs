@@ -418,6 +418,15 @@ impl Host {
         }
     }
 
+    /// Asks the compositor to give `window` attention with `token`, an `xdg_activation_v1`
+    /// token another program's desktop made (`sig --tab`). Whether it does is the compositor's
+    /// to say; nothing happens for an unknown window or a compositor without the protocol.
+    pub fn activate(&self, window: WindowId, token: &str) {
+        if let (Some(w), Some(manager)) = (self.windows.get(&window), &self.globals.activation) {
+            manager.activate(token.to_owned(), w.root());
+        }
+    }
+
     /// Whether the compositor has `window` fullscreen, as of its latest configure.
     pub fn is_fullscreen(&self, window: WindowId) -> bool {
         self.windows.get(&window).is_some_and(Window::is_fullscreen)
