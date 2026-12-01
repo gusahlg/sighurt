@@ -452,22 +452,28 @@ mod unix {
             *to = *from as libc::c_char;
         }
         // SAFETY: plain system calls; the descriptor is owned by `OwnedFd` at once.
-        let fd = unsafe {
-            libc::socket(
-                libc::AF_UNIX,
-                libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
-                0,
-            )
-        };
+        let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         if fd < 0 {
             return Err(std::io::Error::last_os_error().to_string());
         }
         // SAFETY: `fd` is a new descriptor nothing else owns.
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let raw = std::os::fd::AsRawFd::as_raw_fd(&fd);
+        // SAFETY: `fcntl` on the descriptor just made. (Not `SOCK_NONBLOCK` and
+        // `SOCK_CLOEXEC`: macOS has neither. Nothing forks between.)
+        let set = unsafe {
+            let flags = libc::fcntl(raw, libc::F_GETFL);
+            libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) == 0
+                && flags >= 0
+                && libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+        };
+        if !set {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
         // SAFETY: `addr` is a valid `sockaddr_un` of the size given.
         let status = unsafe {
             libc::connect(
-                std::os::fd::AsRawFd::as_raw_fd(&fd),
+                raw,
                 (&addr as *const libc::sockaddr_un).cast(),
                 std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
             )

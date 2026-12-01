@@ -1,6 +1,7 @@
 //! Random-input tests of the `sig --tab` protocol's parser ([`super::parse`]) and of the
 //! request the client encodes. Seeded; see `tools/fuzz/mod.rs`.
 
+#[allow(clippy::duplicate_mod)]
 #[path = "../../../tools/fuzz/mod.rs"]
 mod fuzz;
 
