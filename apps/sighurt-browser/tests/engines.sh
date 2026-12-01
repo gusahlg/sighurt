@@ -1540,11 +1540,11 @@ print(f"{sys.argv[1]}|{sys.argv[2]}|{len(d)}|{s}")' "$1" "$2" "$3"
     wl-copy -t image/png < "$out/files/shot.png"
     sleep 0.3
     click 600 $((chrome_h + 400))
-    asked=$(grep -c "$engine: the paste key asks" "$out/sig.log")
+    asked=$(grep -c "$engine: a paste starts" "$out/sig.log")
     handed=$(grep -c "$engine: paste .*: [0-9]* files" "$out/sig.log")
     key r
     sleep 2
-    asked_now=$(grep -c "$engine: the paste key asks" "$out/sig.log")
+    asked_now=$(grep -c "$engine: a paste starts" "$out/sig.log")
     handed_now=$(grep -c "$engine: paste .*: [0-9]* files" "$out/sig.log")
     check "$engine: the read after a key asked for no paste and was handed no file" \
       "$(answer "$([[ $asked -gt 0 && $asked_now == "$asked" && $handed_now == "$handed" ]]; echo $?)" \
