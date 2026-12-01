@@ -126,7 +126,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             tag = url.path.removeprefix("/auth/")
             if self.headers.get("Authorization", "") == "Basic dXNlcjpzZWNyZXQ=":
                 self.page("<!DOCTYPE html><meta charset=utf-8><title>auth ok</title>"
-                          f"<script>fetch('/said/{tag}/auth/ok')</script>")
+                          # Servo keeps the credentials in the page's address, and fetch()
+                          # refuses an address with credentials: report by the origin.
+                          f"<script>fetch(location.origin + '/said/{tag}/auth/ok')</script>")
             else:
                 data = b"<!DOCTYPE html><title>auth denied</title>denied"
                 self.send_response(401)

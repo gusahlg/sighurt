@@ -2280,6 +2280,7 @@ CONF
       shot "$engine-06-auth-password" 0.3
       key -k Return
       check "$engine: the credentials reach the server" "$(said "$engine" auth ok)"
+      check "$engine: the address kept holds no password" "$(sess 5 "'secret' not in url(1) and '/auth/' in url(1), url(1)")"
     else
       check "$engine: HTTP authentication asks" "1 no prompt for $site/auth/$engine"
     fi

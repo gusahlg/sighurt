@@ -1145,6 +1145,24 @@ fn visit_url(url: &str) -> Option<String> {
     (url.len() <= MAX_VISIT_URL).then_some(url)
 }
 
+/// `url` as the core keeps a committed address: without a user name and password. Servo commits
+/// a page the user signed in to with the credentials in its address, and the user may have
+/// typed them there: either way they are not shown, saved with the session or given to another
+/// engine, and a later load of the address asks again. The session's addresses go through it
+/// too ([`saved`]).
+fn without_credentials(url: String) -> String {
+    match Url::parse(&url) {
+        Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
+            if parsed.set_username("").is_ok() && parsed.set_password(None).is_ok() {
+                parsed.into()
+            } else {
+                url
+            }
+        }
+        _ => url,
+    }
+}
+
 /// The file chooser a page opened (`Service::PickFiles`), waiting for `file.choose <path>`.
 /// At most one at a time: it is allowed only for the view the front tab shows, and ends when
 /// that stops being so. Its request stays in [`BrowserState::requests`], so a replaced document,
@@ -1587,7 +1605,7 @@ impl BrowserState {
                 let url = view.navigations.latest().and_then(|n| n.url.clone());
                 segments.extend(url.map(|url| SessionSegment {
                     engine: Some(view.engine.clone()),
-                    entries: vec![url],
+                    entries: vec![without_credentials(url)],
                     current: 0,
                     title: None,
                 }));
@@ -2974,7 +2992,7 @@ impl BrowserState {
             .then(|| visit_url(&url))
             .flatten();
         view.visit = None;
-        view.url = bounded(url);
+        view.url = bounded(without_credentials(url));
         view.failure = None;
         if new_entry {
             view.history.unlimit();
@@ -4523,10 +4541,14 @@ fn restored(saved: SessionTab) -> Tab {
     tab
 }
 
+/// A record as the session saves it: its addresses without credentials (an engine reports its
+/// history as it loaded it).
 fn saved(record: Record) -> SessionSegment {
     SessionSegment {
         engine: Some(record.engine),
-        entries: record.entries,
+        entries: (record.entries.into_iter())
+            .map(without_credentials)
+            .collect(),
         current: record.current,
         title: record.title,
     }

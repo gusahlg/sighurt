@@ -6722,3 +6722,14 @@ fn a_mode_by_address_follows_the_shown_tab_and_one_left_by_hand_stays_left() {
     });
     assert_eq!(b.state.keymap_indicator(), None);
 }
+
+/// A committed address is kept without its user name and password: nothing of them is shown or
+/// saved with the session, whoever put them there (the user, or Servo after a sign-in).
+#[test]
+fn a_committed_address_keeps_no_credentials() {
+    let b = Harness::start("", &["https://user:secret@a.test/x?y#z", "https://b.test/"]);
+    let text = b.state.session().to_text();
+    assert!(!text.contains("secret") && !text.contains("user"), "{text}");
+    assert!(text.contains("https://a.test/x?y#z"), "{text}");
+    assert!(text.contains("https://b.test/"), "{text}");
+}
