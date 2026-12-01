@@ -119,13 +119,14 @@ pub fn start(frontend: &'static str, terminal: bool) -> Option<AfterCrash> {
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
     // SAFETY: no arguments, no failure.
     let supervisor = unsafe { libc::getpid() };
+    let name = own_name();
     let originals = forward_signals();
     let mut crashes: Vec<Duration> = Vec::new();
     let mut after: Option<AfterCrash> = None;
     let mut last_signal = libc::SIGSEGV;
     loop {
         let started = clock.elapsed();
-        let browser = match fork_browser(supervisor, &originals) {
+        let browser = match fork_browser(supervisor, &name, &originals) {
             Fork::Browser => return after,
             Fork::Supervisor(pid) => pid,
             Fork::Failed(error) if after.is_none() => {
@@ -197,10 +198,11 @@ enum Fork {
 }
 
 /// Forks with [`FORWARDED`] blocked. The child puts back the dispositions `sig` was started
-/// with and its mask, asks (Linux) for SIGTERM when the supervisor dies, and is the browser;
-/// the parent publishes the child's pid, gives it a signal that came while none ran, and
-/// unblocks.
-fn fork_browser(supervisor: libc::pid_t, originals: &[libc::sigaction]) -> Fork {
+/// with and its mask, takes back (Linux) the name `sig` was started with, which a browser forked
+/// after a crash would otherwise inherit from the renamed supervisor, asks (Linux) for SIGTERM
+/// when the supervisor dies, and is the browser; the parent publishes the child's pid, gives it
+/// a signal that came while none ran, and unblocks.
+fn fork_browser(supervisor: libc::pid_t, name: &Name, originals: &[libc::sigaction]) -> Fork {
     // SAFETY: plain sigset and sigprocmask calls on local sets, before any thread exists; fork in
     // a single-threaded process.
     unsafe {
@@ -224,6 +226,7 @@ fn fork_browser(supervisor: libc::pid_t, originals: &[libc::sigaction]) -> Fork 
                 libc::sigprocmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
                 #[cfg(target_os = "linux")]
                 {
+                    libc::prctl(libc::PR_SET_NAME, name.as_ptr());
                     libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong);
                     // The supervisor died before the call: nothing would send it.
                     if libc::getppid() != supervisor {
@@ -231,7 +234,7 @@ fn fork_browser(supervisor: libc::pid_t, originals: &[libc::sigaction]) -> Fork 
                     }
                 }
                 #[cfg(not(target_os = "linux"))]
-                let _ = supervisor;
+                let _ = (supervisor, name);
                 Fork::Browser
             }
             pid => {
@@ -311,6 +314,21 @@ fn errno_location() -> *mut libc::c_int {
 fn errno_location() -> *mut libc::c_int {
     // SAFETY: always valid for the calling thread.
     unsafe { libc::__errno_location() }
+}
+
+/// A process name as the kernel keeps it: at most 15 bytes and a NUL.
+type Name = [libc::c_char; 16];
+
+/// The name this process was started with (Linux; empty elsewhere, where nothing is renamed).
+fn own_name() -> Name {
+    #[allow(unused_mut)]
+    let mut name: Name = [0; 16];
+    #[cfg(target_os = "linux")]
+    // SAFETY: PR_GET_NAME writes at most 16 bytes, the NUL included.
+    unsafe {
+        libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr());
+    }
+    name
 }
 
 /// Names this process `sig-supervisor` (Linux), so `pkill -x sig` reaches only the browser.

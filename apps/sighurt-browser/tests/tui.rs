@@ -242,6 +242,19 @@ impl Terminal {
         command.env_remove("TMUX").envs(env);
         if supervised {
             command.env_remove("SIG_NO_RESTART");
+            // No core dumps of the crashes these tests cause: the kernel keeps a crashed
+            // browser until its dump is written, and the supervisor starts the next only then.
+            // SAFETY: setrlimit(2) only, between fork and exec.
+            unsafe {
+                command.pre_exec(|| {
+                    let none = libc::rlimit {
+                        rlim_cur: 0,
+                        rlim_max: 0,
+                    };
+                    libc::setrlimit(libc::RLIMIT_CORE, &none);
+                    Ok(())
+                });
+            }
         }
         if controlling {
             // SAFETY: setsid(2) and ioctl(2) only, between fork and exec. The session's id is
@@ -3805,6 +3818,7 @@ fn sig_config_runs_the_editor_in_the_terminal() {
 }
 
 /// A directory of scripts for a test, made anew.
+#[cfg(feature = "engine-wasm")]
 fn scripts(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sig-tui-{name}-scripts-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -3813,6 +3827,7 @@ fn scripts(name: &str) -> PathBuf {
 }
 
 /// Writes the executable script `name` in `dir` and returns its path.
+#[cfg(feature = "engine-wasm")]
 fn script(dir: &Path, name: &str, text: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
@@ -3822,6 +3837,7 @@ fn script(dir: &Path, name: &str, text: &str) -> PathBuf {
 }
 
 /// Reads `sig`'s output until `path` exists or `timeout`. Returns whether it does.
+#[cfg(feature = "engine-wasm")]
 fn wait_for_file(term: &mut Terminal, path: &Path, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while !path.exists() && Instant::now() < deadline {
@@ -3831,8 +3847,10 @@ fn wait_for_file(term: &mut Terminal, path: &Path, timeout: Duration) -> bool {
 }
 
 /// The legacy keys of f12, which leaves INSERT on sig://config.
+#[cfg(feature = "engine-wasm")]
 const F12: &[u8] = b"\x1b[24~";
 /// A bracketed paste of "pasted".
+#[cfg(feature = "engine-wasm")]
 const PASTE: &[u8] = b"\x1b[200~pasted\x1b[201~";
 
 /// sig://config where the terminal does not draw it, with no graphics and in text mode: the
@@ -4180,6 +4198,7 @@ fn find_on(screen: &[String], text: &str) -> Option<(usize, usize)> {
 }
 
 /// A left click (press and release) at a 1-based cell, as SGR mouse reports.
+#[cfg(feature = "engine-wasm")]
 fn left_click(column: usize, row: usize) -> Vec<u8> {
     format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m").into_bytes()
 }
@@ -4552,11 +4571,9 @@ impl Screen {
                 '\r' => col = 0,
                 '\n' => row = (row + 1).min(SCREEN_ROWS - 1),
                 '\x08' => col = col.saturating_sub(1),
-                c if c >= ' ' => {
-                    if col < SCREEN_COLS {
-                        screen.cells[row * SCREEN_COLS + col] = (c, bg);
-                        col += 1;
-                    }
+                c if c >= ' ' && col < SCREEN_COLS => {
+                    screen.cells[row * SCREEN_COLS + col] = (c, bg);
+                    col += 1;
                 }
                 _ => {}
             }
@@ -5061,6 +5078,9 @@ fn supervised_sig_starts_again_after_a_crash_with_its_tabs_and_a_notice() {
         shows(got, "crashed (SIGSEGV)")
     });
     assert!(told, "no notice of the crash\n{}", term.context());
+    // Forked from the renamed supervisor, it still has the browser's name.
+    #[cfg(target_os = "linux")]
+    assert_eq!(comm(second), "sig");
     // The same two tabs, the first shown, and no home tab added.
     assert_eq!(term.tabs(), (1, 2));
     let crashes = term.crashes();

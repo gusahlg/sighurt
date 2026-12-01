@@ -109,10 +109,11 @@
 #               a page with nothing to click, and demo://hints-many
 #               (cut at 500), each give a notice; with hints off no `hints` target exists and an
 #               animating page repaints no chrome
-#   supervisor  sig with its crash supervisor (SIG_NO_RESTART unset): two processes, named
-#               sig-supervisor and sig; SIGUSR1 to the supervisor reaches the browser; the
-#               browser killed by SIGSEGV after 10 s comes back with its tabs, the notice in the
-#               status strip and one record in crashes.log (mode 0600); killed again within 10
+#   supervisor  sig with its crash supervisor (SIG_NO_RESTART unset, core dumps off): two
+#               processes, named sig-supervisor and as sig was started; SIGUSR1 to the
+#               supervisor reaches the browser; the browser killed by SIGSEGV after 10 s comes
+#               back with its tabs, its own name, the notice in the status strip and one record
+#               in crashes.log (mode 0600); killed again within 10
 #               s, the next shows a home tab and loads none; a third crash within the minute
 #               ends the supervisor by SIGSEGV; then SIGTERM to a new supervisor saves and both
 #               exit 0, SIGKILL to one makes its browser quit by itself, and a normal quit's
@@ -2167,20 +2168,34 @@ PY
 
 supervisor)
   unset SIG_NO_RESTART
-  # browser [OLD]: the supervisor's one child other than OLD, waited for up to 10 s.
+  # No core dumps here: the kernel keeps a crashed browser until its dump is written (17 s for
+  # this sig on a busy machine, 1 December 2026), and the supervisor starts the next one only
+  # then, so three crashes would not fit the minute this scenario is about.
+  ulimit -c 0
+  # browser [OLD]: the supervisor's one child other than OLD, waited for up to 60 s.
   browser() {
     local pid
-    for _ in $(seq 100); do
+    for _ in $(seq 600); do
       pid=$(pgrep -P "$sig_pid" | grep -vx "${1:-none}" | head -1)
       [[ -n $pid ]] && { echo "$pid"; return; }
       sleep 0.1
     done
   }
+  # ended: waits for the supervisor and sets `code`. One that has not ended in 90 s is killed
+  # with its browser, so a failure here never holds the machine's lock.
+  ended() {
+    ( sleep 90; pkill -KILL -P "$sig_pid"; kill -KILL "$sig_pid" ) 2>/dev/null &
+    local watchdog=$!
+    wait "$sig_pid"; code=$?
+    kill "$watchdog" 2>/dev/null
+  }
   crashes() { wc -l < "$out/state/sighurt/crashes.log" 2>/dev/null || echo 0; }
+  # The kernel's name of a process is its file's, cut to 15 bytes.
+  name=$(basename "${sig_bin:-$tdir/debug/sig-headless-e2e}" | cut -c1-15)
   start_sig demo://pattern demo://animation
   b1=$(browser)
-  check "two processes: sig-supervisor and its browser sig" \
-    "$([[ $(cat /proc/$sig_pid/comm) == sig-supervisor && $(cat /proc/$b1/comm 2>/dev/null) == sig ]]; echo $?)" \
+  check "two processes: sig-supervisor and its browser, named as sig was started" \
+    "$([[ $(cat /proc/$sig_pid/comm) == sig-supervisor && $(cat /proc/$b1/comm 2>/dev/null) == "$name" ]]; echo $?)" \
     "supervisor $sig_pid $(cat /proc/$sig_pid/comm), browser $b1 $(cat /proc/$b1/comm 2>/dev/null)"
   check "SIGUSR1 to the supervisor is the browser's report" "$(diag "0 if len(d['tabs'])==2 else 1")" "$(tabs_now)"
   sleep 10
@@ -2192,6 +2207,8 @@ supervisor)
   check "a new browser, the same two tabs, the first shown" \
     "$(( $([[ -n $b2 ]]; echo $?) + $(diag "0 if len(d['tabs'])==2 and d['active_tab']==1 else 1") ))" "browser $b2; $(tabs_now)"
   check "the notice in the status strip" "$(diag "0 if d['status']=='notice' else 1")" "$(diag "d['status']")"
+  check "the new browser has the browser's name, not the supervisor's" \
+    "$([[ $(cat /proc/$b2/comm 2>/dev/null) == "$name" ]]; echo $?)" "browser $b2 $(cat /proc/$b2/comm 2>/dev/null)"
   check "one record in crashes.log, mode 0600, nothing of a page" \
     "$([[ $(crashes) == 1 && $(stat -c %a "$out/state/sighurt/crashes.log") == 600 ]] && ! grep -q demo "$out/state/sighurt/crashes.log"; echo $?)" \
     "$(cat "$out/state/sighurt/crashes.log" 2>/dev/null)"
@@ -2204,16 +2221,16 @@ supervisor)
     "$(diag "0 if len(d['tabs'])==3 and d['active_tab']==3 and not any(x['role']=='view' for x in t) else 1")" "$(tabs_now)"
   step "the third crash within a minute"
   kill -SEGV "$b3"
-  wait "$sig_pid"; code=$?
+  ended
   check "the supervisor gives up and dies by SIGSEGV" "$([[ $code == $((128 + 11)) && $(crashes) == 3 ]]; echo $?)" \
     "exit $code; $(tail -1 "$out/state/sighurt/crashes.log")"
   check "and says so on stderr" "$(grep -q 'not started again' "$out/sig.log"; echo $?)" "$(grep 'not started again' "$out/sig.log")"
-  check "no browser left" "$([[ -z $(pgrep -x sig -P "$sig_pid") ]] && ! kill -0 "$b3" 2>/dev/null; echo $?)" "browser $b3"
+  check "no browser left" "$([[ -z $(pgrep -P "$sig_pid") ]] && ! kill -0 "$b3" 2>/dev/null; echo $?)" "browser $b3"
 
   start_sig demo://pattern
   b=$(browser)
   kill -TERM "$sig_pid"
-  wait "$sig_pid"; code=$?
+  ended
   check "SIGTERM to the supervisor: the browser saves, both exit 0" \
     "$([[ $code == 0 ]] && ! kill -0 "$b" 2>/dev/null && grep -q 'demo://pattern' "$out/state/sighurt/session.toml"; echo $?)" "exit $code"
 
@@ -2227,7 +2244,7 @@ supervisor)
 
   start_sig demo://pattern
   key -M ctrl q -m ctrl
-  wait "$sig_pid"; code=$?
+  ended
   check "a normal quit: the exit code passes through" "$([[ $code == 0 ]]; echo $?)" "exit $code"
   ;;
 
