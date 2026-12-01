@@ -57,17 +57,16 @@
 //!
 //! Downloads (`crate::download`; Servo 0.7 has none): a top-level document that is Servo's
 //! synthesized "Unknown content type" page (checked at `HeadParsed`, at `Complete` and at a
-//! commit, acted on once per document) becomes `Service::Download` of its address, and, once the
+//! commit, acted on once per document, which the check marks; a top-level attachment is made
+//! one by the vendored servo-script) becomes `Service::Download` of its address, and, once the
 //! browser accepts, the tab goes back to the page before it. A user script installed with the
 //! view's user content sees `a[download]` clicks and script-made saves (detached anchors,
 //! `dispatchEvent`) and queues them in the page; its `console.debug` hint makes the runtime take
 //! the queue and ask `Service::Download` for each item (an address of the document's origin, or
 //! the bytes of a blob or data URL). The browser's own fetch asks [`EngineRuntime::cookie_jar`],
 //! which sends each request to the owner thread (answered by `pump` with Servo's cookies for
-//! that address, `HttpOnly` ones included). What remains: a displayable
-//! `Content-Disposition: attachment` is shown, not downloaded; unknown content in a frame
-//! other than the top-level document is not noticed; the browser fetches an unknown-content
-//! address a second time.
+//! that address, `HttpOnly` ones included). What remains: an attachment or unknown content in
+//! a frame stays in the frame; the browser fetches an unknown-content address a second time.
 //!
 //! Servo keeps its profile (cookies, local storage, HSTS) in the directory the executable
 //! passes. HTTP authentication stays in memory and is never written. This runtime holds

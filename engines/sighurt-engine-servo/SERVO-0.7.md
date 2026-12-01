@@ -68,9 +68,13 @@ can show is marked as not measured.
 ## What broke, or stayed missing
 
 - **No downloads.** Unknown content commits a synthesized document (`Unknown content type
-  (<mime>).`, opaque origin) and tells the embedder nothing; `Content-Disposition: attachment`
-  is ignored; `<a download>` just follows the link. The adapter works around the first and the
-  last with scripts (`src/download.rs`); the second needs a Servo patch.
+  (<mime>).`, opaque origin: `window.origin` is `"null"`, but `location.origin` is still the
+  URL's) and tells the embedder nothing, and reports no `LoadStatus::Started` for it when a link
+  opened it; `Content-Disposition: attachment` is ignored; `<a download>` just follows the link.
+  User scripts run in top-level documents only, not in frames. The adapter works around the
+  first and the last with scripts (`src/download.rs`, `src/download-hook.js`); the second with a
+  patch of the vendored servo-script that makes a top-level attachment unknown content
+  (`third_party/servo-script/SIGHURT-PATCH.md`).
 - `WebView::set_throttled`, `focus` and `blur` are gone. Call sites are `hide` / `show` and
   `set_focused`. `MouseButton::Left` / `Middle` / `Right` are `Primary` / `Auxiliary` /
   `Secondary` (`None` is a hidden extra variant). `keyboard-types` is still 0.8.

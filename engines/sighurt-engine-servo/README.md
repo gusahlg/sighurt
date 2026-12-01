@@ -129,18 +129,26 @@ Servo 0.7 has no download API, so the adapter notices them itself (`src/download
 the browser for `Service::Download`:
 
 - A navigation to content Servo can't show (zip, PDF, ...) commits Servo's synthesized
-  "Unknown content type" document. The adapter recognises it, asks the browser to fetch the
-  address, and goes back to the page the user was on once the browser accepts.
-- `<a download>` clicks (same-origin addresses, `blob:` and `data:` URLs), and the
+  "Unknown content type" document. The adapter recognises it (its opaque origin, its address
+  and Servo's message; once per document, which the check marks), asks the browser to fetch
+  the address, and goes back to the page the user was on once the browser accepts.
+- A top-level response with `Content-Disposition: attachment` of a type Servo shows (text, CSV,
+  JSON, HTML, an image) is given `application/octet-stream` by the vendored servo-script
+  (`third_party/servo-script/SIGHURT-PATCH.md`), so it becomes that same document and the same
+  download.
+- `<a download>` clicks (addresses of the page's origin, `blob:` and `data:` URLs), and the
   script-made saves web apps use (a detached anchor's `click()` or `dispatchEvent`), are seen by
-  a small user script that queues them in the page. Bytes of a blob are read in the page (up to
-  64 MiB); a same-origin address is fetched by the browser.
+  a small user script that queues them in the page. Servo 0.7 runs user scripts in top-level
+  documents only; the script installs itself in each frame of the page's origin as it loads.
+  Bytes of a blob are read in the page (up to 64 MiB); an address is fetched by the browser,
+  and the adapter drops one that is not of the document's origin.
 - The browser's fetch asks the runtime's cookie jar, which answers with Servo's own cookies for
   each address, `HttpOnly` ones included.
 
-Not done: a displayable `Content-Disposition: attachment` (text, JSON, images, HTML) is shown,
-because Servo 0.7 ignores the header and the adapter can't see response headers (it needs a
-Servo patch); unknown content in a frame other than the top-level document is not noticed.
+Not done: an attachment or unknown content in a frame stays in the frame; `<a download>` in a
+frame of another origin is a navigation of that frame. The first two cases ask the server
+twice (Servo's load, then the browser's fetch): a one-time link or a POST form's answer is not
+saved that way.
 
 ## Tests
 

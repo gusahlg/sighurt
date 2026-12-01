@@ -56,7 +56,9 @@
 //! that finds it locked, or no directory, gets an ephemeral session. A persistent session
 //! stores non-session cookies in `{profile}/cookies.sqlite`, accepts no third-party cookies
 //! and keeps HTTP credentials in memory. [`WpeConfig::user_agent`] replaces WebKit's user
-//! agent in every view's settings.
+//! agent in every view's settings. The browser's own fetches (`page.save`) ask
+//! [`EngineRuntime::cookie_jar`], which `pump` answers from the session's cookie manager
+//! ([`crate::cookies`]); before the first view there is no session, and no cookie.
 //!
 //! [`EngineRuntime::shutdown`] closes every view (WebKit's view, its buffers and our
 //! `wl_buffer`s, our surface proxy and SHM buffers, then the lease), lets GLib finish WebKit's

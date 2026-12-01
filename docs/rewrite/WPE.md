@@ -774,10 +774,15 @@ when dropped, which also happens when a new document commits):
 - Downloads: a response WebKit can't show (WebKit's default ignores it) or an attachment becomes
   WebKit's download. At `decide-destination` the engine answers true and sets none, so WebKit
   waits, and asks the browser as `Download { Engine(url), suggested_name }`; the browser answers
-  with an empty file of its own (`Destination`), the engine reserves `<file>.wkdownload` with
-  `create_new` (a file of that name in the way ends the download with a message, so nothing of
-  the user's is overwritten), sets `allow-overwrite` and the destination, and WebKit's network
-  process transfers into it. Progress (`received-data`, at most four a second) and the end
+  with an empty file of its own (`Destination`), the engine checks that no `<file>.wkdownload`
+  exists (a file of that name in the way ends the download with a message, so nothing of the
+  user's is replaced) and does not make it, sets `allow-overwrite` and the destination, and
+  WebKit's network process transfers into it: an http download into `<file>.wkdownload`, which
+  it moves over the file when complete, a blob or data download into the file. WebKit opens the
+  intermediate file with `g_file_replace` and a backup, so an existing one (the engine used to
+  reserve it) left `<file>.wkdownload~` beside every download and, after a cancel, GLib's
+  `.goutputstream-XXXXXX` (`engines.sh downloads`, 1 December 2026); not making it leaves only
+  the finished files. Progress (`received-data`, at most four a second) and the end
   (`failed`, `finished`) are `DownloadProgress` and `DownloadEnded`; `cancel_download` is
   `webkit_download_cancel`. Any other answer, a closed view or a new document while it waits, and
   the shutdown cancel it. A transfer under way outlives its view; the shutdown cancels it and
@@ -1034,8 +1039,10 @@ whole of `engines.sh`, 217 checks, passes with them):
 4. **Downloads**: WebKit transfers them itself, with its cookies, referrer and authentication, into
    the browser's file. A transfer is not resumed after a failure or a restart, and the
    `<file>.wkdownload` intermediate file is WebKit's (moved over the file when complete, removed
-   by the engine when not). A download from a view that has no document yet can't be asked for
-   (as for every engine).
+   by WebKit and the engine when not; a cancel leaves nothing, `engines.sh downloads`). A
+   download from a view that has no document yet can't be asked for (as for every engine).
+   The browser's own fetches (`page.save`) ask WebKit's cookie manager for each request
+   (`cookies.rs`, `webkit_cookie_manager_get_cookies`, `HttpOnly` cookies included).
 5. **Media**: `file:` videos don't play (WebKit's sandboxed web process reads them itself and
    sees no files outside its sandbox; pages and images load through the network process and
    work); no media without an audio server. Camera and microphone requests are mapped but

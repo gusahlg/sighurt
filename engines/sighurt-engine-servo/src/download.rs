@@ -14,12 +14,15 @@
 //!   origin, at the navigated URL. [`UNKNOWN_CHECK`] recognises it and answers its address; the
 //!   browser fetches that address itself (a second request, with Servo's cookies) and names the
 //!   file from `Content-Disposition` or the URL. Once the browser accepts, the tab goes back to
-//!   the page the user was on.
+//!   the page the user was on. A top-level attachment of a type Servo shows becomes this case
+//!   through the vendored servo-script (`third_party/servo-script/SIGHURT-PATCH.md`).
 //! - **`a[download]`.** The user script takes a click on an `<a>`/`<area>` with `download`
 //!   whose address is a blob, a data URL or of the document's origin, and queues the address
 //!   (http, https) or the bytes (blob, data; base64, at most 64 MiB). It then emits
 //!   `console.debug` with [`MARKER`]; the delegate turns that into a note, and the runtime
-//!   takes the queue ([`TAKE`]) from the document.
+//!   takes the queue ([`TAKE`]) from the document and drops an address of another origin
+//!   ([`same_origin`]). Servo 0.7 runs user scripts in top-level documents only: the script
+//!   installs itself in each frame of the top's origin as it loads, into the top's queue.
 //! - **Script-made saves** (`a.click()` on a detached anchor with a blob URL, FileSaver.js's
 //!   `dispatchEvent`): the same script wraps those calls.
 //!
@@ -29,8 +32,8 @@
 //! power it lacks; the core still decides each request (activation, throttling). Items a page
 //! forges are bounded here ([`MAX_ITEMS`], [`MAX_ITEM`], [`MAX_TOTAL`]).
 //!
-//! Not covered: a displayable `Content-Disposition: attachment` (Servo ignores the header and
-//! shows the page), and unknown content in a frame other than the top-level document.
+//! Not covered: an attachment or unknown content in a frame (it stays in the frame), and
+//! `a[download]` in a frame of another origin.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Mutex;
