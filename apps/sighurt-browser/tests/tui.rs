@@ -4059,3 +4059,552 @@ fn signals_end_sig_and_the_shell_sig_terminal_runs() {
         }
     }
 }
+
+// ── Link hints (docs/rewrite/hints-2026-11-29.md) ─────────────────────────────────────────
+
+/// What the fake terminal's screen shows after `sig`'s writes: the cursor moves, the colours
+/// and the text of the sequences the cell grid writes, enough to say which cell holds what in
+/// which background. Pictures (kitty's APC, sixel's DCS) and every other sequence change
+/// nothing here. 0-based rows and columns, 80×24.
+struct Screen {
+    cells: Vec<(char, Option<u16>)>,
+}
+
+/// The background the hint labels are drawn in (`sighurt_tui::hints`: black on yellow).
+const LABEL_BG: u16 = 226;
+const SCREEN_COLS: usize = 80;
+const SCREEN_ROWS: usize = 24;
+/// The kitty z-index that puts the page's picture below cell backgrounds.
+const BELOW_BACKGROUNDS: &[u8] = b"z=-1073741825";
+
+impl Screen {
+    fn replay(bytes: &[u8]) -> Self {
+        let text: Vec<char> = String::from_utf8_lossy(bytes).chars().collect();
+        let mut screen = Screen {
+            cells: vec![(' ', None); SCREEN_COLS * SCREEN_ROWS],
+        };
+        let (mut row, mut col, mut saved) = (0usize, 0usize, (0usize, 0usize));
+        let mut bg: Option<u16> = None;
+        let mut i = 0;
+        while i < text.len() {
+            let ch = text[i];
+            i += 1;
+            match ch {
+                '\x1b' => {
+                    let Some(&next) = text.get(i) else { break };
+                    i += 1;
+                    match next {
+                        '[' => {
+                            let start = i;
+                            while i < text.len() && !('\x40'..='\x7e').contains(&text[i]) {
+                                i += 1;
+                            }
+                            let Some(&last) = text.get(i) else { break };
+                            let params: String = text[start..i].iter().collect();
+                            i += 1;
+                            if params.starts_with(['?', '>', '<', '=']) {
+                                continue;
+                            }
+                            let numbers: Vec<usize> =
+                                params.split(';').map(|p| p.parse().unwrap_or(0)).collect();
+                            let n = |k: usize, default: usize| match numbers.get(k) {
+                                Some(&0) | None => default,
+                                Some(&v) => v,
+                            };
+                            match last {
+                                'H' | 'f' => {
+                                    row = (n(0, 1) - 1).min(SCREEN_ROWS - 1);
+                                    col = (n(1, 1) - 1).min(SCREEN_COLS - 1);
+                                }
+                                'C' => col = (col + n(0, 1)).min(SCREEN_COLS - 1),
+                                'D' => col = col.saturating_sub(n(0, 1)),
+                                'G' => col = (n(0, 1) - 1).min(SCREEN_COLS - 1),
+                                'A' => row = row.saturating_sub(n(0, 1)),
+                                'B' => row = (row + n(0, 1)).min(SCREEN_ROWS - 1),
+                                's' if params.is_empty() => saved = (row, col),
+                                'u' if params.is_empty() => (row, col) = saved,
+                                'J' => {
+                                    let from = if numbers[0] == 2 {
+                                        0
+                                    } else {
+                                        row * SCREEN_COLS + col
+                                    };
+                                    for cell in &mut screen.cells[from..] {
+                                        *cell = (' ', None);
+                                    }
+                                }
+                                'K' => {
+                                    let (from, to) = match numbers[0] {
+                                        2 => (row * SCREEN_COLS, (row + 1) * SCREEN_COLS),
+                                        _ => (row * SCREEN_COLS + col, (row + 1) * SCREEN_COLS),
+                                    };
+                                    for cell in &mut screen.cells[from..to] {
+                                        *cell = (' ', None);
+                                    }
+                                }
+                                'm' => {
+                                    let mut k = 0;
+                                    let parts: Vec<&str> = params.split(';').collect();
+                                    while k < parts.len() {
+                                        match parts[k] {
+                                            "" | "0" | "49" => bg = None,
+                                            "48" if parts.get(k + 1) == Some(&"5") => {
+                                                bg = parts.get(k + 2).and_then(|p| p.parse().ok());
+                                                k += 2;
+                                            }
+                                            "48" => {
+                                                bg = Some(1000);
+                                                k += 4;
+                                            }
+                                            "38" if parts.get(k + 1) == Some(&"5") => k += 2,
+                                            "38" => k += 4,
+                                            p => {
+                                                if let Ok(v @ 40..=47) = p.parse::<u16>() {
+                                                    bg = Some(v - 40);
+                                                }
+                                            }
+                                        }
+                                        k += 1;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        '_' | 'P' | ']' | '^' => {
+                            // A string: a picture or an OSC, up to BEL or ST.
+                            while i < text.len()
+                                && text[i] != '\x07'
+                                && !(text[i] == '\x1b' && text.get(i + 1) == Some(&'\\'))
+                            {
+                                i += 1;
+                            }
+                            i += if text.get(i) == Some(&'\x07') { 1 } else { 2 };
+                        }
+                        '7' => saved = (row, col),
+                        '8' => (row, col) = saved,
+                        _ => {}
+                    }
+                }
+                '\r' => col = 0,
+                '\n' => row = (row + 1).min(SCREEN_ROWS - 1),
+                '\x08' => col = col.saturating_sub(1),
+                c if c >= ' ' => {
+                    if col < SCREEN_COLS {
+                        screen.cells[row * SCREEN_COLS + col] = (c, bg);
+                        col += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        screen
+    }
+
+    fn line(&self, row: usize) -> String {
+        self.cells[row * SCREEN_COLS..(row + 1) * SCREEN_COLS]
+            .iter()
+            .map(|(c, _)| *c)
+            .collect()
+    }
+
+    fn dump(&self) -> String {
+        (0..SCREEN_ROWS)
+            .map(|row| {
+                let line: String = (0..SCREEN_COLS)
+                    .map(|col| match self.cells[row * SCREEN_COLS + col] {
+                        (c, Some(LABEL_BG)) => c.to_ascii_uppercase(),
+                        (c, _) => c,
+                    })
+                    .collect();
+                format!("{row:2} |{line}|")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Where `text` starts (row, column), the first row from the top.
+    fn find(&self, text: &str) -> Option<(usize, usize)> {
+        (0..SCREEN_ROWS).find_map(|row| self.line(row).find(text).map(|col| (row, col)))
+    }
+
+    /// The labels on the screen below its first row: each run of cells in the label
+    /// background as (row, column, text), in reading order.
+    fn badges(&self) -> Vec<(usize, usize, String)> {
+        let mut out: Vec<(usize, usize, String)> = Vec::new();
+        for row in 1..SCREEN_ROWS {
+            let mut run: Option<(usize, String)> = None;
+            for col in 0..SCREEN_COLS {
+                match (self.cells[row * SCREEN_COLS + col], run.as_mut()) {
+                    ((c, Some(LABEL_BG)), Some((_, text))) => text.push(c),
+                    ((c, Some(LABEL_BG)), None) => run = Some((col, c.to_string())),
+                    (_, _) => {
+                        if let Some((start, text)) = run.take() {
+                            out.push((row, start, text));
+                        }
+                    }
+                }
+            }
+            if let Some((start, text)) = run.take() {
+                out.push((row, start, text));
+            }
+        }
+        out
+    }
+
+    /// The labels shown, in alphabetical order (reading order is not document order when
+    /// targets sit side by side).
+    fn labels(&self) -> Vec<String> {
+        let mut labels: Vec<String> = self.badges().into_iter().map(|(.., text)| text).collect();
+        labels.sort();
+        labels
+    }
+}
+
+/// The `demo://hints` labels with the home row's alphabet `asdfghjkl`: eight targets, one key each, in
+/// document order (101 to 108): `f` is the button (104), `h` the field.
+const EIGHT_LABELS: [&str; 8] = ["a", "s", "d", "f", "g", "h", "j", "k"];
+/// The same, alphabetically (what [`Screen::labels`] gives).
+const SORTED_LABELS: [&str; 8] = ["a", "d", "f", "g", "h", "j", "k", "s"];
+
+impl Terminal {
+    /// Reads what `sig` writes until the screen they make satisfies `done`, for `timeout`.
+    /// Returns the screen, and whether it does.
+    fn screen_until(
+        &mut self,
+        timeout: Duration,
+        done: impl Fn(&Screen) -> bool,
+    ) -> (Screen, bool) {
+        let start = Instant::now();
+        loop {
+            self.wait(self.got.len(), Duration::from_millis(50), |_| false);
+            let screen = Screen::replay(&self.got);
+            if done(&screen) {
+                return (screen, true);
+            }
+            if start.elapsed() > timeout {
+                return (screen, false);
+            }
+        }
+    }
+
+    /// The text of the saved session, once `sig` has exited.
+    fn saved_session(&self) -> String {
+        fs::read_to_string(self.dir.join("state/sighurt/session.toml")).unwrap_or_default()
+    }
+}
+
+/// The labels of `demo://hints` in graphics mode sit at the cells under each target's top-left
+/// corner: the page's rows start at row 1, its 800×440 pixels are 80×22 cells.
+fn assert_graphics_label_cells(screen: &Screen, context: &str) {
+    let badges = screen.badges();
+    assert_eq!(
+        screen.labels(),
+        SORTED_LABELS,
+        "{context}\n{}",
+        screen.dump()
+    );
+    // (column, row from the page's first row) of nodes 101 to 108: x / 10, y / 20.
+    let cells = [
+        (4, 2),
+        (4, 4),
+        (4, 7),
+        (24, 2),
+        (24, 4),
+        (24, 7),
+        (26, 9),
+        (4, 21),
+    ];
+    let mut want: Vec<(usize, usize, &str)> = cells
+        .iter()
+        .zip(EIGHT_LABELS)
+        .map(|(&(col, row), label)| (row + 1, col, label))
+        .collect();
+    want.sort_by_key(|&(row, col, _)| (row, col));
+    let got: Vec<(usize, usize, &str)> = badges
+        .iter()
+        .map(|(r, c, t)| (*r, *c, t.as_str()))
+        .collect();
+    // Reading order puts 104 (row 3, column 24) before 102 (row 5): the labels are in
+    // document order, and the cells are where their rectangles are.
+    let mut by_label = got.clone();
+    by_label.sort_by_key(|&(.., t)| t);
+    let mut want_by_label = want.clone();
+    want_by_label.sort_by_key(|&(.., t)| t);
+    assert_eq!(by_label, want_by_label, "{context}\n{}", screen.dump());
+}
+
+/// Text mode: `f` labels the page's links and controls at their first cells, a typo is
+/// ignored, the label of the button presses it, `F` opens a link in a new tab, `y l` copies
+/// one's address (OSC 52), and Escape takes the labels away and gives nothing to the page.
+#[test]
+fn text_mode_hints_label_the_cells_of_the_links_and_typing_a_label_acts() {
+    let mut term = Terminal::start_in("hints-text", &["demo://hints"], REPLIES, "mode = \"text\"");
+    let (plain, shown) = term.screen_until(Duration::from_secs(15), |s| {
+        s.find("Pattern link").is_some() && s.find("Below").is_some()
+    });
+    assert!(shown, "no page text\n{}\n{}", plain.dump(), term.context());
+    assert!(
+        plain.badges().is_empty(),
+        "labels with no hint mode\n{}",
+        plain.dump()
+    );
+    assert!(
+        images(&term.got).is_empty(),
+        "text mode sent an image\n{}",
+        term.context()
+    );
+    let first_of = |name: &str| plain.find(name).unwrap_or_else(|| panic!("no {name}"));
+
+    term.type_bytes(b"f");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels() == SORTED_LABELS);
+    assert!(
+        ok,
+        "f did not label the eight targets\n{}\n{}",
+        on.dump(),
+        term.context()
+    );
+    assert!(
+        has(&term.got, b"48;5;226"),
+        "no yellow background written\n{}",
+        term.context()
+    );
+    let badges = on.badges();
+    // One paragraph a line: the labels go down the page, and cover the first cells of the three
+    // links' texts.
+    assert!(badges.windows(2).all(|w| w[0].0 < w[1].0), "{}", on.dump());
+    for (badge, name) in badges
+        .iter()
+        .zip(["Pattern link", "Animation link", "Help link"])
+    {
+        assert_eq!((badge.0, badge.1), first_of(name), "{name}\n{}", on.dump());
+    }
+    // The text under a label is the link's: what the label does not cover is still there.
+    assert!(on.find("ttern link").is_some(), "{}", on.dump());
+
+    // A letter no label has changes nothing: the labels stay.
+    term.type_bytes(b"z");
+    let (still, _) = term.screen_until(Duration::from_millis(600), |_| false);
+    assert_eq!(
+        still.labels(),
+        SORTED_LABELS,
+        "a typo threw the labels away\n{}",
+        still.dump()
+    );
+
+    // `f` is the button's: pressed once, hint mode over, the heading counts it.
+    term.type_bytes(b"f");
+    let (done, ok) = term.screen_until(Duration::from_secs(10), |s| {
+        s.badges().is_empty() && s.find("pressed 1, unchecked").is_some()
+    });
+    assert!(
+        ok,
+        "the button was not pressed or the labels stayed\n{}\n{}",
+        done.dump(),
+        term.context()
+    );
+    assert_eq!(term.tabs(), (1, 1), "{}", term.context());
+
+    // Escape: the labels go, and the page is given nothing.
+    term.type_bytes(b"f");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels() == SORTED_LABELS);
+    assert!(ok, "second f\n{}\n{}", on.dump(), term.context());
+    term.type_bytes(b"\x1b");
+    let (off, ok) = term.screen_until(Duration::from_secs(10), |s| {
+        s.badges().is_empty() && s.find("Pattern link").is_some()
+    });
+    assert!(
+        ok,
+        "Escape left labels or the text under them\n{}\n{}",
+        off.dump(),
+        term.context()
+    );
+    let (after, _) = term.screen_until(Duration::from_millis(800), |_| false);
+    assert!(
+        after.badges().is_empty() && after.find("pressed 1, unchecked").is_some(),
+        "Escape pressed something or left labels\n{}",
+        after.dump()
+    );
+
+    // `y l` and a copies the first link's address.
+    let since = term.got.len();
+    term.type_bytes(b"yl");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| {
+        s.labels().len() == 5 || s.labels().len() == 6
+    });
+    // Copy labels only the links: 101, 102, 103, 107 and 108 (five).
+    assert!(
+        ok && on.labels() == ["a", "d", "f", "g", "s"],
+        "y l\n{}\n{}",
+        on.dump(),
+        term.context()
+    );
+    term.type_bytes(b"a");
+    let copied = term.wait(since, Duration::from_secs(10), |got| {
+        has(got, &osc52(b"demo:pattern"))
+    });
+    assert!(copied, "no OSC 52 of demo:pattern\n{}", term.context());
+
+    // `F` and the first link's label: a new tab on the page.
+    term.type_bytes(b"F");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels().len() == 5);
+    assert!(ok, "F\n{}\n{}", on.dump(), term.context());
+    term.type_bytes(b"a");
+    let opened = term.report_until(|json| json.contains("\"active_tab\":2"));
+    assert!(
+        opened.contains("\"active_tab\":2"),
+        "no new tab\n{opened}\n{}",
+        term.context()
+    );
+    assert_eq!(term.tabs(), (2, 2), "{}", term.context());
+    let (tab, ok) = term.screen_until(Duration::from_secs(10), |s| s.badges().is_empty());
+    assert!(ok, "labels in the new tab\n{}", tab.dump());
+
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+    term.assert_restored();
+}
+
+/// Graphics mode with kitty: `f` writes the labels over the picture's cells and sends the
+/// picture again below cell backgrounds (`z=-1073741825`), typing a label acts, and the end of
+/// hint mode (Escape, or a pick) sends the picture again without a z-index.
+#[test]
+fn kitty_hints_put_the_picture_below_the_label_cells_and_restore_it() {
+    let mut term = Terminal::start("hints-kitty", &["demo://hints"]);
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "no picture\n{}", term.context());
+    let plain = |got: &[u8]| {
+        kitty_placements(got)
+            .iter()
+            .any(|(control, _)| !has(control, b"z="))
+    };
+    assert!(
+        plain(&term.got),
+        "the first picture has a z-index\n{}",
+        term.context()
+    );
+    assert!(Screen::replay(&term.got).badges().is_empty());
+
+    let since = term.got.len();
+    term.type_bytes(b"f");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels() == SORTED_LABELS);
+    assert!(ok, "f\n{}\n{}", on.dump(), term.context());
+    assert_graphics_label_cells(&on, "kitty, f");
+    let below = term.wait(since, Duration::from_secs(10), |got| {
+        kitty_placements(got)
+            .iter()
+            .any(|(control, _)| has(control, BELOW_BACKGROUNDS))
+    });
+    assert!(
+        below,
+        "the picture was not sent again below the backgrounds\n{}",
+        term.context()
+    );
+
+    // Escape: no labels, and the picture sent again without z.
+    let since = term.got.len();
+    term.type_bytes(b"\x1b");
+    let (off, ok) = term.screen_until(Duration::from_secs(10), |s| s.badges().is_empty());
+    assert!(ok, "Escape left labels\n{}\n{}", off.dump(), term.context());
+    let restored = term.wait(since, Duration::from_secs(10), plain);
+    assert!(
+        restored,
+        "the picture was not sent again as it was\n{}",
+        term.context()
+    );
+    assert!(
+        !kitty_placements(&term.got[since..])
+            .iter()
+            .any(|(c, _)| has(c, BELOW_BACKGROUNDS)),
+        "a picture below the backgrounds after Escape\n{}",
+        term.context()
+    );
+
+    // A pick ends it the same way and acts: the button is `f`.
+    term.type_bytes(b"f");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels() == SORTED_LABELS);
+    assert!(ok, "second f\n{}\n{}", on.dump(), term.context());
+    let since = term.got.len();
+    term.type_bytes(b"f");
+    let (off, ok) = term.screen_until(Duration::from_secs(10), |s| s.badges().is_empty());
+    assert!(
+        ok,
+        "the pick left labels\n{}\n{}",
+        off.dump(),
+        term.context()
+    );
+    assert!(
+        term.wait(since, Duration::from_secs(10), plain),
+        "{}",
+        term.context()
+    );
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+    term.assert_restored();
+    let session = term.saved_session();
+    assert!(
+        session.contains("Hints: pressed 1, unchecked"),
+        "the button was not pressed once: {session}\n{}",
+        term.context()
+    );
+}
+
+/// Graphics mode with sixel: the labels are cells over the picture, and when hint mode ends
+/// the picture is sent again (the cells written over it would stay otherwise).
+#[test]
+fn sixel_hints_write_label_cells_and_send_the_picture_again_at_the_end() {
+    let mut term = Terminal::start_with("hints-sixel", &["demo://hints"], SIXEL_REPLIES);
+    let shown = term.wait(0, Duration::from_secs(15), sixel_image);
+    assert!(shown, "no sixel\n{}", term.context());
+    assert!(Screen::replay(&term.got).badges().is_empty());
+
+    term.type_bytes(b"f");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels() == SORTED_LABELS);
+    assert!(ok, "f\n{}\n{}", on.dump(), term.context());
+    assert_graphics_label_cells(&on, "sixel, f");
+    assert!(
+        !has(&term.got, b"_Ga=T"),
+        "a kitty image\n{}",
+        term.context()
+    );
+
+    let since = term.got.len();
+    term.type_bytes(b"\x1b");
+    let (off, ok) = term.screen_until(Duration::from_secs(10), |s| s.badges().is_empty());
+    assert!(ok, "Escape left labels\n{}\n{}", off.dump(), term.context());
+    let again = term.wait(since, Duration::from_secs(10), sixel_image);
+    assert!(
+        again,
+        "no sixel after Escape: the cells stay over the picture\n{}",
+        term.context()
+    );
+
+    // A label typed in graphics mode acts there too.
+    term.type_bytes(b"f");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels() == SORTED_LABELS);
+    assert!(ok, "second f\n{}\n{}", on.dump(), term.context());
+    let since = term.got.len();
+    term.type_bytes(b"f");
+    let (off, ok) = term.screen_until(Duration::from_secs(10), |s| s.badges().is_empty());
+    assert!(
+        ok,
+        "the pick left labels\n{}\n{}",
+        off.dump(),
+        term.context()
+    );
+    assert!(
+        term.wait(since, Duration::from_secs(10), sixel_image),
+        "{}",
+        term.context()
+    );
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+    let session = term.saved_session();
+    assert!(
+        session.contains("Hints: pressed 1, unchecked"),
+        "{session}\n{}",
+        term.context()
+    );
+    term.assert_restored();
+}

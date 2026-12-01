@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>hints</title>
+<!-- Link hints (engines.sh hints). Five targets in document order, so with the alphabet
+     asdfghjkl: a, s, d the three links, f the field, g the link in the same-origin frame
+     (page.hint tab and copy label only links: a, s, d, f). What a target receives is a request
+     the server logs: /hinted/<what>. -->
+<body style="font: 20px sans-serif; margin: 24px; background: #fff">
+<p><a id="follow" href="/hinted/followed">Follow this link</a></p>
+<p><a id="tab" href="/hinted/tab">Open this one in a tab</a></p>
+<p><a id="copy" href="/hinted/copied">Copy this one's address</a></p>
+<p><input id="field" style="font: 20px sans-serif; width: 300px"
+  onfocus="fetch('/hinted/focused')"
+  oninput="fetch('/hinted/typed/' + encodeURIComponent(this.value))"></p>
+<iframe src="/hints-frame.html" style="width: 400px; height: 120px; border: 4px solid #888"></iframe>
+</body>
