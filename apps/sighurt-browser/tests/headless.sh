@@ -82,6 +82,14 @@
 #               page; an editor that ends with nothing else due (its tab closed from another)
 #               has the linked file read again with no input; with [pages.config] enabled = false or no editor found, the page says so
 #               and nothing starts; nvim, if on PATH, writes the file with o, Escape and :wq
+#   ask, ask-line  the prompt (docs/rewrite/prompt-2026-11-29.md) in the standard and the line
+#               chrome, with demo:ask-* pages whose answer is their title (read from the session
+#               file): confirm (Enter, Down Enter, Escape), prompt (typed text over the default),
+#               alert, select (filter, Down, Enter; a click in the page cancels), credentials (user
+#               and password, the password's length only), permission (starts on Refuse), the loop
+#               guard (the fourth alert is dismissed, with a notice), a question asked while the
+#               tab is away (dismissed), and tab.pick (b, type, Enter); screenshots of an open
+#               confirm and select
 #   renderers   the chrome's renderers in a GPU compositor (--renderer gles2): the same steps
 #               (tab churn that hides the page surface right after a frame, a resize storm, a
 #               zero-height window and back, scale 1.5, a storm of scales (1.25, 2, 1.75, 1.33)
@@ -105,7 +113,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: headless.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example settings history fullscreen pages home config-page terminal-page renderers)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example settings history fullscreen pages home config-page terminal-page ask ask-line renderers)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (with other features); this link keeps the binary these
   # runs use. It is made under the same hold of the machine's lock as the build, so no other
@@ -114,7 +122,7 @@ if [[ ${1:-} != --inside ]]; then
   link="ln -f $tdir/debug/sig $tdir/debug/sig-headless-e2e"
   if [[ $build == 1 ]]; then
     SIG_WHAT="build sig (demo engine) for headless tests" tools/heavy bash -c \
-      "cargo build -p sighurt-browser --no-default-features --features engine-demo,engine-wasm,render-wgpu,render-vulkan \
+      "cargo build -p sighurt-browser --no-default-features --features engine-demo,engine-wasm,render-wgpu,render-vulkan,chrome-line \
        --bins --example virtual-pointer && $link" || exit 1
   else
     $link || exit 1
@@ -904,6 +912,174 @@ CONF
   check "ctrl-q exits cleanly" "$code" "exit code $code"
   ;;
 
+ask|ask-line)
+  chrome=standard
+  [[ $scenario == ask-line ]] && chrome=line
+  cat > "$out/config/sighurt/config.toml" <<CONF
+version = 1
+[engines]
+default = "demo"
+[routing.demo]
+schemes = ["demo"]
+[ui]
+chrome = "$chrome"
+CONF
+  session=$out/state/sighurt/session.toml
+  # title_is TITLE: whether the shown tab's current page has that title in the session file
+  # (older pages of the tab have theirs too), waiting up to 6 s.
+  title_is() {
+    local want=${1//\'/\\\'} reply
+    for _ in $(seq 60); do
+      reply=$(python3 apps/sighurt-browser/tests/probe.py session "$session" \
+        "seg(s['active'] + 1).get('title') == '$want'" 2>/dev/null)
+      [[ $reply == 0* ]] && { echo 0; return; }
+      sleep 0.1
+    done
+    echo 1
+  }
+  shown_titles() { grep -o 'title = ".*"' "$session" 2>/dev/null | tr '\n' ' '; }
+  prompt_open() { diag "0 if [x for x in t if x['role']=='prompt' and x['mapped']] else 1"; }
+  # open_page URL: the command line, into the shown tab: a new document with its own title.
+  open_page() {
+    key :
+    key "page.open $1"
+    key -k Return
+    sleep 0.7
+  }
+  # ask URL: opens the page and clicks it, which makes it ask.
+  ask() {
+    open_page "$1"
+    click 640 400
+    sleep 0.6
+  }
+  # A title change alone does not save the session: selecting the one tab does, so the file
+  # holds the page's title before it is read.
+  answer() {
+    key :
+    key "tab.select 1"
+    key -k Return
+    check "$1" "$(title_is "$2")" "$2; titles: $(shown_titles)"
+  }
+
+  start_sig demo://pattern
+  step "confirm: Enter"
+  ask demo://ask-confirm
+  check "a prompt surface is mapped for the confirm" "$(prompt_open)" "$(diag "[(x['role'], x['mapped'], x['width'], x['height']) for x in t if x['role'] not in ('view', 'retiring')]")"
+  shot 01-confirm-open
+  key -k Return
+  answer "confirm: Enter answers yes" "answer: yes"
+  check "the prompt is gone" "$([[ $(prompt_open) == 1 ]]; echo $?)" "no prompt surface mapped"
+  step "confirm: Down, Enter"
+  ask demo://ask-confirm
+  key -k Down
+  key -k Return
+  answer "confirm: Down then Enter answers no" "answer: no"
+  step "confirm: Escape (after a yes the title must change: reopen)"
+  ask demo://ask-confirm
+  key -k Return
+  answer "confirm precondition: yes" "answer: yes"
+  ask demo://ask-confirm
+  key -k Escape
+  answer "confirm: Escape answers no" "answer: no"
+
+  step "prompt: type Bo over Ann"
+  ask demo://ask-prompt
+  shot 02-prompt-open
+  key 'Bo'
+  key -k Return
+  answer "prompt: typing replaces the selected default" "answer: text Bo"
+
+  step "alert: Enter"
+  ask demo://ask-alert
+  key -k Return
+  answer "alert: Enter answers yes" "answer: yes"
+
+  step "select: filter, Down, Enter"
+  ask demo://ask-select
+  shot 03-select-open
+  key 'Option 1'
+  shot 04-select-filtered
+  key -k Down
+  key -k Return
+  answer "select: filtered to Option 1/10/11/12, Down, Enter picks index 9" "answer: choice 9"
+  step "select: a click in the page cancels"
+  ask demo://ask-select
+  click 40 120
+  answer "select: a click in the page cancels it" "answer: cancelled"
+  check "and no prompt is left" "$([[ $(prompt_open) == 1 ]]; echo $?)" "no prompt surface"
+
+  step "credentials: ann, Enter, secret, Enter"
+  ask demo://ask-credentials
+  shot 05-credentials-user
+  key 'ann'
+  key -k Return
+  key 'secret'
+  shot 06-credentials-password
+  key -k Return
+  answer "credentials: user ann, a six-byte password" "answer: credentials ann 6"
+  check "the page's title never holds the password" "$(grep -q secret "$session"; echo $((1 - $?)))" "session file has no 'secret'"
+
+  step "permission: Enter refuses, Up Enter allows"
+  ask demo://ask-permission
+  shot 07-permission-open
+  key -k Return
+  answer "permission: Enter on the first (Refuse) answers denied" "answer: denied"
+  ask demo://ask-permission
+  key -k Up
+  key -k Return
+  answer "permission: Up, Enter answers granted" "answer: granted"
+
+  step "loop: three alerts answered, the fourth dismissed"
+  open_page demo://ask-loop
+  click 640 400
+  sleep 0.6
+  key -k Return
+  sleep 0.4
+  key -k Return
+  sleep 0.4
+  key -k Return
+  answer "loop: the third answer is the last: the next alert is dismissed" "answer: cancelled"
+  sleep 0.5
+  check "the loop's notice is shown" "$(diag "0 if d['status']=='notice' else 1")" "$(diag "d['status']")"
+  check "no prompt is left and the keyboard is back: a command line opens" \
+    "$(prompt_open >/dev/null; [[ $(prompt_open) == 1 ]]; echo $?)" "no prompt surface"
+  open_page demo://pattern
+  check "the keyboard is the user's again: page.open works" "$(title_is 'Demo: pattern')" "$(shown_titles)"
+  shot 08-after-loop
+
+  step "later: asks after 2 s; the tab is switched away"
+  open_page demo://ask-later
+  click 640 400
+  # Another tab in front while the page waits to ask; then it is closed and the page is back.
+  key t
+  key -k Escape
+  sleep 3
+  key x
+  sleep 0.5
+  check "the later question did not open a prompt" "$([[ $(prompt_open) == 1 ]]; echo $?)" "no prompt surface"
+  answer "later: dismissed, the page's title says cancelled" "answer: cancelled"
+
+  step "tab.pick: three tabs, b, a part of the third's address, Enter"
+  open_page demo://pattern
+  key :
+  key 'tab.new demo://animation'
+  key -k Return
+  key :
+  key 'tab.new demo://resize'
+  key -k Return
+  sleep 0.5
+  key -M alt 1 -m alt
+  sleep 0.3
+  check "three tabs, the first shown" "$(diag "0 if d['active_tab']==1 and len(d['tabs'])>=3 else 1")" "$(tabs_now)"
+  key b
+  sleep 0.4
+  shot 09-tab-pick
+  check "b opens the tab picker" "$(prompt_open)" "prompt surface mapped"
+  key 'resize'
+  key -k Return
+  sleep 0.6
+  check "the picked (resize) tab is shown" "$(diag "0 if d['active_tab']==len(d['tabs']) else 1")" "$(tabs_now)"
+  ;;
 renderers)
   if [[ ${SIG_SWAY_RENDERER:-} != gles2 ]]; then
     check "a GPU compositor for wgpu" 1 "sway runs ${SIG_SWAY_RENDERER:-?}; this scenario needs gles2"
