@@ -32,7 +32,7 @@
 //! Not covered: a displayable `Content-Disposition: attachment` (Servo ignores the header and
 //! shows the page), and unknown content in a frame other than the top-level document.
 
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -169,7 +169,7 @@ pub(crate) fn unknown_address(value: &JSValue) -> Option<String> {
 /// Decodes standard base64 with padding; `None` for anything else (no whitespace allowed).
 pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
@@ -258,10 +258,8 @@ impl CookieJar for ServoCookieJar {
             .send(CookieRequest { url, strict, reply });
         sent.ok()?;
         self.waker.wake();
-        match answer.recv_timeout(COOKIE_WAIT) {
-            Ok(header) => header,
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
-        }
+        // A timeout or a closed runtime: no cookie.
+        answer.recv_timeout(COOKIE_WAIT).unwrap_or_default()
     }
 }
 
