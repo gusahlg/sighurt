@@ -567,7 +567,7 @@ command, typed into the address line) all run them.
 | `page.send-key <key>` | press and release a named key in the page, as if typed: `down`, `pageup`, `end`, `space`, `enter`, `f5`, `shift-space`, … |
 | `page.find [text]`, `page.find-next`, `page.find-previous`, `page.find-stop` | find text (at most 1024 bytes) in the page shown, wrapping around (case-sensitive only when the text has a capital letter), or with no text open the chrome's [find field](#find-in-page); move between the matches; end the search. A page nothing can search says so |
 | `page.exit-fullscreen` | leave the [fullscreen](#fullscreen) a page put one of its elements in (a video, a game) |
-| `page.hint [follow\|tab\|copy]` | label what you can click in the visible page; typing a label follows it (`follow`, the default), opens its link in a new tab (`tab`) or copies its address (`copy`): [link hints](#link-hints) |
+| `page.hint [follow\|tab\|copy\|image]` | label what you can click in the visible page; typing a label follows it (`follow`, the default), opens its link in a new tab (`tab`), copies its address (`copy`) or, labelling the pictures only, copies the picture (`image`): [link hints](#link-hints) |
 | `location.focus [text]` | focus the address line with its text selected; with text, the line holds that text instead (`location.focus :` opens the command line) |
 | `history.clear` | forget the pages you visited: the history file is emptied at once (in a `sig` that doesn't own it, only its own memory, and it says so) |
 | `download.cancel` | stop every download in progress; what they wrote is removed (a notice says how many) |
