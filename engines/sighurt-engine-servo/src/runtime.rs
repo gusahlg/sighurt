@@ -894,6 +894,9 @@ impl<T: ServoTarget> ServoRuntime<T> {
                     view.navigator.head_parsed(counted);
                 }
                 if status == LoadStatus::Complete {
+                    if let Some(w) = view.webview.clone() {
+                        w.evaluate_javascript("typeof window.__sighurtDownloads + ',' + typeof window.__sighurtPut + ',' + document.head", |r| log::warn!("DLFIX probe {r:?}"));
+                    }
                     view.navigator.load_completed();
                     begin_extract(view, &delegate);
                 }
@@ -1816,6 +1819,11 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                         (_, Pending::Download { leave }) => {
                             log::warn!("DLFIX answered leave={leave} ok={}", result.is_ok());
                             if leave && result.is_ok() {
+                                // Servo reports no `Started` for the "unknown content"
+                                // document a link opened, so the navigator takes it for the
+                                // page's own document (the same generation); the next one
+                                // may be too.
+                                view.downloads.handled = None;
                                 view.leave_document();
                             }
                         }
