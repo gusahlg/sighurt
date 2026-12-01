@@ -89,6 +89,7 @@ fn fuzz_snapshot_contain() {
                 fullscreen: rng.one_in(2),
                 commands: Vec::new(),
                 prompt: None,
+                labels: Vec::new(),
                 find: rng.one_in(2).then(|| FindSnapshot {
                     text: text(rng),
                     ..FindSnapshot::default()

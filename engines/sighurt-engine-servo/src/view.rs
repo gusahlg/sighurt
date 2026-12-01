@@ -56,6 +56,11 @@ pub(crate) enum Pending {
     /// The user's paste: the rest is the view's [`View::paste`].
     Paste,
     ClipboardWrite,
+    /// A download the browser was asked for: nothing for Servo to complete. With `leave`, the
+    /// document was Servo's "unknown content" page, and the tab goes back once it is accepted.
+    Download {
+        leave: bool,
+    },
     Permission(PermissionRequest),
     Files(FilePicker),
     /// A question for the user ([`crate::ask`]): a dialog, a `<select>`, `beforeunload` or
@@ -196,6 +201,8 @@ pub(crate) struct View<T: ServoTarget> {
     pub requests: Vec<(RequestId, Pending)>,
     /// The user's paste, while it is under way.
     pub paste: Option<Paste>,
+    /// Where the download checks stand (`crate::download`).
+    pub downloads: crate::download::ViewDownloads,
     /// Navigations the current document asked for, waiting for the browser's answer. Dropped
     /// (with the document, the view or the runtime), they are denied.
     pub asked: Vec<(RequestId, PageNavigation)>,
@@ -254,6 +261,7 @@ impl<T: ServoTarget> View<T> {
             ime: None,
             requests: Vec::new(),
             paste: None,
+            downloads: Default::default(),
             asked: Vec::new(),
             reloading: false,
             popups: Vec::new(),
@@ -518,6 +526,17 @@ impl<T: ServoTarget> View<T> {
         let url = Url::parse(self.navigator.url()?).ok()?;
         let origin = url.origin();
         origin.is_tuple().then(|| origin.ascii_serialization())
+    }
+
+    /// Goes back one entry when the history has one: the page the user was on, after an
+    /// "unknown content" document became a download. The commit is reported as the page's own
+    /// traversal.
+    pub fn leave_document(&self) {
+        if let (Some(webview), true, false) =
+            (&self.webview, self.navigator.can_traverse(-1), self.crashed)
+        {
+            webview.go_back(1);
+        }
     }
 
     pub fn document(&self) -> Option<DocumentGeneration> {

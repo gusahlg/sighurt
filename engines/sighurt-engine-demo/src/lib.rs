@@ -41,6 +41,31 @@
 //! - `demo:ask-later`: a click asks a confirm only [`ASK_LATER`] after, with a pump deadline,
 //!   so a test can switch tabs meanwhile.
 //!
+//! - `demo:hints`: a page of link-hint targets at fixed places ([`HINTS_PAGE`]: three links, two
+//!   buttons' worth of controls, a text field, one element half outside a small view and one
+//!   below the first 400 logical pixels), painted in flat colours whatever the view's size.
+//!   Activating the button counts in the title, the checkbox toggles; one link asks to open
+//!   `sig://help`, which the browser refuses. `demo:hints-many` is [`MANY_COUNT`] small links
+//!   in a grid, more than one answer to [`EngineCommand::Hints`] may hold.
+//!
+//! - `demo:copy-image`: a click asks for a `ClipboardWrite` of one `image/png` item, [`DEMO_PNG`],
+//!   as a site's "copy image" button does.
+//!
+//! `page.paste` (`EngineCommand::Paste`) asks for a `Service::Paste` with files, and reports what
+//! the browser answered: the text is typed into the page, a picture or copied files are named
+//! (`pasted file <name> <type> <bytes> bytes`) and answered `PasteOutcome::Claimed`.
+//!
+//! `page.copy` (`EngineCommand::Copy`) asks for a `ClipboardWrite` of the text `demo selection`
+//! when the view has a document; a reload that bypasses the cache sets the status text to
+//! `reloaded past the cache`; and a wheel or pixel scroll over `demo:resize` sets the status
+//! text to `scroll wheel <x>,<y> at <px>,<py>` or `scroll pixels <x>,<y> at <px>,<py>` (every
+//! number `{:.0}`), so a test can see what reached the page.
+//!
+//! With `SIG_DEMO_STATUS_LOG` set in the environment, each of those three also prints a line
+//! `demo-status: <text>` on stderr (`copy requested` for a copy, `paste requested` and then
+//! `pasted text <text>`, `pasted file ...` or `paste refused` for a paste), so an end-to-end test can read
+//! what the engine received where the diagnostics never show page text.
+//!
 //! Both `demo:page` and `demo://page` name a page; the address bar keeps only the second form as
 //! typed (it reads `demo:pattern` as a search, as it does any text without `://`), and routing
 //! needs `[routing.demo] schemes = ["demo"]` in the configuration.
@@ -82,20 +107,36 @@ use sighurt_api::events::{
     Cursor, EngineEvent, NavigationError, OpenDisposition, SiteDataOutcome, SiteEntry, MAX_SITES,
 };
 use sighurt_api::geometry::{Metrics, SurfacePoint, SurfaceRect};
+use sighurt_api::hints::{HintKind, HintTarget, HintTargets, MAX_HINT_TARGETS};
 use sighurt_api::ids::{DocumentGeneration, LayoutEpoch, NavigationId, RequestId, ViewId};
-use sighurt_api::input::{ButtonState, InputKind, Key, PointerEvent, TextInputState, TextPurpose};
+use sighurt_api::input::{
+    ButtonState, InputKind, Key, PointerEvent, ScrollDelta, TextInputState, TextPurpose,
+};
 use sighurt_api::present::CpuTarget;
 use sighurt_api::prompt::{Answer, Question, SelectOption};
 use sighurt_api::semantic::{NodeId, NodeKind, SemanticAction, SemanticNode, SemanticSnapshot};
-use sighurt_api::services::{Permission, Service, ServiceReply, ServiceRequest, ServiceResult};
+use sighurt_api::services::{
+    ClipboardData, Pasted, Permission, Selection, Service, ServiceReply, ServiceRequest,
+    ServiceResult, MAX_PASTE,
+};
+
+/// Prints `demo-status: <text>` on stderr when `SIG_DEMO_STATUS_LOG` is set: what the engine
+/// received from the three actions the end-to-end tests check. Test-only, and the text is the
+/// demo engine's own, never a page's.
+fn note(text: &str) {
+    if std::env::var_os("SIG_DEMO_STATUS_LOG").is_some() {
+        eprintln!("demo-status: {text}");
+    }
+}
 
 /// The engine's name in the configuration and the registry.
 pub const NAME: &str = "demo";
 
 /// What the demo engine supports: content as structure (a small fixed tree, see [`snapshot`]),
 /// find in page over that tree's text, cookies and storage in memory
-/// ([`EngineRuntime::site_data`]), and element fullscreen (`demo:fullscreen`). None of the
-/// other optional operations. `text_input` is IME composition, not the text field's focus, which is
+/// ([`EngineRuntime::site_data`]), element fullscreen (`demo:fullscreen`) and link hints (the
+/// targets of `demo:hints` and `demo:hints-many`; every other page has none). None of the other
+/// optional operations. `text_input` is IME composition, not the text field's focus, which is
 /// reported as `TextInputChanged`.
 pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     history_traversal: false,
@@ -115,7 +156,20 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
         hsts: false,
     },
     fullscreen: true,
+    hints: true,
+    copy: true,
+    paste: true,
+    reload_bypass_cache: true,
 };
+
+/// The picture `demo:copy-image` puts on the clipboard: a valid 2 by 2 PNG.
+pub const DEMO_PNG: [u8; 73] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x72, 0xb6, 0x0d,
+    0x24, 0x00, 0x00, 0x00, 0x10, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+    0x1f, 0x0a, 0x21, 0x14, 0x00, 0x45, 0xcc, 0x07, 0xf9, 0x66, 0xcb, 0xff, 0x39, 0x00, 0x00, 0x00,
+    0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
 
 /// How long `demo:slow` takes to have a frame for a new layout: longer than the host's resize
 /// grace period (150 ms), so the fallback shows.
@@ -167,7 +221,235 @@ pub enum Page {
     AskLoop,
     /// `demo:ask-later`: a click asks a confirm after [`ASK_LATER`].
     AskLater,
+    /// A page whose click writes a PNG picture to the clipboard, as a "copy image" button does.
+    CopyImage,
+    /// A page of link-hint targets at fixed places ([`HINTS_PAGE`]).
+    Hints,
+    /// [`MANY_COUNT`] small links in a grid.
+    HintsMany,
 }
+
+/// What a [`HINTS_PAGE`] item is painted and reported as, in the page's own coordinates.
+#[derive(Clone, Copy, Debug)]
+pub struct HintItem {
+    /// The semantic node's id.
+    pub node: u64,
+    /// Where it is painted: logical pixels from the top-left of the view, whatever the view's
+    /// size.
+    pub rect: SurfaceRect,
+    /// What it is reported as.
+    pub kind: HintKind,
+    /// A link's address.
+    pub href: Option<&'static str>,
+    /// Its flat colour, `0xrrggbb`.
+    pub colour: u32,
+    /// Its text in the snapshot.
+    pub label: &'static str,
+}
+
+const fn item(
+    node: u64,
+    (x, y, width, height): (i32, i32, u32, u32),
+    kind: HintKind,
+    href: Option<&'static str>,
+    colour: u32,
+    label: &'static str,
+) -> HintItem {
+    HintItem {
+        node,
+        rect: SurfaceRect {
+            x,
+            y,
+            width,
+            height,
+        },
+        kind,
+        href,
+        colour,
+        label,
+    }
+}
+
+/// Node of the hints page's text field.
+pub const NODE_HINT_FIELD: u64 = 106;
+/// Node of the hints page's counting button.
+pub const NODE_HINT_BUTTON: u64 = 104;
+/// Node of the hints page's checkbox.
+pub const NODE_HINT_CHECKBOX: u64 = 105;
+
+/// What `demo:hints` paints and reports, in document order. The geometry is fixed: a layout of
+/// 640 by 400 logical pixels that does not follow the view's size. A link to `sig://help`
+/// (node 103) asks the browser to open what no page may; the button (104) adds one to the
+/// title's count; the checkbox (105) toggles; the field (106) takes focus. Node 107 is half
+/// outside a view of 300 by 200 and node 108 is below 400 pixels.
+pub const HINTS_PAGE: &[HintItem] = &[
+    item(
+        101,
+        (40, 40, 160, 32),
+        HintKind::Link,
+        Some("demo:pattern"),
+        0xef4444,
+        "Pattern link",
+    ),
+    item(
+        102,
+        (40, 90, 160, 32),
+        HintKind::Link,
+        Some("demo:animation"),
+        0xf59e0b,
+        "Animation link",
+    ),
+    item(
+        103,
+        (40, 140, 160, 32),
+        HintKind::Link,
+        Some("sig://help"),
+        0xa855f7,
+        "Help link",
+    ),
+    item(
+        104,
+        (240, 40, 120, 32),
+        HintKind::Button,
+        None,
+        0x22d3ee,
+        "Press",
+    ),
+    item(
+        105,
+        (240, 90, 32, 32),
+        HintKind::Other,
+        None,
+        0xfacc15,
+        "Toggle",
+    ),
+    item(
+        106,
+        (240, 140, 240, 32),
+        HintKind::Field,
+        None,
+        0x84cc16,
+        "Name",
+    ),
+    item(
+        107,
+        (260, 180, 100, 60),
+        HintKind::Link,
+        Some("demo:pattern#partial"),
+        0xec4899,
+        "Partly outside",
+    ),
+    item(
+        108,
+        (40, 420, 160, 32),
+        HintKind::Link,
+        Some("demo:pattern#below"),
+        0x3b82f6,
+        "Below",
+    ),
+];
+
+/// How many links `demo:hints-many` has.
+pub const MANY_COUNT: u64 = 2000;
+/// The node of `demo:hints-many`'s first link; the others follow.
+pub const MANY_FIRST_NODE: u64 = 1000;
+/// Links in one row of `demo:hints-many`.
+const MANY_COLUMNS: u64 = 35;
+
+/// Where link `n` (from 0) of `demo:hints-many` is: 16 by 12 logical pixels, 2 apart, 35 to a
+/// row from (4, 32).
+pub fn many_rect(n: u64) -> SurfaceRect {
+    SurfaceRect {
+        x: 4 + (n % MANY_COLUMNS) as i32 * 18,
+        y: 32 + (n / MANY_COLUMNS) as i32 * 14,
+        width: 16,
+        height: 12,
+    }
+}
+
+/// The targets `page` has, in document order, with their whole rectangles.
+fn page_targets(page: Page) -> Vec<HintTarget> {
+    match page {
+        Page::Hints => HINTS_PAGE
+            .iter()
+            .map(|i| HintTarget {
+                node: NodeId(i.node),
+                rect: i.rect,
+                kind: i.kind,
+                href: i.href.map(String::from),
+            })
+            .collect(),
+        Page::HintsMany => (0..MANY_COUNT)
+            .map(|n| HintTarget {
+                node: NodeId(MANY_FIRST_NODE + n),
+                rect: many_rect(n),
+                kind: HintKind::Link,
+                href: Some(format!("demo:pattern#{n}")),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The answer to a hint request: the targets of `page` that meet a view of `width` by
+/// `height` logical pixels, each cut to it, in document order, at most [`MAX_HINT_TARGETS`].
+fn hint_answer(page: Page, width: u32, height: u32) -> HintTargets {
+    let (w, h) = (i64::from(width), i64::from(height));
+    let mut answer = HintTargets::default();
+    for mut target in page_targets(page) {
+        let r = target.rect;
+        let (x0, y0) = (i64::from(r.x).max(0), i64::from(r.y).max(0));
+        let x1 = (i64::from(r.x) + i64::from(r.width)).min(w);
+        let y1 = (i64::from(r.y) + i64::from(r.height)).min(h);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        if answer.targets.len() == MAX_HINT_TARGETS {
+            answer.truncated = true;
+            break;
+        }
+        target.rect = SurfaceRect {
+            x: x0 as i32,
+            y: y0 as i32,
+            width: (x1 - x0) as u32,
+            height: (y1 - y0) as u32,
+        };
+        answer.targets.push(target);
+    }
+    answer
+}
+
+/// The link a node of `page` is, if it is one: its address.
+fn link_href(page: Page, node: u64) -> Option<String> {
+    match page {
+        Page::Hints => HINTS_PAGE
+            .iter()
+            .find(|i| i.node == node && i.kind == HintKind::Link)
+            .and_then(|i| i.href.map(String::from)),
+        Page::HintsMany => (MANY_FIRST_NODE..MANY_FIRST_NODE + MANY_COUNT)
+            .contains(&node)
+            .then(|| format!("demo:pattern#{}", node - MANY_FIRST_NODE)),
+        _ => None,
+    }
+}
+
+/// Whether `page`'s content has a node `node`.
+fn has_node(page: Page, node: u64) -> bool {
+    match page {
+        Page::Hints => {
+            matches!(node, 1 | 2)
+                || HINTS_PAGE.iter().any(|i| i.node == node)
+                || (HINT_PARAGRAPH..HINT_PARAGRAPH + HINTS_PAGE.len() as u64).contains(&node)
+        }
+        Page::HintsMany => {
+            matches!(node, 1 | 2) || (MANY_FIRST_NODE..MANY_FIRST_NODE + MANY_COUNT).contains(&node)
+        }
+        _ => matches!(node, 1..=10 | 20..=25),
+    }
+}
+
+/// The first of the paragraphs that hold the hints page's controls, one each.
+const HINT_PARAGRAPH: u64 = 200;
 
 impl Page {
     /// The page for `url` (`demo:pattern`, `demo://animation`, ...), or why it can't be shown.
@@ -195,6 +477,9 @@ impl Page {
             "ask-permission" => Ok(Self::AskPermission),
             "ask-loop" => Ok(Self::AskLoop),
             "ask-later" => Ok(Self::AskLater),
+            "copy-image" => Ok(Self::CopyImage),
+            "hints" => Ok(Self::Hints),
+            "hints-many" => Ok(Self::HintsMany),
             "error" => Err(NavigationError::Load(
                 "demo:error fails to load on purpose; the previous page stays".into(),
             )),
@@ -214,6 +499,9 @@ impl Page {
             Self::Fullscreen => "Demo: click for fullscreen",
             Self::FullscreenUnasked => "Demo: fullscreen, unasked",
             Self::OpenSig => "Demo: click to open sig://help",
+            Self::CopyImage => "Demo: click to copy an image",
+            Self::Hints => "Hints",
+            Self::HintsMany => "Demo: many hints",
             Self::AskAlert => "Demo: click for an alert",
             Self::AskConfirm => "Demo: click for a confirm",
             Self::AskPrompt => "Demo: click for a prompt",
@@ -305,6 +593,8 @@ struct View<T: CpuTarget> {
     answer: Option<String>,
     /// `demo:ask-loop`: alerts answered.
     alerts: u32,
+    /// `demo:hints`: how often its button was pressed (its checkbox is `agreed`).
+    presses: u32,
 }
 
 impl<T: CpuTarget> View<T> {
@@ -333,6 +623,7 @@ impl<T: CpuTarget> View<T> {
             ask_at: None,
             answer: None,
             alerts: 0,
+            presses: 0,
         }
     }
 
@@ -406,18 +697,33 @@ impl<T: CpuTarget> View<T> {
 
     /// The page's content as the frontend asked for it, if it did and there is a page.
     fn snapshot_event(&self, id: ViewId) -> Option<EngineEvent> {
-        let (page, _) = self.page.as_ref()?;
         let document = self.document.filter(|_| self.semantics)?;
-        let snapshot = snapshot(
-            document,
-            page.title(),
-            &self.typed,
-            self.agreed,
-            self.colour,
-        );
+        let snapshot = self.snapshot_of(document)?;
         Some(EngineEvent::SemanticsChanged {
             view: id,
             snapshot: Box::new(snapshot),
+        })
+    }
+
+    /// The page's content for `document`.
+    fn snapshot_of(&self, document: DocumentGeneration) -> Option<SemanticSnapshot> {
+        let title = self.base_title()?;
+        Some(match self.page()? {
+            Page::Hints => hints_snapshot(document, &title, &self.typed, self.agreed),
+            Page::HintsMany => many_snapshot(document, &title),
+            _ => snapshot(document, &title, &self.typed, self.agreed, self.colour),
+        })
+    }
+
+    /// The page's title before what was typed: `demo:hints` shows its state in it.
+    fn base_title(&self) -> Option<String> {
+        Some(match self.page()? {
+            Page::Hints => format!(
+                "Hints: pressed {}, {}",
+                self.presses,
+                if self.agreed { "checked" } else { "unchecked" }
+            ),
+            page => page.title().to_owned(),
         })
     }
 
@@ -434,20 +740,12 @@ impl<T: CpuTarget> View<T> {
                 text,
                 case_sensitive,
             } => {
-                let Some((page, _)) = self
-                    .page
-                    .as_ref()
-                    .filter(|_| self.document == Some(document))
-                else {
+                if self.document != Some(document) {
+                    return;
+                }
+                let Some(snapshot) = self.snapshot_of(document) else {
                     return;
                 };
-                let snapshot = snapshot(
-                    document,
-                    page.title(),
-                    &self.typed,
-                    self.agreed,
-                    self.colour,
-                );
                 let total = count_matches(&snapshot, &text, case_sensitive);
                 self.find = Some((search, total, u32::from(total > 0)));
                 (search, u32::from(total > 0))
@@ -487,13 +785,13 @@ impl<T: CpuTarget> View<T> {
     }
 
     fn title(&self) -> Option<String> {
-        let page = self.page()?;
         if let Some(answer) = &self.answer {
             return Some(format!("answer: {answer}"));
         }
+        let title = self.base_title()?;
         Some(match self.typed.is_empty() {
-            true => page.title().to_owned(),
-            false => format!("{} · {}", page.title(), self.typed),
+            true => title,
+            false => format!("{title} · {}", self.typed),
         })
     }
 
@@ -545,6 +843,8 @@ pub struct DemoRuntime<T: CpuTarget> {
     sites: BTreeSet<String>,
     /// Site-data requests accepted and not yet answered. The next pump answers them.
     site_jobs: Vec<SiteDataRequest>,
+    /// Pastes asked for and not yet answered, by request.
+    pastes: BTreeMap<RequestId, ViewId>,
     shut_down: bool,
 }
 
@@ -555,6 +855,7 @@ impl<T: CpuTarget> Default for DemoRuntime<T> {
             queue: Vec::new(),
             sites: BTreeSet::new(),
             site_jobs: Vec::new(),
+            pastes: BTreeMap::new(),
             shut_down: false,
         }
     }
@@ -602,6 +903,7 @@ impl<T: CpuTarget> DemoRuntime<T> {
                 view.document = Some(document);
                 view.find = None;
                 view.agreed = false;
+                view.presses = 0;
                 view.colour = 0;
                 // The old document's element went with it.
                 view.fullscreen = page == Page::FullscreenUnasked;
@@ -632,7 +934,7 @@ impl<T: CpuTarget> DemoRuntime<T> {
                 });
                 let cursor = match page {
                     Page::Resize => Cursor::Crosshair,
-                    Page::Crash | Page::Fullscreen => Cursor::Pointer,
+                    Page::Crash | Page::Fullscreen | Page::CopyImage => Cursor::Pointer,
                     _ => Cursor::Default,
                 };
                 queue.push(EngineEvent::CursorChanged { view: id, cursor });
@@ -660,6 +962,75 @@ impl<T: CpuTarget> DemoRuntime<T> {
 
     /// A semantic action on the demo page's fixed tree ([`snapshot`]).
     fn act(&mut self, id: ViewId, action: SemanticAction) -> Result<(), EngineError> {
+        let view = self.views.get_mut(&id).expect("checked by the caller");
+        let document = view.document.expect("checked by the caller");
+        if view.page().is_some_and(|p| !has_node(p, action.node().0)) {
+            self.queue.push(EngineEvent::SemanticRefused {
+                view: id,
+                document,
+                node: action.node(),
+                why: "missing",
+            });
+            // Refused, as the contract says: reported, never a failure of the view.
+            return Ok(());
+        }
+        if let (SemanticAction::Activate(NodeId(node)), Some(page)) = (&action, view.page()) {
+            if let Some(url) = link_href(page, *node) {
+                self.queue.push(EngineEvent::OpenRequested {
+                    view: id,
+                    document,
+                    url,
+                    disposition: OpenDisposition::CurrentView,
+                });
+                return Ok(());
+            }
+        }
+        match action {
+            SemanticAction::Activate(NodeId(NODE_HINT_BUTTON))
+                if view.page() == Some(Page::Hints) =>
+            {
+                view.presses += 1;
+                view.dirty = true;
+                view.typed_changed(id, &mut self.queue);
+            }
+            SemanticAction::Activate(NodeId(NODE_HINT_CHECKBOX))
+                if view.page() == Some(Page::Hints) =>
+            {
+                view.agreed = !view.agreed;
+                view.dirty = true;
+                view.typed_changed(id, &mut self.queue);
+            }
+            SemanticAction::SetValue {
+                node: NodeId(NODE_HINT_FIELD),
+                value,
+            } if view.page() == Some(Page::Hints) => {
+                view.typed = value;
+                keep_last_chars(&mut view.typed, MAX_TYPED);
+                view.field = true;
+                view.typed_changed(id, &mut self.queue);
+                self.queue.push(EngineEvent::TextInputChanged {
+                    view: id,
+                    state: Some(text_field_state()),
+                });
+            }
+            SemanticAction::Focus(NodeId(NODE_HINT_FIELD)) if view.page() == Some(Page::Hints) => {
+                if !view.field {
+                    view.field = true;
+                    self.queue.push(EngineEvent::TextInputChanged {
+                        view: id,
+                        state: Some(text_field_state()),
+                    });
+                }
+                return Ok(());
+            }
+            _ => return self.act_base(id, action),
+        }
+        self.queue.extend(view.snapshot_event(id));
+        Ok(())
+    }
+
+    /// A semantic action on the content every other demo page has.
+    fn act_base(&mut self, id: ViewId, action: SemanticAction) -> Result<(), EngineError> {
         let view = self.views.get_mut(&id).expect("checked by the caller");
         match action {
             SemanticAction::Activate(NodeId(node @ (NODE_LINK_ANIMATION | NODE_LINK_RESIZE))) => {
@@ -729,11 +1100,43 @@ impl<T: CpuTarget> DemoRuntime<T> {
         Ok(())
     }
 
+    /// A paste's answer: text is typed into the page; files are named and claimed.
+    fn pasted(&mut self, id: ViewId, request: RequestId, result: ServiceResult) {
+        let Some(view) = self.views.get_mut(&id) else {
+            return;
+        };
+        match result {
+            Ok(ServiceReply::Paste(Pasted::Text(text))) => {
+                note(&format!("pasted text {text}"));
+                view.typed.push_str(&text);
+                keep_last_chars(&mut view.typed, MAX_TYPED);
+                view.typed_changed(id, &mut self.queue);
+            }
+            Ok(ServiceReply::Paste(Pasted::Files(files))) => {
+                for file in &files {
+                    note(&format!(
+                        "pasted file {} {} {} bytes",
+                        file.name,
+                        file.mime_type,
+                        file.data.len()
+                    ));
+                }
+                self.queue.push(EngineEvent::PasteOutcome {
+                    view: id,
+                    request,
+                    outcome: sighurt_api::events::PasteOutcome::Claimed,
+                });
+            }
+            _ => note("paste refused"),
+        }
+    }
+
     fn input(&mut self, id: ViewId, kind: InputKind) {
         let view = self.views.get_mut(&id).expect("checked by the caller");
         let queue = &mut self.queue;
         let mut activated = false;
         let (mut enter, mut pressed, mut fresh) = (false, false, false);
+        let mut scrolled = None;
         match kind {
             InputKind::Pointer(pointer) => match pointer {
                 PointerEvent::Enter { position } | PointerEvent::Motion { position, .. } => {
@@ -750,7 +1153,23 @@ impl<T: CpuTarget> DemoRuntime<T> {
                     pressed = true;
                     fresh = true;
                 }
-                PointerEvent::Button { .. } | PointerEvent::Scroll { .. } => {}
+                PointerEvent::Button { .. } => {}
+                PointerEvent::Scroll {
+                    delta, position, ..
+                } => {
+                    if view.page() == Some(Page::Resize) {
+                        let (kind, x, y) = match delta {
+                            ScrollDelta::Wheel { x, y } => ("wheel", f64::from(x), f64::from(y)),
+                            ScrollDelta::Pixels { x, y } => ("pixels", x, y),
+                        };
+                        let text = format!(
+                            "scroll {kind} {x:.0},{y:.0} at {:.0},{:.0}",
+                            position.x, position.y
+                        );
+                        note(&text);
+                        scrolled = Some(text);
+                    }
+                }
             },
             InputKind::Key(key) if key.state == ButtonState::Pressed => {
                 // An Alt shortcut nobody bound types nothing, as in the chrome's address line,
@@ -784,7 +1203,7 @@ impl<T: CpuTarget> DemoRuntime<T> {
         match view.page() {
             Some(Page::Resize) => {
                 view.dirty = true;
-                let text = view.status();
+                let text = scrolled.or_else(|| view.status());
                 queue.push(EngineEvent::StatusTextChanged { view: id, text });
             }
             Some(Page::Slow) if activated => view.start_slow_frame(Instant::now()),
@@ -813,6 +1232,22 @@ impl<T: CpuTarget> DemoRuntime<T> {
                 }
             }
             Some(page) if fresh && page.service().is_some() => view.ask(id, queue),
+            Some(Page::CopyImage) if pressed => {
+                let document = view.document.expect("a page has a document");
+                queue.push(EngineEvent::ServiceRequested(ServiceRequest {
+                    id: RequestId::next(),
+                    view: id,
+                    document,
+                    origin: None,
+                    service: Service::ClipboardWrite {
+                        selection: Selection::Clipboard,
+                        items: vec![ClipboardData {
+                            mime_type: "image/png".into(),
+                            data: DEMO_PNG.to_vec(),
+                        }],
+                    },
+                }));
+            }
             Some(Page::Crash) if activated && !view.failed => {
                 view.failed = true;
                 view.dirty = true;
@@ -893,6 +1328,94 @@ fn snapshot(
             line
         }))
         .collect(),
+        focus: None,
+        truncated: false,
+    }
+}
+
+/// The content of `demo:hints`: a heading and one paragraph for each of [`HINTS_PAGE`]'s items,
+/// as a link, a button, a checkbox or a text field holding `typed`.
+fn hints_snapshot(
+    document: DocumentGeneration,
+    title: &str,
+    typed: &str,
+    agreed: bool,
+) -> SemanticSnapshot {
+    let node = |id: u64, kind: NodeKind| SemanticNode {
+        id: NodeId(id),
+        kind,
+        ..SemanticNode::default()
+    };
+    let mut nodes = vec![node(1, NodeKind::Document), node(2, NodeKind::Heading(1))];
+    nodes[1].text = Some(title.into());
+    let mut children = vec![NodeId(2)];
+    for (i, item) in HINTS_PAGE.iter().enumerate() {
+        let paragraph = HINT_PARAGRAPH + i as u64;
+        let mut control = match item.kind {
+            HintKind::Link => node(item.node, NodeKind::Link),
+            HintKind::Button => node(item.node, NodeKind::Button),
+            HintKind::Field => node(item.node, NodeKind::TextField),
+            HintKind::Other => node(item.node, NodeKind::Checkbox),
+        };
+        match control.kind {
+            NodeKind::TextField => {
+                control.label = Some(item.label.into());
+                control.value = Some(typed.into());
+            }
+            NodeKind::Checkbox => {
+                control.label = Some(item.label.into());
+                control.checked = Some(agreed);
+            }
+            _ => control.text = Some(item.label.into()),
+        }
+        control.href = item.href.map(String::from);
+        let mut line = node(paragraph, NodeKind::Paragraph);
+        line.children = vec![control.id];
+        children.push(line.id);
+        nodes.push(line);
+        nodes.push(control);
+    }
+    nodes[0].children = children;
+    SemanticSnapshot {
+        document,
+        root: NodeId(1),
+        nodes,
+        focus: None,
+        truncated: false,
+    }
+}
+
+/// The content of `demo:hints-many`: a heading and its [`MANY_COUNT`] links.
+fn many_snapshot(document: DocumentGeneration, title: &str) -> SemanticSnapshot {
+    let mut nodes = vec![
+        SemanticNode {
+            id: NodeId(1),
+            kind: NodeKind::Document,
+            children: vec![NodeId(2)],
+            ..SemanticNode::default()
+        },
+        SemanticNode {
+            id: NodeId(2),
+            kind: NodeKind::Heading(1),
+            text: Some(title.into()),
+            ..SemanticNode::default()
+        },
+    ];
+    for n in 0..MANY_COUNT {
+        let id = NodeId(MANY_FIRST_NODE + n);
+        nodes[0].children.push(id);
+        nodes.push(SemanticNode {
+            id,
+            kind: NodeKind::Link,
+            text: Some(format!("link {n}")),
+            href: Some(format!("demo:pattern#{n}")),
+            ..SemanticNode::default()
+        });
+    }
+    SemanticSnapshot {
+        document,
+        root: NodeId(1),
+        nodes,
         focus: None,
         truncated: false,
     }
@@ -998,8 +1521,20 @@ impl<T: CpuTarget> EngineRuntime for DemoRuntime<T> {
             .ok_or(EngineError::UnknownView(id))?;
         match command {
             EngineCommand::Navigate { navigation, url } => self.navigate(id, navigation, url),
-            EngineCommand::Reload { navigation } => match view.page.clone() {
-                Some((_, url)) => self.navigate(id, navigation, url),
+            EngineCommand::Reload {
+                navigation,
+                bypass_cache,
+            } => match view.page.clone() {
+                Some((_, url)) => {
+                    self.navigate(id, navigation, url);
+                    if bypass_cache {
+                        note("reloaded past the cache");
+                        self.queue.push(EngineEvent::StatusTextChanged {
+                            view: id,
+                            text: Some("reloaded past the cache".into()),
+                        });
+                    }
+                }
                 None => self.queue.push(EngineEvent::NavigationFailed {
                     view: id,
                     navigation,
@@ -1026,11 +1561,16 @@ impl<T: CpuTarget> EngineRuntime for DemoRuntime<T> {
                 view.focused = focused;
             }
             EngineCommand::Input(event) => self.input(id, event.kind),
-            EngineCommand::ResolveServiceRequest { request, result } => {
-                view.resolve(id, request, result, &mut self.queue);
-            }
             // The demo engine has no links, so there is no navigation to answer.
             EngineCommand::AnswerNavigation { .. } => {}
+            // A paste's answer, or an `ask-*` page's (the copy's request needs none).
+            EngineCommand::ResolveServiceRequest { request, result } => {
+                if let Some(view) = self.pastes.remove(&request) {
+                    self.pasted(view, request, result);
+                } else {
+                    view.resolve(id, request, result, &mut self.queue);
+                }
+            }
             EngineCommand::SetSemantics(on) => {
                 view.semantics = on;
                 self.queue.extend(view.snapshot_event(id).filter(|_| on));
@@ -1042,6 +1582,58 @@ impl<T: CpuTarget> EngineRuntime for DemoRuntime<T> {
                 }
             }
             EngineCommand::Find(command) => view.find(id, command, &mut self.queue),
+            EngineCommand::Hints { request, document } => {
+                // A request for another document is dropped, as a semantic action is.
+                if let (Some(page), true) = (view.page(), view.document == Some(document)) {
+                    let size = view.target.metrics().rect();
+                    self.queue.push(EngineEvent::HintTargets {
+                        view: id,
+                        document,
+                        request,
+                        targets: hint_answer(page, size.width, size.height),
+                    });
+                }
+            }
+            EngineCommand::Copy => {
+                if let Some(document) = view.document {
+                    note("copy requested");
+                    self.queue
+                        .push(EngineEvent::ServiceRequested(ServiceRequest {
+                            id: RequestId::next(),
+                            view: id,
+                            document,
+                            origin: None,
+                            service: Service::ClipboardWrite {
+                                selection: Selection::Clipboard,
+                                items: vec![ClipboardData {
+                                    mime_type: "text/plain;charset=utf-8".into(),
+                                    data: b"demo selection".to_vec(),
+                                }],
+                            },
+                        }));
+                }
+            }
+            // The paste key's work: the user's paste, which may carry files, reported when it
+            // is answered. At most 16 wait.
+            EngineCommand::Paste => {
+                if let (Some(document), true) = (view.document, self.pastes.len() < 16) {
+                    note("paste requested");
+                    let request = RequestId::next();
+                    self.pastes.insert(request, id);
+                    self.queue
+                        .push(EngineEvent::ServiceRequested(ServiceRequest {
+                            id: request,
+                            view: id,
+                            document,
+                            origin: None,
+                            service: Service::Paste {
+                                selection: Selection::Clipboard,
+                                limit: MAX_PASTE,
+                                files: true,
+                            },
+                        }));
+                }
+            }
             EngineCommand::ExitFullscreen => {
                 if std::mem::take(&mut view.fullscreen) {
                     self.queue.push(EngineEvent::FullscreenChanged {
@@ -1970,6 +2562,7 @@ mod tests {
                 view,
                 EngineCommand::Reload {
                     navigation: NavigationId::next(),
+                    bypass_cache: false,
                 },
             )
             .unwrap();
@@ -2002,6 +2595,7 @@ mod tests {
                 view,
                 EngineCommand::Reload {
                     navigation: NavigationId::next(),
+                    bypass_cache: false,
                 },
             )
             .unwrap();
@@ -2062,5 +2656,367 @@ mod tests {
             asked[0].service,
             Service::Ask(Question::Confirm { .. })
         ));
+    }
+    /// A runtime with one view of `width` by `height` logical pixels on `url`: it and the
+    /// committed document, with the events so far taken.
+    fn hints_view(
+        url: &str,
+        width: u32,
+        height: u32,
+    ) -> (DemoRuntime<Mem>, ViewId, DocumentGeneration) {
+        use sighurt_api::geometry::{Scale, WindowRect};
+
+        let mut runtime = DemoRuntime::new();
+        let view = ViewId::next();
+        let metrics = Metrics::new(
+            LayoutEpoch::next(),
+            WindowRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            Scale::ONE,
+        );
+        runtime
+            .open_view(view, ViewOptions::default(), Mem { metrics })
+            .unwrap();
+        runtime
+            .command(
+                view,
+                EngineCommand::Navigate {
+                    navigation: NavigationId::next(),
+                    url: url.into(),
+                },
+            )
+            .unwrap();
+        let document = pump_all(&mut runtime)
+            .iter()
+            .find_map(|event| match event {
+                EngineEvent::NavigationCommitted { document, .. } => Some(*document),
+                _ => None,
+            })
+            .expect("committed");
+        (runtime, view, document)
+    }
+
+    fn hint_answers(
+        runtime: &mut DemoRuntime<Mem>,
+        view: ViewId,
+        document: DocumentGeneration,
+    ) -> Vec<HintTargets> {
+        let request = RequestId::next();
+        runtime
+            .command(view, EngineCommand::Hints { request, document })
+            .unwrap();
+        pump_all(runtime)
+            .into_iter()
+            .filter_map(|event| match event {
+                EngineEvent::HintTargets {
+                    request: r,
+                    document: d,
+                    targets,
+                    ..
+                } => {
+                    assert_eq!((r, d), (request, document));
+                    Some(targets)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_hints_page_answers_its_table_in_a_large_view() {
+        let (mut runtime, view, document) = hints_view("demo:hints", 800, 600);
+        let answers = hint_answers(&mut runtime, view, document);
+        assert_eq!(answers.len(), 1);
+        let answer = &answers[0];
+        assert_eq!(answer.check(), Ok(()));
+        assert!(!answer.truncated);
+        let expected: Vec<_> = HINTS_PAGE
+            .iter()
+            .map(|i| (i.node, i.rect, i.kind, i.href.map(String::from)))
+            .collect();
+        let got: Vec<_> = answer
+            .targets
+            .iter()
+            .map(|t| (t.node.0, t.rect, t.kind, t.href.clone()))
+            .collect();
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn a_small_view_cuts_and_drops() {
+        let (mut runtime, view, document) = hints_view("demo://hints", 300, 200);
+        let answer = hint_answers(&mut runtime, view, document).remove(0);
+        let ids: Vec<u64> = answer.targets.iter().map(|t| t.node.0).collect();
+        assert_eq!(
+            ids,
+            [101, 102, 103, 104, 105, 106, 107],
+            "108 is below the view"
+        );
+        let by = |id: u64| answer.targets.iter().find(|t| t.node.0 == id).unwrap().rect;
+        let rect = |x, y, width, height| SurfaceRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert_eq!(by(106), rect(240, 140, 60, 32), "cut at the right edge");
+        assert_eq!(by(107), rect(260, 180, 40, 20), "cut at both edges");
+        assert_eq!(by(101), rect(40, 40, 160, 32), "whole");
+    }
+
+    #[test]
+    fn a_stale_document_gets_no_answer() {
+        let (mut runtime, view, document) = hints_view("demo:hints", 800, 600);
+        assert!(hint_answers(&mut runtime, view, DocumentGeneration::next()).is_empty());
+        assert_eq!(hint_answers(&mut runtime, view, document).len(), 1);
+    }
+
+    #[test]
+    fn a_page_without_targets_answers_an_empty_list() {
+        let (mut runtime, view, document) = hints_view("demo:pattern", 800, 600);
+        assert_eq!(
+            hint_answers(&mut runtime, view, document),
+            [HintTargets::default()]
+        );
+    }
+
+    #[test]
+    fn many_links_are_cut_at_the_most_an_answer_holds() {
+        let (mut runtime, view, document) = hints_view("demo:hints-many", 800, 800);
+        let answers = hint_answers(&mut runtime, view, document);
+        let answer = &answers[0];
+        assert_eq!(answer.targets.len(), MAX_HINT_TARGETS);
+        assert!(answer.truncated);
+        assert_eq!(answer.check(), Ok(()));
+        assert_eq!(answer.targets[0].href.as_deref(), Some("demo:pattern#0"));
+        assert_eq!(answer.targets[0].rect, many_rect(0));
+    }
+
+    #[test]
+    fn pressing_the_hints_button_counts_in_the_title() {
+        let (mut runtime, view, document) = hints_view("demo:hints", 800, 600);
+        runtime
+            .command(
+                view,
+                EngineCommand::Semantic {
+                    document,
+                    action: SemanticAction::Activate(NodeId(NODE_HINT_BUTTON)),
+                },
+            )
+            .unwrap();
+        let events = pump_all(&mut runtime);
+        let title = events.iter().rev().find_map(|event| match event {
+            EngineEvent::TitleChanged { title, .. } => title.clone(),
+            _ => None,
+        });
+        assert_eq!(title.as_deref(), Some("Hints: pressed 1, unchecked"));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::FrameReady { .. })));
+        runtime
+            .command(
+                view,
+                EngineCommand::Semantic {
+                    document,
+                    action: SemanticAction::Activate(NodeId(NODE_HINT_CHECKBOX)),
+                },
+            )
+            .unwrap();
+        let events = pump_all(&mut runtime);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EngineEvent::TitleChanged { title: Some(t), .. } if t == "Hints: pressed 1, checked"
+        )));
+    }
+
+    #[test]
+    fn activating_a_link_asks_to_open_its_address() {
+        let (mut runtime, view, document) = hints_view("demo:hints", 800, 600);
+        for (node, url) in [(101, "demo:pattern"), (103, "sig://help")] {
+            runtime
+                .command(
+                    view,
+                    EngineCommand::Semantic {
+                        document,
+                        action: SemanticAction::Activate(NodeId(node)),
+                    },
+                )
+                .unwrap();
+            assert!(pump_all(&mut runtime).iter().any(|e| matches!(
+                e,
+                EngineEvent::OpenRequested { url: u, disposition: OpenDisposition::CurrentView, .. }
+                    if u == url
+            )));
+        }
+    }
+
+    #[test]
+    fn an_action_on_a_missing_node_is_refused() {
+        let (mut runtime, view, document) = hints_view("demo:hints", 800, 600);
+        let result = runtime.command(
+            view,
+            EngineCommand::Semantic {
+                document,
+                action: SemanticAction::Activate(NodeId(NODE_LINK_ANIMATION)),
+            },
+        );
+        assert!(result.is_ok());
+        let events = pump_all(&mut runtime);
+        assert!(events.contains(&EngineEvent::SemanticRefused {
+            view,
+            document,
+            node: NodeId(NODE_LINK_ANIMATION),
+            why: "missing",
+        }));
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::OpenRequested { .. })));
+    }
+
+    #[test]
+    fn the_hints_snapshots_are_well_formed() {
+        let hints = hints_snapshot(DocumentGeneration::next(), "t", "x", true);
+        assert_eq!(hints.check(), Ok(()));
+        for item in HINTS_PAGE {
+            let node = hints.nodes.iter().find(|n| n.id.0 == item.node).unwrap();
+            assert_eq!(node.href.as_deref(), item.href);
+        }
+        let many = many_snapshot(DocumentGeneration::next(), "t");
+        assert_eq!(many.check(), Ok(()));
+    }
+
+    /// A runtime with one view showing `url`, its events drained.
+    fn shown(url: &str) -> (DemoRuntime<Mem>, ViewId) {
+        use sighurt_api::geometry::{Scale, WindowRect};
+
+        let mut runtime = DemoRuntime::new();
+        let view = ViewId::next();
+        let metrics = Metrics::new(
+            LayoutEpoch::next(),
+            WindowRect {
+                x: 0,
+                y: 0,
+                width: 80,
+                height: 40,
+            },
+            Scale::ONE,
+        );
+        runtime
+            .open_view(view, ViewOptions::default(), Mem { metrics })
+            .unwrap();
+        if !url.is_empty() {
+            runtime
+                .command(
+                    view,
+                    EngineCommand::Navigate {
+                        navigation: NavigationId::next(),
+                        url: url.into(),
+                    },
+                )
+                .unwrap();
+        }
+        pump_all(&mut runtime);
+        (runtime, view)
+    }
+
+    fn last_status(events: &[EngineEvent]) -> Option<String> {
+        events.iter().rev().find_map(|event| match event {
+            EngineEvent::StatusTextChanged { text, .. } => text.clone(),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn copy_asks_for_a_clipboard_write_of_the_demo_selection() {
+        let (mut runtime, view) = shown("demo://pattern");
+        runtime.command(view, EngineCommand::Copy).unwrap();
+        let events = pump_all(&mut runtime);
+        let [EngineEvent::ServiceRequested(request)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(request.view, view);
+        assert!(matches!(
+            &request.service,
+            Service::ClipboardWrite { selection: Selection::Clipboard, items }
+                if items.len() == 1
+                    && items[0].mime_type == "text/plain;charset=utf-8"
+                    && items[0].data == b"demo selection"
+        ));
+        runtime
+            .command(
+                view,
+                EngineCommand::ResolveServiceRequest {
+                    request: request.id,
+                    result: Ok(sighurt_api::services::ServiceReply::Done),
+                },
+            )
+            .unwrap();
+        // No document, nothing to copy.
+        let (mut empty, view) = shown("");
+        empty.command(view, EngineCommand::Copy).unwrap();
+        assert!(pump_all(&mut empty).is_empty());
+    }
+
+    #[test]
+    fn a_reload_past_the_cache_says_so() {
+        let (mut runtime, view) = shown("demo://pattern");
+        let reload = |runtime: &mut DemoRuntime<Mem>, bypass_cache| {
+            runtime
+                .command(
+                    view,
+                    EngineCommand::Reload {
+                        navigation: NavigationId::next(),
+                        bypass_cache,
+                    },
+                )
+                .unwrap();
+            pump_all(runtime)
+        };
+        let events = reload(&mut runtime, true);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::NavigationCommitted { .. })));
+        assert_eq!(
+            last_status(&events).as_deref(),
+            Some("reloaded past the cache")
+        );
+        let events = reload(&mut runtime, false);
+        assert_eq!(last_status(&events), None);
+    }
+
+    #[test]
+    fn scrolling_the_resize_page_shows_what_arrived() {
+        use sighurt_api::ids::SeatId;
+        use sighurt_api::input::{InputEvent, Modifiers};
+
+        let (mut runtime, view) = shown("demo://resize");
+        let mut scroll = |delta| {
+            runtime
+                .command(
+                    view,
+                    EngineCommand::Input(InputEvent {
+                        seat: SeatId::next(),
+                        kind: InputKind::Pointer(PointerEvent::Scroll {
+                            delta,
+                            position: SurfacePoint { x: 10.4, y: 20.6 },
+                            modifiers: Modifiers::default(),
+                        }),
+                    }),
+                )
+                .unwrap();
+            last_status(&pump_all(&mut runtime))
+        };
+        assert_eq!(
+            scroll(ScrollDelta::Wheel { x: -40, y: 0 }).as_deref(),
+            Some("scroll wheel -40,0 at 10,21")
+        );
+        assert_eq!(
+            scroll(ScrollDelta::Pixels { x: 0.0, y: 20.0 }).as_deref(),
+            Some("scroll pixels 0,20 at 10,21")
+        );
     }
 }

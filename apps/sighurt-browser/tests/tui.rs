@@ -68,6 +68,10 @@ struct Terminal {
     /// Everything `sig` wrote.
     got: Vec<u8>,
     answered: bool,
+    /// Answer each new probe, not only the first: a supervised `sig` starts a new browser,
+    /// which probes again. How many probes were answered.
+    reanswer: bool,
+    answers: usize,
     /// What the terminal answers the probe with.
     replies: &'static [u8],
     dir: PathBuf,
@@ -110,6 +114,58 @@ impl Terminal {
     /// in a terminal emulator: closing the master then sends it `SIGHUP`.
     fn start_controlling(name: &str, args: &[&str]) -> Self {
         Self::start_as(name, args, REPLIES, "", Seed::None, "xterm-kitty", true)
+    }
+
+    /// `sig --tui ARGS` with its crash supervisor (the process [`Self::child`] is), the pty as its
+    /// controlling terminal, and every probe answered, the new browser's after a crash too.
+    fn start_supervised(name: &str, args: &[&str], tui: &str) -> Self {
+        let mut term = Self::start_env(
+            name,
+            args,
+            REPLIES,
+            tui,
+            Seed::None,
+            "xterm-kitty",
+            true,
+            |_| vec![("SIG_NO_RESTART".into(), "".into())],
+        );
+        term.reanswer = true;
+        term
+    }
+
+    /// The browser the supervisor runs: its one child, other than `old`, waited for up to
+    /// 15 s while reading the terminal.
+    fn browser(&mut self, old: Option<i32>) -> i32 {
+        let start = Instant::now();
+        loop {
+            let out = Command::new("pgrep")
+                .args(["-P", &self.child.id().to_string()])
+                .output()
+                .unwrap();
+            let pids: Vec<i32> = String::from_utf8_lossy(&out.stdout)
+                .split_whitespace()
+                .filter_map(|p| p.parse().ok())
+                .filter(|p| Some(*p) != old)
+                .collect();
+            if let [pid] = pids[..] {
+                return pid;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "no browser under the supervisor: {pids:?}\n{}",
+                self.context()
+            );
+            self.wait(self.got.len(), Duration::from_millis(50), |_| false);
+        }
+    }
+
+    /// `state/sighurt/crashes.log`'s records.
+    fn crashes(&self) -> Vec<String> {
+        fs::read_to_string(self.dir.join("state/sighurt/crashes.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// [`Self::start_seeded`] with `TERM` set to `term`, and the pty as the controlling terminal
@@ -178,7 +234,15 @@ impl Terminal {
         let original = tcgetattr(&slave).unwrap();
         let stderr = fs::File::create(dir.join("stderr")).unwrap();
         let mut command = sig_command();
-        command.env_remove("TMUX").envs(env(&dir));
+        let env = env(&dir);
+        // An empty `SIG_NO_RESTART` in `env`: `sig` with its crash supervisor.
+        let supervised = env
+            .iter()
+            .any(|(k, v)| k == "SIG_NO_RESTART" && v.is_empty());
+        command.env_remove("TMUX").envs(env);
+        if supervised {
+            command.env_remove("SIG_NO_RESTART");
+        }
         if controlling {
             // SAFETY: setsid(2) and ioctl(2) only, between fork and exec. The session's id is
             // the child's pid, which the watchdog kills as a process group.
@@ -227,6 +291,8 @@ impl Terminal {
             original,
             got: Vec::new(),
             answered: false,
+            reanswer: false,
+            answers: 0,
             replies,
             dir,
             stop: Some(stop),
@@ -242,8 +308,12 @@ impl Terminal {
             match rustix::io::read(&self.master, &mut buf) {
                 Ok(n) if n > 0 => {
                     self.got.extend_from_slice(&buf[..n]);
-                    if !self.answered && has(&self.got, DA1) {
+                    let probes = || self.got.windows(DA1.len()).filter(|w| *w == DA1).count();
+                    if (!self.answered && has(&self.got, DA1))
+                        || (self.reanswer && probes() > self.answers)
+                    {
                         self.answered = true;
+                        self.answers = probes();
                         self.answer();
                     }
                     if done(&self.got[since.min(self.got.len())..]) {
@@ -486,6 +556,18 @@ impl Terminal {
             "the alternate screen was not left\n{}",
             self.context()
         );
+        // The title the terminal had is pushed at the start and popped at the end.
+        assert!(
+            has(&self.got, b"\x1b[22;0t"),
+            "the title was not pushed\n{}",
+            self.context()
+        );
+        let popped = self.got.windows(7).rposition(|w| w == b"\x1b[23;0t");
+        assert!(
+            popped > left,
+            "the title was not popped after the alternate screen\n{}",
+            self.context()
+        );
         let now = tcgetattr(&self.slave).unwrap();
         assert!(
             termios_matches(&now, &self.original),
@@ -539,14 +621,29 @@ fn sig_command() -> Command {
     let sig = env!("CARGO_BIN_EXE_sig");
     let wrap = std::env::var("SIG_TUI_WRAP").unwrap_or_default();
     let mut words = wrap.split_whitespace();
-    match words.next() {
+    let mut command = match words.next() {
         Some(program) => {
             let mut command = Command::new(program);
             command.args(words).arg(sig);
             command
         }
         None => Command::new(sig),
-    }
+    };
+    // sig's crash supervisor off: these tests signal and read the pid they start
+    // (docs/rewrite/recover-2026-11-29.md).
+    command.env("SIG_NO_RESTART", "1");
+    command
+}
+
+/// Where "Sighurt" is first written as text, not as the end of the terminal's title
+/// (`OSC 2`, `<page title> — Sighurt`).
+fn sighurt_text(bytes: &[u8]) -> Option<usize> {
+    let dash = "\u{2014} ".as_bytes();
+    (0..bytes.len().saturating_sub(6)).find(|&i| {
+        bytes[i..].starts_with(b"Sighurt")
+            && !bytes[..i].ends_with(dash)
+            && !bytes[..i].ends_with(b"\x1b]2;")
+    })
 }
 
 fn shows(bytes: &[u8], text: &str) -> bool {
@@ -1073,6 +1170,151 @@ fn y_y_writes_the_address_with_osc_52() {
         copied,
         "y y did not write OSC 52 of {url} ({})\n{}",
         base64(url.as_bytes()),
+        term.context()
+    );
+}
+
+/// The terminal's title follows the shown tab: `OSC 2` with `<page title> — Sighurt`.
+#[test]
+fn the_terminals_title_is_the_shown_pages_title() {
+    let mut term = Terminal::start("title", &["demo://pattern"]);
+    let titled = term.wait(0, Duration::from_secs(15), |got| {
+        has(
+            got,
+            "\x1b]2;Demo: pattern \u{2014} Sighurt\x1b\\".as_bytes(),
+        )
+    });
+    assert!(titled, "no title for the page\n{}", term.context());
+    let since = term.got.len();
+    term.type_bytes(b":page.open demo://resize\r");
+    let moved = term.wait(since, Duration::from_secs(10), |got| {
+        has(got, "\x1b]2;Demo: resize \u{2014} Sighurt\x1b\\".as_bytes())
+    });
+    assert!(
+        moved,
+        "the title did not follow the page\n{}",
+        term.context()
+    );
+    // Written when it changes, not on every frame.
+    let titles = |got: &[u8]| got.windows(4).filter(|w| *w == b"\x1b]2;").count();
+    assert_eq!(titles(&term.got), 2, "{}", term.context());
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+    term.assert_restored();
+}
+
+/// `page.scroll` in text mode moves the text.
+#[test]
+fn page_scroll_moves_the_text_in_text_mode() {
+    let mut term = Terminal::start_in(
+        "scroll-text",
+        &["demo://pattern"],
+        REPLIES,
+        "mode = \"text\"",
+    );
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        shows(got, "Demo: pattern") && shows(got, "TEXT")
+    });
+    assert!(shown, "no page text\n{}", term.context());
+    // Eight rows: six for the page, which the demo page's text outgrows.
+    let since = term.got.len();
+    term.resize(80, 8);
+    let small = term.wait(since, Duration::from_secs(10), |got| {
+        shows(got, "Demo: pattern")
+    });
+    assert!(small, "no page text after the resize\n{}", term.context());
+    let since = term.got.len();
+    term.type_bytes(b":page.scroll down 20\r");
+    let scrolled = term.wait(since, Duration::from_secs(10), |got| {
+        shows(got, "Press me") || shows(got, "Agree") || shows(got, "Colour")
+    });
+    assert!(scrolled, "the text did not scroll\n{}", term.context());
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+}
+
+/// `page.scroll` in graphics mode is a pointer scroll to the engine, at the page's centre.
+#[test]
+fn page_scroll_in_graphics_mode_reaches_the_engine_as_a_pixel_scroll() {
+    let mut term = Terminal::start("scroll-graphics", &["demo://resize"]);
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    let since = term.got.len();
+    term.type_bytes(b":page.scroll down half\r");
+    // The page is 800 by 440 pixels, so half is 220 and the centre 400,220.
+    let said = term.wait(since, Duration::from_secs(10), |got| {
+        shows(got, "scroll pixels 0,220 at 400,220")
+    });
+    assert!(said, "no scroll at the engine\n{}", term.context());
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+}
+
+/// `y s` (`page.copy`) asks the engine for its selection, which reaches the clipboard.
+#[test]
+fn y_s_copies_the_engines_selection_with_osc_52() {
+    let mut term = Terminal::start("copy", &["demo://pattern"]);
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    let since = term.got.len();
+    term.type_bytes(b"ys");
+    let copied = term.wait(since, Duration::from_secs(10), |got| {
+        has(got, &osc52(b"demo selection"))
+    });
+    assert!(copied, "y s did not copy the selection\n{}", term.context());
+}
+
+/// `:page.paste` (not bound in the terminal, which pastes by itself) asks the engine to paste
+/// the clipboard, which the terminal answers over OSC 52, into the page.
+#[test]
+fn page_paste_pastes_the_terminals_clipboard_into_the_page() {
+    let mut term = Terminal::start("page-paste", &["demo://pattern"]);
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    let since = term.got.len();
+    term.type_bytes(b":page.paste\r");
+    let asked = term.wait(since, Duration::from_secs(10), |got| has(got, OSC52_QUERY));
+    assert!(
+        asked,
+        "page.paste did not query the clipboard\n{}",
+        term.context()
+    );
+    let since = term.got.len();
+    term.type_bytes(&osc52(b"clip-text"));
+    let typed = term.wait(since, Duration::from_secs(10), |got| {
+        shows(got, "clip-text")
+    });
+    assert!(
+        typed,
+        "the page did not get the pasted text\n{}",
+        term.context()
+    );
+}
+
+/// A page that copies a picture (`demo://copy-image`, on a click) in a terminal with no Wayland
+/// session: a terminal copies text only, so the user is told and nothing is written as OSC 52.
+#[test]
+fn a_pages_picture_is_not_copied_in_a_terminal_without_wl_copy_and_the_user_is_told() {
+    let mut term = Terminal::start("copy-image", &["demo://copy-image"]);
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    let since = term.got.len();
+    term.type_bytes(b"\x1b[<0;10;5M\x1b[<0;10;5m");
+    let told = term.wait(since, Duration::from_secs(10), |got| {
+        shows(got, "picture could not be copied")
+    });
+    assert!(told, "the user was not told\n{}", term.context());
+    assert!(
+        !has(&term.got[since..], b"\x1b]52;"),
+        "something was written to the clipboard\n{}",
         term.context()
     );
 }
@@ -2603,6 +2845,132 @@ fn dump_prints_the_page_as_text_to_a_pipe() {
     assert!(!out.contains('\x1b'), "escape sequences in the dump");
 }
 
+/// The experience's commands from the `:` line, a `[keys]` binding and a mouse button, with
+/// the tree's experience: the default one's `help` (a new tab with sig://help).
+#[test]
+fn the_experiences_help_runs_from_the_line_a_toml_binding_and_a_mouse_button() {
+    let config = "[keys]\n\"ctrl-g\" = \"help\"\n[input.buttons]\nback = \"help\"\n";
+    let mut term = Terminal::start_in("experience-help", &["demo://pattern"], REPLIES, config);
+    let shown = term.wait(0, Duration::from_secs(15), |got| has(got, b"[1/1]"));
+    assert!(shown, "the page did not show\n{}", term.context());
+    for (how, bytes, tabs) in [
+        ("the line", &b":help\r"[..], 2),
+        ("a [keys] binding", &b"\x07"[..], 3),
+        (
+            "the back button",
+            &b"\x1b[<128;10;10M\x1b[<128;10;10m"[..],
+            4,
+        ),
+    ] {
+        term.type_bytes(bytes);
+        let start = Instant::now();
+        while term.tabs().1 != tabs {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "help from {how} opened no tab\n{}",
+                term.context()
+            );
+        }
+        // Back to the first tab, whose page has the keyboard, for the next way in.
+        term.type_bytes(b"\x1b1");
+        let start = Instant::now();
+        while term.tabs().0 != 1 {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{}",
+                term.context()
+            );
+        }
+    }
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+}
+
+/// A computed command typed with its argument, bound from `[keys]`, and a mode by address,
+/// with `tests/fixtures/experience.rs` compiled in. It runs only in a `sig` built so, in a
+/// target directory of its own (a `sig` built with another experience must not land in the
+/// shared one):
+///
+/// ```sh
+/// SIGHURT_EXPERIENCE=$PWD/apps/sighurt-browser/tests/fixtures/experience.rs \
+/// CARGO_TARGET_DIR=<a directory of its own> tools/cargo test -p sighurt-browser \
+///     --no-default-features --features frontend-tui,engine-demo --test tui a_compiled_in
+/// ```
+#[test]
+fn a_compiled_in_experience_computes_commands_and_starts_modes_by_address() {
+    let fixture = option_env!("SIGHURT_EXPERIENCE").unwrap_or_default();
+    if !fixture.ends_with("tests/fixtures/experience.rs") {
+        eprintln!("skipped: sig was not built with tests/fixtures/experience.rs");
+        return;
+    }
+    let config = "[keys]\n\"ctrl-g\" = \"demo resize\"\n";
+    let mut term = Terminal::start_in("experience-fixture", &["demo://pattern"], REPLIES, config);
+    let shown = term.wait(0, Duration::from_secs(15), |got| has(got, b"[1/1]"));
+    assert!(shown, "the page did not show\n{}", term.context());
+    let indicator = |report: &str| report_value(report, "keymap_indicator");
+    // Typed with its argument: the resize page, which starts RESIZING.
+    term.type_bytes(b":demo resize\r");
+    let report = term.report_until(|r| indicator(r) == "\"RESIZING\"");
+    assert_eq!(indicator(&report), "\"RESIZING\"", "{report}");
+    // Leaving the address hands back the mode it left.
+    term.type_bytes(b":demo pattern\r");
+    let report = term.report_until(|r| indicator(r) == "null");
+    assert_eq!(indicator(&report), "null", "{report}");
+    // Bound from the file, with its argument.
+    term.type_bytes(b"\x07");
+    let report = term.report_until(|r| indicator(r) == "\"RESIZING\"");
+    assert_eq!(indicator(&report), "\"RESIZING\"", "{report}");
+    term.type_bytes(b":browser.quit\r");
+    assert!(term.exit().success(), "{}", term.context());
+}
+
+/// `sig --check-config` with `config` as the configuration file: a good one, and a faulty one.
+/// The compiled-in experience is the tree's (a faulty one is `main`'s unit test,
+/// `check_config_reports_the_experience_and_the_file`: the experience is `run`'s argument).
+#[test]
+fn check_config_names_the_experience_and_every_problem() {
+    let check = |name: &str, config: &str| {
+        let dir = std::env::temp_dir().join(format!("sig-check-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("config/sighurt")).unwrap();
+        fs::write(dir.join("config/sighurt/config.toml"), config).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_sig"))
+            .arg("--check-config")
+            .env("HOME", dir.join("home"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        (
+            output.status,
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+    let (status, out) = check("good", "version = 1\n[engines]\ndefault = \"demo\"\n");
+    assert!(status.success(), "{status:?}\n{out}");
+    assert!(
+        out.starts_with(
+            "experience: sighurt-config-example's configure()\nexperience: no problems\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("config.toml, in the terminal: no problems"),
+        "{out}"
+    );
+    let (status, out) = check("bad", "version = 1\n[keys]\n\"g u\" = \"up\"\n");
+    assert_eq!(status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("config.toml, in the terminal: 1 problems:"),
+        "{out}"
+    );
+    assert!(out.contains("up"), "{out}");
+}
+
 /// `--help`, `--version` and `--default-config` into a pipe nobody reads (`| head -1` once
 /// it has its line): sig ends normally, without a panic's message.
 #[test]
@@ -3873,9 +4241,7 @@ fn a_new_tab_over_a_picture_shows_home_and_the_picture_comes_back() {
     assert!(home, "the new tab does not show home\n{}", term.context());
     let after = &term.got[since..];
     let delete = after.windows(7).position(|w| w == b"\x1b_Ga=d,");
-    let text = after
-        .windows(b"Sighurt".len())
-        .position(|w| w == b"Sighurt");
+    let text = sighurt_text(after);
     assert!(
         delete.is_some_and(|delete| text.is_some_and(|text| delete < text)),
         "the picture was not deleted before home's text ({delete:?}, {text:?})\n{}",
@@ -3911,9 +4277,7 @@ fn a_new_tab_over_a_picture_shows_home_and_the_picture_comes_back() {
         let blanked = after
             .windows(blank.len())
             .position(|w| w == blank.as_slice());
-        let text = after
-            .windows(b"Sighurt".len())
-            .position(|w| w == b"Sighurt");
+        let text = sighurt_text(after);
         assert!(
             blanked.is_some_and(|blanked| text.is_some_and(|text| blanked < text)),
             "round {round}: the sixel was not blanked before home's text\n{}",
@@ -4094,7 +4458,7 @@ fn ask_trigger(text_mode: bool) -> Vec<u8> {
 }
 
 /// `page` (a demo://ask-* address) in the terminal's graphics mode and then in text mode: a click
-/// in the page area (Space in text mode) asks, the steps answer, and the page's title says
+/// in the page area (on its button in text mode) asks, the steps answer, and the page's title says
 /// `answer` (its whole title is the answer). The terminal never wrote `never` (a password).
 fn ask(name: &str, page: &str, steps: &[Step], answer: &str, never: Option<&str>) {
     for (mode, tui) in [("graphics", ""), ("text", "mode = \"text\"")] {
@@ -4346,4 +4710,835 @@ fn tab_pick_filters_the_tabs_and_enter_shows_the_pick() {
         "the third tab was not shown\n{}",
         term.context()
     );
+}
+
+// ── Link hints (docs/rewrite/hints-2026-11-29.md) ─────────────────────────────────────────
+
+/// What the fake terminal's screen shows after `sig`'s writes: the cursor moves, the colours
+/// and the text of the sequences the cell grid writes, enough to say which cell holds what in
+/// which background. Pictures (kitty's APC, sixel's DCS) and every other sequence change
+/// nothing here. 0-based rows and columns, 80×24.
+struct Screen {
+    cells: Vec<(char, Option<u16>)>,
+}
+
+/// The background the hint labels are drawn in (`sighurt_tui::hints`: black on yellow).
+const LABEL_BG: u16 = 226;
+const SCREEN_COLS: usize = 80;
+const SCREEN_ROWS: usize = 24;
+/// The kitty z-index that puts the page's picture below cell backgrounds.
+const BELOW_BACKGROUNDS: &[u8] = b"z=-1073741825";
+
+impl Screen {
+    fn replay(bytes: &[u8]) -> Self {
+        let text: Vec<char> = String::from_utf8_lossy(bytes).chars().collect();
+        let mut screen = Screen {
+            cells: vec![(' ', None); SCREEN_COLS * SCREEN_ROWS],
+        };
+        let (mut row, mut col, mut saved) = (0usize, 0usize, (0usize, 0usize));
+        let mut bg: Option<u16> = None;
+        let mut i = 0;
+        while i < text.len() {
+            let ch = text[i];
+            i += 1;
+            match ch {
+                '\x1b' => {
+                    let Some(&next) = text.get(i) else { break };
+                    i += 1;
+                    match next {
+                        '[' => {
+                            let start = i;
+                            while i < text.len() && !('\x40'..='\x7e').contains(&text[i]) {
+                                i += 1;
+                            }
+                            let Some(&last) = text.get(i) else { break };
+                            let params: String = text[start..i].iter().collect();
+                            i += 1;
+                            if params.starts_with(['?', '>', '<', '=']) {
+                                continue;
+                            }
+                            let numbers: Vec<usize> =
+                                params.split(';').map(|p| p.parse().unwrap_or(0)).collect();
+                            let n = |k: usize, default: usize| match numbers.get(k) {
+                                Some(&0) | None => default,
+                                Some(&v) => v,
+                            };
+                            match last {
+                                'H' | 'f' => {
+                                    row = (n(0, 1) - 1).min(SCREEN_ROWS - 1);
+                                    col = (n(1, 1) - 1).min(SCREEN_COLS - 1);
+                                }
+                                'C' => col = (col + n(0, 1)).min(SCREEN_COLS - 1),
+                                'D' => col = col.saturating_sub(n(0, 1)),
+                                'G' => col = (n(0, 1) - 1).min(SCREEN_COLS - 1),
+                                'A' => row = row.saturating_sub(n(0, 1)),
+                                'B' => row = (row + n(0, 1)).min(SCREEN_ROWS - 1),
+                                's' if params.is_empty() => saved = (row, col),
+                                'u' if params.is_empty() => (row, col) = saved,
+                                'J' => {
+                                    let from = if numbers[0] == 2 {
+                                        0
+                                    } else {
+                                        row * SCREEN_COLS + col
+                                    };
+                                    for cell in &mut screen.cells[from..] {
+                                        *cell = (' ', None);
+                                    }
+                                }
+                                'K' => {
+                                    let (from, to) = match numbers[0] {
+                                        2 => (row * SCREEN_COLS, (row + 1) * SCREEN_COLS),
+                                        _ => (row * SCREEN_COLS + col, (row + 1) * SCREEN_COLS),
+                                    };
+                                    for cell in &mut screen.cells[from..to] {
+                                        *cell = (' ', None);
+                                    }
+                                }
+                                'm' => {
+                                    let mut k = 0;
+                                    let parts: Vec<&str> = params.split(';').collect();
+                                    while k < parts.len() {
+                                        match parts[k] {
+                                            "" | "0" | "49" => bg = None,
+                                            "48" if parts.get(k + 1) == Some(&"5") => {
+                                                bg = parts.get(k + 2).and_then(|p| p.parse().ok());
+                                                k += 2;
+                                            }
+                                            "48" => {
+                                                bg = Some(1000);
+                                                k += 4;
+                                            }
+                                            "38" if parts.get(k + 1) == Some(&"5") => k += 2,
+                                            "38" => k += 4,
+                                            p => {
+                                                if let Ok(v @ 40..=47) = p.parse::<u16>() {
+                                                    bg = Some(v - 40);
+                                                }
+                                            }
+                                        }
+                                        k += 1;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        '_' | 'P' | ']' | '^' => {
+                            // A string: a picture or an OSC, up to BEL or ST.
+                            while i < text.len()
+                                && text[i] != '\x07'
+                                && !(text[i] == '\x1b' && text.get(i + 1) == Some(&'\\'))
+                            {
+                                i += 1;
+                            }
+                            i += if text.get(i) == Some(&'\x07') { 1 } else { 2 };
+                        }
+                        '7' => saved = (row, col),
+                        '8' => (row, col) = saved,
+                        _ => {}
+                    }
+                }
+                '\r' => col = 0,
+                '\n' => row = (row + 1).min(SCREEN_ROWS - 1),
+                '\x08' => col = col.saturating_sub(1),
+                c if c >= ' ' => {
+                    if col < SCREEN_COLS {
+                        screen.cells[row * SCREEN_COLS + col] = (c, bg);
+                        col += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        screen
+    }
+
+    fn line(&self, row: usize) -> String {
+        self.cells[row * SCREEN_COLS..(row + 1) * SCREEN_COLS]
+            .iter()
+            .map(|(c, _)| *c)
+            .collect()
+    }
+
+    fn dump(&self) -> String {
+        (0..SCREEN_ROWS)
+            .map(|row| {
+                let line: String = (0..SCREEN_COLS)
+                    .map(|col| match self.cells[row * SCREEN_COLS + col] {
+                        (c, Some(LABEL_BG)) => c.to_ascii_uppercase(),
+                        (c, _) => c,
+                    })
+                    .collect();
+                format!("{row:2} |{line}|")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Where `text` starts (row, column), the first row from the top.
+    fn find(&self, text: &str) -> Option<(usize, usize)> {
+        (0..SCREEN_ROWS).find_map(|row| self.line(row).find(text).map(|col| (row, col)))
+    }
+
+    /// The labels on the screen below its first row: each run of cells in the label
+    /// background as (row, column, text), in reading order.
+    fn badges(&self) -> Vec<(usize, usize, String)> {
+        let mut out: Vec<(usize, usize, String)> = Vec::new();
+        for row in 1..SCREEN_ROWS {
+            let mut run: Option<(usize, String)> = None;
+            for col in 0..SCREEN_COLS {
+                match (self.cells[row * SCREEN_COLS + col], run.as_mut()) {
+                    ((c, Some(LABEL_BG)), Some((_, text))) => text.push(c),
+                    ((c, Some(LABEL_BG)), None) => run = Some((col, c.to_string())),
+                    (_, _) => {
+                        if let Some((start, text)) = run.take() {
+                            out.push((row, start, text));
+                        }
+                    }
+                }
+            }
+            if let Some((start, text)) = run.take() {
+                out.push((row, start, text));
+            }
+        }
+        out
+    }
+
+    /// The labels shown, in alphabetical order (reading order is not document order when
+    /// targets sit side by side).
+    fn labels(&self) -> Vec<String> {
+        let mut labels: Vec<String> = self.badges().into_iter().map(|(.., text)| text).collect();
+        labels.sort();
+        labels
+    }
+}
+
+/// The `demo://hints` labels with the home row's alphabet `asdfghjkl`: eight targets, one key each, in
+/// document order (101 to 108): `f` is the button (104), `h` the field.
+const EIGHT_LABELS: [&str; 8] = ["a", "s", "d", "f", "g", "h", "j", "k"];
+/// The same, alphabetically (what [`Screen::labels`] gives).
+const SORTED_LABELS: [&str; 8] = ["a", "d", "f", "g", "h", "j", "k", "s"];
+
+impl Terminal {
+    /// Reads what `sig` writes until the screen they make satisfies `done`, for `timeout`.
+    /// Returns the screen, and whether it does.
+    fn screen_until(
+        &mut self,
+        timeout: Duration,
+        done: impl Fn(&Screen) -> bool,
+    ) -> (Screen, bool) {
+        let start = Instant::now();
+        loop {
+            self.wait(self.got.len(), Duration::from_millis(50), |_| false);
+            let screen = Screen::replay(&self.got);
+            if done(&screen) {
+                return (screen, true);
+            }
+            if start.elapsed() > timeout {
+                return (screen, false);
+            }
+        }
+    }
+
+    /// The text of the saved session, once `sig` has exited.
+    fn saved_session(&self) -> String {
+        fs::read_to_string(self.dir.join("state/sighurt/session.toml")).unwrap_or_default()
+    }
+}
+
+/// The labels of `demo://hints` in graphics mode sit at the cells under each target's top-left
+/// corner: the page's rows start at row 1, its 800×440 pixels are 80×22 cells.
+fn assert_graphics_label_cells(screen: &Screen, context: &str) {
+    let badges = screen.badges();
+    assert_eq!(
+        screen.labels(),
+        SORTED_LABELS,
+        "{context}\n{}",
+        screen.dump()
+    );
+    // (column, row from the page's first row) of nodes 101 to 108: x / 10, y / 20.
+    let cells = [
+        (4, 2),
+        (4, 4),
+        (4, 7),
+        (24, 2),
+        (24, 4),
+        (24, 7),
+        (26, 9),
+        (4, 21),
+    ];
+    let mut want: Vec<(usize, usize, &str)> = cells
+        .iter()
+        .zip(EIGHT_LABELS)
+        .map(|(&(col, row), label)| (row + 1, col, label))
+        .collect();
+    want.sort_by_key(|&(row, col, _)| (row, col));
+    let got: Vec<(usize, usize, &str)> = badges
+        .iter()
+        .map(|(r, c, t)| (*r, *c, t.as_str()))
+        .collect();
+    // Reading order puts 104 (row 3, column 24) before 102 (row 5): the labels are in
+    // document order, and the cells are where their rectangles are.
+    let mut by_label = got.clone();
+    by_label.sort_by_key(|&(.., t)| t);
+    let mut want_by_label = want.clone();
+    want_by_label.sort_by_key(|&(.., t)| t);
+    assert_eq!(by_label, want_by_label, "{context}\n{}", screen.dump());
+}
+
+/// Text mode: `f` labels the page's links and controls at their first cells, a typo is
+/// ignored, the label of the button presses it, `F` opens a link in a new tab, `y l` copies
+/// one's address (OSC 52), and Escape takes the labels away and gives nothing to the page.
+#[test]
+fn text_mode_hints_label_the_cells_of_the_links_and_typing_a_label_acts() {
+    let mut term = Terminal::start_in("hints-text", &["demo://hints"], REPLIES, "mode = \"text\"");
+    let (plain, shown) = term.screen_until(Duration::from_secs(15), |s| {
+        s.find("Pattern link").is_some() && s.find("Below").is_some()
+    });
+    assert!(shown, "no page text\n{}\n{}", plain.dump(), term.context());
+    assert!(
+        plain.badges().is_empty(),
+        "labels with no hint mode\n{}",
+        plain.dump()
+    );
+    assert!(
+        images(&term.got).is_empty(),
+        "text mode sent an image\n{}",
+        term.context()
+    );
+    let first_of = |name: &str| plain.find(name).unwrap_or_else(|| panic!("no {name}"));
+
+    term.type_bytes(b"f");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels() == SORTED_LABELS);
+    assert!(
+        ok,
+        "f did not label the eight targets\n{}\n{}",
+        on.dump(),
+        term.context()
+    );
+    assert!(
+        has(&term.got, b"48;5;226"),
+        "no yellow background written\n{}",
+        term.context()
+    );
+    let badges = on.badges();
+    // One paragraph a line: the labels go down the page, and cover the first cells of the three
+    // links' texts.
+    assert!(badges.windows(2).all(|w| w[0].0 < w[1].0), "{}", on.dump());
+    for (badge, name) in badges
+        .iter()
+        .zip(["Pattern link", "Animation link", "Help link"])
+    {
+        assert_eq!((badge.0, badge.1), first_of(name), "{name}\n{}", on.dump());
+    }
+    // The text under a label is the link's: what the label does not cover is still there.
+    assert!(on.find("ttern link").is_some(), "{}", on.dump());
+
+    // A letter no label has changes nothing: the labels stay.
+    term.type_bytes(b"z");
+    let (still, _) = term.screen_until(Duration::from_millis(600), |_| false);
+    assert_eq!(
+        still.labels(),
+        SORTED_LABELS,
+        "a typo threw the labels away\n{}",
+        still.dump()
+    );
+
+    // `f` is the button's: pressed once, hint mode over, the heading counts it.
+    term.type_bytes(b"f");
+    let (done, ok) = term.screen_until(Duration::from_secs(10), |s| {
+        s.badges().is_empty() && s.find("pressed 1, unchecked").is_some()
+    });
+    assert!(
+        ok,
+        "the button was not pressed or the labels stayed\n{}\n{}",
+        done.dump(),
+        term.context()
+    );
+    assert_eq!(term.tabs(), (1, 1), "{}", term.context());
+
+    // Escape: the labels go, and the page is given nothing.
+    term.type_bytes(b"f");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels() == SORTED_LABELS);
+    assert!(ok, "second f\n{}\n{}", on.dump(), term.context());
+    term.type_bytes(b"\x1b");
+    let (off, ok) = term.screen_until(Duration::from_secs(10), |s| {
+        s.badges().is_empty() && s.find("Pattern link").is_some()
+    });
+    assert!(
+        ok,
+        "Escape left labels or the text under them\n{}\n{}",
+        off.dump(),
+        term.context()
+    );
+    let (after, _) = term.screen_until(Duration::from_millis(800), |_| false);
+    assert!(
+        after.badges().is_empty() && after.find("pressed 1, unchecked").is_some(),
+        "Escape pressed something or left labels\n{}",
+        after.dump()
+    );
+
+    // `y l` and a copies the first link's address.
+    let since = term.got.len();
+    term.type_bytes(b"yl");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| {
+        s.labels().len() == 5 || s.labels().len() == 6
+    });
+    // Copy labels only the links: 101, 102, 103, 107 and 108 (five).
+    assert!(
+        ok && on.labels() == ["a", "d", "f", "g", "s"],
+        "y l\n{}\n{}",
+        on.dump(),
+        term.context()
+    );
+    term.type_bytes(b"a");
+    let copied = term.wait(since, Duration::from_secs(10), |got| {
+        has(got, &osc52(b"demo:pattern"))
+    });
+    assert!(copied, "no OSC 52 of demo:pattern\n{}", term.context());
+
+    // `F` and the first link's label: a new tab on the page.
+    term.type_bytes(b"F");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels().len() == 5);
+    assert!(ok, "F\n{}\n{}", on.dump(), term.context());
+    term.type_bytes(b"a");
+    let opened = term.report_until(|json| json.contains("\"active_tab\":2"));
+    assert!(
+        opened.contains("\"active_tab\":2"),
+        "no new tab\n{opened}\n{}",
+        term.context()
+    );
+    assert_eq!(term.tabs(), (2, 2), "{}", term.context());
+    let (tab, ok) = term.screen_until(Duration::from_secs(10), |s| s.badges().is_empty());
+    assert!(ok, "labels in the new tab\n{}", tab.dump());
+
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+    term.assert_restored();
+}
+
+/// Graphics mode with kitty: `f` writes the labels over the picture's cells and sends the
+/// picture again below cell backgrounds (`z=-1073741825`), typing a label acts, and the end of
+/// hint mode (Escape, or a pick) sends the picture again without a z-index.
+#[test]
+fn kitty_hints_put_the_picture_below_the_label_cells_and_restore_it() {
+    let mut term = Terminal::start("hints-kitty", &["demo://hints"]);
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "no picture\n{}", term.context());
+    let plain = |got: &[u8]| {
+        kitty_placements(got)
+            .iter()
+            .any(|(control, _)| !has(control, b"z="))
+    };
+    assert!(
+        plain(&term.got),
+        "the first picture has a z-index\n{}",
+        term.context()
+    );
+    assert!(Screen::replay(&term.got).badges().is_empty());
+
+    let since = term.got.len();
+    term.type_bytes(b"f");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels() == SORTED_LABELS);
+    assert!(ok, "f\n{}\n{}", on.dump(), term.context());
+    assert_graphics_label_cells(&on, "kitty, f");
+    let below = term.wait(since, Duration::from_secs(10), |got| {
+        kitty_placements(got)
+            .iter()
+            .any(|(control, _)| has(control, BELOW_BACKGROUNDS))
+    });
+    assert!(
+        below,
+        "the picture was not sent again below the backgrounds\n{}",
+        term.context()
+    );
+
+    // Escape: no labels, and the picture sent again without z.
+    let since = term.got.len();
+    term.type_bytes(b"\x1b");
+    let (off, ok) = term.screen_until(Duration::from_secs(10), |s| s.badges().is_empty());
+    assert!(ok, "Escape left labels\n{}\n{}", off.dump(), term.context());
+    let restored = term.wait(since, Duration::from_secs(10), plain);
+    assert!(
+        restored,
+        "the picture was not sent again as it was\n{}",
+        term.context()
+    );
+    assert!(
+        !kitty_placements(&term.got[since..])
+            .iter()
+            .any(|(c, _)| has(c, BELOW_BACKGROUNDS)),
+        "a picture below the backgrounds after Escape\n{}",
+        term.context()
+    );
+
+    // A pick ends it the same way and acts: the button is `f`.
+    term.type_bytes(b"f");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels() == SORTED_LABELS);
+    assert!(ok, "second f\n{}\n{}", on.dump(), term.context());
+    let since = term.got.len();
+    term.type_bytes(b"f");
+    let (off, ok) = term.screen_until(Duration::from_secs(10), |s| s.badges().is_empty());
+    assert!(
+        ok,
+        "the pick left labels\n{}\n{}",
+        off.dump(),
+        term.context()
+    );
+    assert!(
+        term.wait(since, Duration::from_secs(10), plain),
+        "{}",
+        term.context()
+    );
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+    term.assert_restored();
+    let session = term.saved_session();
+    assert!(
+        session.contains("Hints: pressed 1, unchecked"),
+        "the button was not pressed once: {session}\n{}",
+        term.context()
+    );
+}
+
+/// Graphics mode with sixel: the labels are cells over the picture, and when hint mode ends
+/// the picture is sent again (the cells written over it would stay otherwise).
+#[test]
+fn sixel_hints_write_label_cells_and_send_the_picture_again_at_the_end() {
+    let mut term = Terminal::start_with("hints-sixel", &["demo://hints"], SIXEL_REPLIES);
+    let shown = term.wait(0, Duration::from_secs(15), sixel_image);
+    assert!(shown, "no sixel\n{}", term.context());
+    assert!(Screen::replay(&term.got).badges().is_empty());
+
+    term.type_bytes(b"f");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels() == SORTED_LABELS);
+    assert!(ok, "f\n{}\n{}", on.dump(), term.context());
+    assert_graphics_label_cells(&on, "sixel, f");
+    assert!(
+        !has(&term.got, b"_Ga=T"),
+        "a kitty image\n{}",
+        term.context()
+    );
+
+    let since = term.got.len();
+    term.type_bytes(b"\x1b");
+    let (off, ok) = term.screen_until(Duration::from_secs(10), |s| s.badges().is_empty());
+    assert!(ok, "Escape left labels\n{}\n{}", off.dump(), term.context());
+    let again = term.wait(since, Duration::from_secs(10), sixel_image);
+    assert!(
+        again,
+        "no sixel after Escape: the cells stay over the picture\n{}",
+        term.context()
+    );
+
+    // A label typed in graphics mode acts there too.
+    term.type_bytes(b"f");
+    let (on, ok) = term.screen_until(Duration::from_secs(10), |s| s.labels() == SORTED_LABELS);
+    assert!(ok, "second f\n{}\n{}", on.dump(), term.context());
+    let since = term.got.len();
+    term.type_bytes(b"f");
+    let (off, ok) = term.screen_until(Duration::from_secs(10), |s| s.badges().is_empty());
+    assert!(
+        ok,
+        "the pick left labels\n{}\n{}",
+        off.dump(),
+        term.context()
+    );
+    assert!(
+        term.wait(since, Duration::from_secs(10), sixel_image),
+        "{}",
+        term.context()
+    );
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+    let session = term.saved_session();
+    assert!(
+        session.contains("Hints: pressed 1, unchecked"),
+        "{session}\n{}",
+        term.context()
+    );
+    term.assert_restored();
+}
+
+// ── The crash supervisor (docs/rewrite/recover-2026-11-29.md) ─────────────────────────────
+
+/// The name of process `pid` (`/proc/<pid>/comm`).
+#[cfg(target_os = "linux")]
+fn comm(pid: i32) -> String {
+    fs::read_to_string(format!("/proc/{pid}/comm"))
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// Whether process `pid` is gone (or a zombie nobody has reaped yet).
+fn gone(pid: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
+        return stat
+            .rsplit(')')
+            .next()
+            .is_some_and(|s| s.trim_start().starts_with('Z'));
+    }
+    // SAFETY: kill(2) with no signal only asks whether the pid exists.
+    unsafe { libc::kill(pid, 0) != 0 }
+}
+
+/// A supervised `sig` is two processes: the supervisor, which the launcher started and which
+/// passes SIGUSR1 and SIGTERM on, and the browser, which gets the terminal's input and resize.
+/// SIGTERM to the supervisor saves the session and both exit 0, the terminal restored.
+#[test]
+fn supervised_sig_passes_signals_on_and_its_browser_gets_input_and_resize() {
+    let mut term = Terminal::start_supervised("sup-signals", &["demo://pattern"], "");
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    let browser = term.browser(None);
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(comm(term.child.id() as i32), "sig-supervisor");
+        assert_eq!(comm(browser), "sig");
+    }
+    // SIGUSR1 to the supervisor: the browser's report.
+    assert_eq!(term.tabs(), (1, 1));
+    let since = term.got.len();
+    term.type_bytes(b"o");
+    let editing = term.wait(since, Duration::from_secs(10), |got| {
+        has(got, "\x1b[24H→".as_bytes()) && has(got, b"demo://pattern")
+    });
+    assert!(editing, "`o` did not reach the browser\n{}", term.context());
+    term.type_bytes(b"\r");
+    // The pty is the controlling terminal: its new size signals the foreground group.
+    let since = term.got.len();
+    term.resize(100, 30);
+    let resized = term.wait(since, Duration::from_secs(10), |got| {
+        image(got, 100, 28, 1000, 560)
+    });
+    assert!(resized, "no image of the new size\n{}", term.context());
+    // SAFETY: kill(2) on the supervisor.
+    unsafe { libc::kill(term.child.id() as i32, libc::SIGTERM) };
+    let status = term.exit();
+    assert_eq!(status.code(), Some(0), "{status:?}\n{}", term.context());
+    term.assert_restored();
+    assert!(gone(browser), "the browser outlived its supervisor");
+    assert!(term.dir.join("state/sighurt/session.toml").exists());
+    assert!(term.crashes().is_empty());
+}
+
+/// A browser killed by SIGSEGV after 10 s is started again with its tabs and a notice, and the
+/// crash is recorded (mode 0600, nothing of a page).
+#[test]
+fn supervised_sig_starts_again_after_a_crash_with_its_tabs_and_a_notice() {
+    let mut term =
+        Terminal::start_supervised("sup-crash", &["demo://pattern", "demo://animation"], "");
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    // Past the crash-loop guard's 10 seconds.
+    let since = term.got.len();
+    term.wait(since, Duration::from_secs(11), |_| false);
+    let first = term.browser(None);
+    // SAFETY: kill(2) on the browser.
+    unsafe { libc::kill(first, libc::SIGSEGV) };
+    let since = term.got.len();
+    let second = term.browser(Some(first));
+    let told = term.wait(since, Duration::from_secs(15), |got| {
+        shows(got, "crashed (SIGSEGV)")
+    });
+    assert!(told, "no notice of the crash\n{}", term.context());
+    // The same two tabs, the first shown, and no home tab added.
+    assert_eq!(term.tabs(), (1, 2));
+    let crashes = term.crashes();
+    assert_eq!(crashes.len(), 1, "{crashes:?}");
+    assert!(
+        crashes[0].contains("frontend=tui signal=SIGSEGV")
+            && crashes[0].contains(&format!("pid={first} "))
+            && crashes[0].ends_with("restart=1")
+            && !crashes[0].contains("demo"),
+        "{crashes:?}"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let log = fs::metadata(term.dir.join("state/sighurt/crashes.log")).unwrap();
+        assert_eq!(log.permissions().mode() & 0o777, 0o600);
+    }
+    // SAFETY: kill(2) on the supervisor.
+    unsafe { libc::kill(term.child.id() as i32, libc::SIGTERM) };
+    let status = term.exit();
+    assert_eq!(status.code(), Some(0), "{status:?}\n{}", term.context());
+    term.assert_restored();
+    assert!(gone(second));
+}
+
+/// A crash within 10 s of the start: the browser after it loads no page and shows a home tab
+/// beside the restored ones. The third crash within a minute ends the supervisor by SIGSEGV,
+/// the terminal put back.
+#[test]
+fn supervised_sig_guards_against_a_crash_loop_and_gives_up_at_the_third() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut term = Terminal::start_supervised("sup-loop", &["demo://pattern"], "");
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    // The session is saved a second after a change: wait for it, still well within 10 s.
+    let since = term.got.len();
+    term.wait(since, Duration::from_millis(1500), |_| false);
+    let first = term.browser(None);
+    // SAFETY: kill(2) on the browser.
+    unsafe { libc::kill(first, libc::SIGSEGV) };
+    let since = term.got.len();
+    let second = term.browser(Some(first));
+    let told = term.wait(since, Duration::from_secs(15), |got| {
+        shows(got, "crashed (SIGSEGV)")
+    });
+    assert!(told, "no notice of the crash\n{}", term.context());
+    // The restored tab and the home tab after it, shown.
+    assert_eq!(term.tabs(), (2, 2));
+    // SAFETY: kill(2) on the browser.
+    unsafe { libc::kill(second, libc::SIGSEGV) };
+    let third = term.browser(Some(second));
+    unsafe { libc::kill(third, libc::SIGSEGV) };
+    let status = term.exit();
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGSEGV),
+        "{status:?}\n{}",
+        term.context()
+    );
+    term.assert_restored();
+    let crashes = term.crashes();
+    assert_eq!(crashes.len(), 3, "{crashes:?}");
+    assert!(crashes[1].ends_with("restart=2"), "{crashes:?}");
+    assert!(crashes[2].ends_with("restart=gave-up"), "{crashes:?}");
+    let stderr = fs::read_to_string(term.dir.join("stderr")).unwrap();
+    assert!(stderr.contains("not started again"), "{stderr}");
+}
+
+/// SIGKILL to the supervisor: the browser gets SIGTERM from the kernel, saves and quits,
+/// putting the terminal back.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_browser_whose_supervisor_is_killed_quits_by_itself() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut term = Terminal::start_supervised("sup-kill", &["demo://pattern"], "");
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    let browser = term.browser(None);
+    // SAFETY: kill(2) on the supervisor.
+    unsafe { libc::kill(term.child.id() as i32, libc::SIGKILL) };
+    let status = term.child.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    let start = Instant::now();
+    while !gone(browser) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the browser outlived its supervisor\n{}",
+            term.context()
+        );
+        term.wait(term.got.len(), Duration::from_millis(50), |_| false);
+    }
+    term.wait(term.got.len(), Duration::from_millis(200), |_| false);
+    term.assert_restored();
+    assert!(term.dir.join("state/sighurt/session.toml").exists());
+}
+
+/// The supervisor passes the browser's exit code on: a configuration that stops the start is 2.
+#[test]
+fn supervised_sig_exits_with_the_browsers_code() {
+    let mut term = Terminal::start_supervised("sup-code", &["demo://pattern"], "nonsense = 1");
+    let status = term.exit();
+    assert_eq!(status.code(), Some(2), "{status:?}\n{}", term.context());
+}
+
+/// `--no-restart`, and `SIG_NO_RESTART` (every other test here sets it): one process.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_restart_and_sig_no_restart_run_no_supervisor() {
+    let check = |mut term: Terminal| {
+        let shown = term.wait(0, Duration::from_secs(15), |got| {
+            image(got, 80, 22, 800, 440)
+        });
+        assert!(shown, "the page did not show\n{}", term.context());
+        let pid = term.child.id() as i32;
+        assert_eq!(comm(pid), "sig");
+        let out = Command::new("pgrep")
+            .args(["-x", "sig", "-P", &pid.to_string()])
+            .output()
+            .unwrap();
+        assert!(out.stdout.is_empty(), "a second sig under {pid}");
+        term.type_bytes(b"q");
+        assert!(term.exit().success());
+    };
+    check(Terminal::start_supervised(
+        "sup-flag",
+        &["--no-restart", "demo://pattern"],
+        "",
+    ));
+    check(Terminal::start("sup-env", &["demo://pattern"]));
+}
+
+/// With `tests/fixtures/experience.rs` compiled in, the terminal tree has a label line above
+/// the command line: the tab's place, the mode and the zoom, redrawn as they change. It runs
+/// only in a `sig` built so, in a target directory of its own, as
+/// `a_compiled_in_experience_computes_commands_and_starts_modes_by_address` says.
+#[test]
+fn a_label_line_follows_the_mode_the_tabs_and_the_zoom() {
+    let fixture = option_env!("SIGHURT_EXPERIENCE").unwrap_or_default();
+    if !fixture.ends_with("tests/fixtures/experience.rs") {
+        eprintln!("skipped: sig was not built with tests/fixtures/experience.rs");
+        return;
+    }
+    let mut term = Terminal::start_env(
+        "labels",
+        &["demo://pattern"],
+        KITTY_REPLIES,
+        "",
+        Seed::None,
+        "xterm-kitty",
+        false,
+        |_| Vec::new(),
+    );
+    let label_row = |term: &Terminal| screen(&term.got, 80, 24)[22].trim_end().to_owned();
+    let expect = |term: &mut Terminal, keys: &str, text: &str| {
+        let since = term.got.len();
+        if !keys.is_empty() {
+            term.type_bytes(&kitty_keys(keys));
+        }
+        let start = Instant::now();
+        while label_row(term) != text {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "after {keys:?} the label line is {:?}, not {text:?}\n{}",
+                label_row(term),
+                term.context()
+            );
+            term.wait(since, Duration::from_millis(100), |_| false);
+        }
+    };
+    expect(&mut term, "", "[1/1] NORMAL 100%");
+    expect(&mut term, "\x1b", "[1/1] INSERT 100%");
+    expect(&mut term, "\x1b", "[1/1] NORMAL 100%");
+    // `t` opens the new tab's address line; Escape closes it.
+    expect(&mut term, "t", "[2/2] NORMAL 100%");
+    expect(&mut term, "\x1b", "[2/2] NORMAL 100%");
+    expect(&mut term, "+", "[2/2] NORMAL 110%");
+    let rows = screen(&term.got, 80, 24);
+    assert!(
+        !rows[23].contains("NORMAL"),
+        "the command line is below the label: {rows:?}"
+    );
+    term.type_bytes(&kitty_keys("q"));
+    let status = term.exit();
+    assert!(
+        status.success(),
+        "sig exited with {status:?}\n{}",
+        term.context()
+    );
+    term.assert_restored();
 }

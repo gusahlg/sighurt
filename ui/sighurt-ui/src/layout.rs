@@ -17,10 +17,18 @@
 //! drawn.
 //!
 //! The surfaces: a maximal run of adjacent components among a container's children is one
-//! surface, a status strip always one of its own, and each overlay layer one. Names come from a
-//! fixed pool, by the run's principal component: [`CHROME`] (the run with the address bar),
-//! [`TABS`] (the tabs without it), [`STATUS`], and [`PAGE`] for the page area, so the standard
-//! look has exactly the surfaces it always had.
+//! surface, a status strip or a label line always one of its own, and each overlay layer one.
+//! Names come from a fixed pool, by the run's principal component: [`CHROME`] (the run with the
+//! address bar), [`TABS`] (the tabs without it), [`STATUS`], [`LABEL_SURFACES`] (a label, in
+//! tree order) and [`PAGE`] for the page area, so the standard look has exactly the surfaces it
+//! always had.
+//!
+//! A label (text the experience computes) is laid out as the status strip is: a line of its own
+//! height in a column, allocated after every other component and after the status strips, and
+//! only if more than its height is left, so it is the first line dropped before the page loses
+//! its last room. As an overlay layer it is the status overlay's size at its anchor; a layer
+//! that shares an anchor with an earlier one (the status overlay or another label) sits one
+//! strip further from the corner, so they stack instead of hiding each other.
 //!
 //! With the standard tree, top to bottom: the tab strip (40 px), the toolbar (44 px) with back,
 //! forward, reload-or-stop and the address line, the page, and the status strip (20 px) if there
@@ -74,6 +82,8 @@ pub const TABS: SurfaceName = "tabs";
 pub const STATUS: SurfaceName = "status";
 /// The page area's surface, while the chrome draws a page there: [`Layout::page`].
 pub const PAGE: SurfaceName = "page";
+/// The surfaces of a tree's labels, in tree order: at most [`sighurt_api::ui::MAX_LABELS`].
+pub const LABEL_SURFACES: [SurfaceName; 3] = ["label-1", "label-2", "label-3"];
 
 /// Where the tabs go: `[chrome.standard] tabs`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -269,6 +279,21 @@ pub struct Surface {
     pub kinds: Vec<Kind>,
     /// When it shows, if it is an overlay layer.
     pub layer: Option<Show>,
+    /// The id of the label it shows, if it is a label's.
+    pub label: Option<u16>,
+}
+
+/// Where one label is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LabelLayout {
+    /// The label's id.
+    pub id: u16,
+    /// Its rectangle; empty when there is no room for it.
+    pub rect: WindowRect,
+    /// The edge facing the page, for a line.
+    pub edge: Edge,
+    /// Its anchor and when it shows, if it is an overlay layer.
+    pub layer: Option<(Anchor, Show)>,
 }
 
 /// Where everything goes, in window-logical coordinates.
@@ -289,6 +314,8 @@ pub struct Layout {
     /// The chrome's surfaces, the page area's not among them, bottom to top: the components
     /// inside a row around the page before those outside it, overlay layers last.
     pub surfaces: Vec<Surface>,
+    /// The tree's labels in tree order, each with its place.
+    pub labels: Vec<LabelLayout>,
     /// The surface with the address bar ([`CHROME`]), and the tabs when they are next to it.
     pub chrome: WindowRect,
     /// The tab strip; empty unless the tabs are a strip.
@@ -358,6 +385,8 @@ struct Placed {
     in_column: bool,
     /// Whether it comes before the page in its parent.
     before_page: bool,
+    /// Its anchor and show, if it is an overlay layer.
+    layer: Option<(Anchor, Show)>,
 }
 
 /// What a walk of the tree collects.
@@ -421,6 +450,12 @@ impl Layout {
                     layout.status = placed.rect;
                     layout.edges.status = edge(placed);
                 }
+                Component::Label(label) => layout.labels.push(LabelLayout {
+                    id: label.id,
+                    rect: placed.rect,
+                    edge: edge(placed),
+                    layer: placed.layer,
+                }),
                 _ => {}
             }
         }
@@ -439,9 +474,20 @@ impl Layout {
                 TABS
             } else if kinds.contains(&Kind::StatusBar) {
                 STATUS
+            } else if kinds.contains(&Kind::Label) {
+                // By its place among the labels, which are in tree order in `placed`.
+                let rank = walk.placed[..members[0]]
+                    .iter()
+                    .filter(|placed| placed.component.kind() == Kind::Label)
+                    .count();
+                LABEL_SURFACES[rank.min(LABEL_SURFACES.len() - 1)]
             } else {
-                // Labels and the command line have no surface yet.
+                // The command line has no surface here.
                 continue;
+            };
+            let label = match &walk.placed[members[0]].component {
+                Component::Label(label) => Some(label.id),
+                _ => None,
             };
             // From the first component's corner, as long as what they got together: a
             // component after a cut one starts at its unclipped end, outside the run.
@@ -475,6 +521,7 @@ impl Layout {
                 rect,
                 kinds,
                 layer,
+                label,
             });
         }
         layout
@@ -639,6 +686,12 @@ impl Layout {
         Some(surface.name)
     }
 
+    /// The surface the label `id` is drawn on, if the layout has it.
+    pub fn label_surface(&self, id: u16) -> Option<SurfaceName> {
+        let surface = self.surfaces.iter().find(|s| s.label == Some(id))?;
+        Some(surface.name)
+    }
+
     /// The surface called `name`, if the layout has it.
     pub fn surface(&self, name: SurfaceName) -> Option<&Surface> {
         self.surfaces.iter().find(|surface| surface.name == name)
@@ -671,8 +724,11 @@ fn lay(node: &Node, area: WindowRect, depth: usize, sizing: Sizing, walk: &mut W
             };
             let is_status =
                 |i: usize| column && component(i).is_some_and(|c| c.kind() == Kind::StatusBar);
-            // What each child gets along the axis: components in order, a status strip last
-            // and only if more than its height is left, the page the rest.
+            // A status strip or a label line: a surface of its own, allocated last.
+            let alone = |i: usize| column && component(i).is_some_and(|c| c.kind().stands_alone());
+            // What each child gets along the axis: components in order, a status strip and then
+            // the label lines last and only if more than their height is left, the page the
+            // rest.
             let full: Vec<u32> = (0..children.len())
                 .map(|i| component(i).map_or(0, |c| natural(c, column, length, sizing)))
                 .collect();
@@ -691,7 +747,7 @@ fn lay(node: &Node, area: WindowRect, depth: usize, sizing: Sizing, walk: &mut W
                 later.map(|j| reserve(&children[j], sizing)).sum()
             };
             for i in 0..children.len() {
-                if component(i).is_some() && !is_status(i) {
+                if component(i).is_some() && !alone(i) {
                     let fixed = component(i).is_some_and(|c| matches!(c.size(), Size::Fixed(_)));
                     let room = match (fixed, column) {
                         (false, _) => left,
@@ -705,10 +761,13 @@ fn lay(node: &Node, area: WindowRect, depth: usize, sizing: Sizing, walk: &mut W
                     left -= got[i];
                 }
             }
-            for i in 0..children.len() {
-                if is_status(i) && left > full[i] {
-                    got[i] = full[i];
-                    left -= full[i];
+            for strips in [Kind::StatusBar, Kind::Label] {
+                for i in 0..children.len() {
+                    let kind = component(i).map(Component::kind);
+                    if alone(i) && kind == Some(strips) && left > full[i] {
+                        got[i] = full[i];
+                        left -= full[i];
+                    }
                 }
             }
             if let Some(i) = page {
@@ -728,7 +787,7 @@ fn lay(node: &Node, area: WindowRect, depth: usize, sizing: Sizing, walk: &mut W
             };
             for (i, child) in children.iter().enumerate() {
                 let starts = match component(i) {
-                    Some(_) if !is_status(i) => nominal.unwrap_or(at),
+                    Some(_) if !alone(i) => nominal.unwrap_or(at),
                     _ => at,
                 };
                 let rect = match column {
@@ -737,7 +796,7 @@ fn lay(node: &Node, area: WindowRect, depth: usize, sizing: Sizing, walk: &mut W
                 };
                 at += got[i];
                 nominal = match component(i) {
-                    Some(_) if !is_status(i) => Some(starts + nominal_size[i]),
+                    Some(_) if !alone(i) => Some(starts + nominal_size[i]),
                     _ => None,
                 };
                 let Some(component) = component(i) else {
@@ -745,8 +804,8 @@ fn lay(node: &Node, area: WindowRect, depth: usize, sizing: Sizing, walk: &mut W
                     lay(child, rect, depth + 1, sizing, walk);
                     continue;
                 };
-                // A status strip is a surface of its own.
-                if is_status(i) {
+                // A status strip or a label line is a surface of its own.
+                if alone(i) {
                     end_run(&mut run, walk);
                 }
                 walk.placed.push(Placed {
@@ -755,9 +814,10 @@ fn lay(node: &Node, area: WindowRect, depth: usize, sizing: Sizing, walk: &mut W
                     full: full[i],
                     in_column: column,
                     before_page: page.is_some_and(|page| i < page),
+                    layer: None,
                 });
                 run.push(walk.placed.len() - 1);
-                if is_status(i) {
+                if alone(i) {
                     end_run(&mut run, walk);
                 }
             }
@@ -765,20 +825,29 @@ fn lay(node: &Node, area: WindowRect, depth: usize, sizing: Sizing, walk: &mut W
         }
         Node::Overlay { base, layers } => {
             lay(base, area, depth, sizing, walk);
+            // How many layers lie at each anchor already: the next sits that many strips in.
+            let mut stacked = [0u32; 4];
             for layer in layers {
-                let Component::StatusBar(_) = layer.component else {
-                    // Labels have no surface yet.
+                if !matches!(
+                    layer.component,
+                    Component::StatusBar(_) | Component::Label(_)
+                ) {
                     continue;
-                };
-                let status = overlay_rect(area, layer.anchor, sizing);
+                }
+                let slot = &mut stacked[layer.anchor as usize];
+                let status = overlay_rect(area, layer.anchor, sizing, *slot);
+                *slot += 1;
                 walk.placed.push(Placed {
                     component: layer.component.clone(),
                     rect: status,
                     full: status.height,
                     in_column: true,
                     before_page: false,
+                    layer: Some((layer.anchor, layer.show)),
                 });
-                walk.status_layer = Some((layer.anchor, layer.show));
+                if let Component::StatusBar(_) = layer.component {
+                    walk.status_layer = Some((layer.anchor, layer.show));
+                }
                 let index = walk.placed.len() - 1;
                 walk.runs.push((vec![index], depth, Some(layer.show)));
             }
@@ -815,31 +884,34 @@ fn natural(component: &Component, column: bool, length: u32, sizing: Sizing) -> 
         // A list: at most half the row.
         (Component::TabBar(_), _) => px(LIST_WIDTH).min(length / 2),
         (Component::AddressBar(_), _) => px(TOOLBAR_HEIGHT[sizing.index()]),
-        (Component::StatusBar(_), _) => px(STATUS_HEIGHT),
+        (Component::StatusBar(_) | Component::Label(_), _) => px(STATUS_HEIGHT),
         _ => 0,
     }
 }
 
 /// The status overlay over `base`, at `anchor`: as tall as the strip and half as wide as the
 /// base, but at least 200 px and at most its width; empty when the base is shorter than it.
-fn overlay_rect(base: WindowRect, anchor: Anchor, sizing: Sizing) -> WindowRect {
+/// `slot` strips in from the corner, for a layer after others at the same anchor.
+fn overlay_rect(base: WindowRect, anchor: Anchor, sizing: Sizing, slot: u32) -> WindowRect {
     let status_height = sizing.px(STATUS_HEIGHT);
+    let inset = status_height * slot;
     let width = (base.width / 2)
         .max(sizing.px(OVERLAY_MIN_WIDTH))
         .min(base.width);
-    let height = if base.height >= status_height {
+    let height = if base.height >= status_height + inset {
         status_height
     } else {
         0
     };
+    let inset = if height == 0 { 0 } else { inset };
     let (x0, y0) = origin(base);
     let x = match anchor {
         Anchor::BottomLeft | Anchor::TopLeft => x0,
         Anchor::BottomRight | Anchor::TopRight => x0 + base.width - width,
     };
     let y = match anchor {
-        Anchor::BottomLeft | Anchor::BottomRight => y0 + base.height - height,
-        Anchor::TopLeft | Anchor::TopRight => y0,
+        Anchor::BottomLeft | Anchor::BottomRight => y0 + base.height - height - inset,
+        Anchor::TopLeft | Anchor::TopRight => y0 + inset,
     };
     rect(x, y, width, height)
 }

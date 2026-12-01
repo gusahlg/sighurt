@@ -18,7 +18,10 @@
 //! - [`navigation`]: navigations and cross-engine history segments.
 //! - [`router`]: which engine opens a URL; turning typed text into a URL.
 //! - [`commands`]: carrying out browser commands.
+//! - [`actions`]: copying, scrolling, hard reload, wheel zoom, the clipboard's address, links
+//!   for other programs.
 //! - [`fullscreen`]: the window's fullscreen and a page's.
+//! - [`guard`]: calling the experience's functions, catching their panics.
 //! - [`keys`]: the `bindings` keymap, and the keys any keymap took.
 //! - [`permissions`]: what pages may ask for.
 //! - [`config`]: the configuration format.
@@ -27,11 +30,15 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod actions;
 pub mod commands;
 pub mod config;
 pub mod fullscreen;
+pub mod guard;
+pub mod hints;
 pub mod interface;
 pub mod keys;
+mod labels;
 pub mod navigation;
 pub mod permissions;
 pub mod router;
@@ -41,6 +48,6 @@ pub mod tabs;
 
 pub use config::set_starting_engine;
 pub use state::{
-    update, BrowserEvent, BrowserState, ChromeChecks, Effect, Environment, ForgetOutcome, Frontend,
-    OpenRequest,
+    update, AfterCrash, BrowserEvent, BrowserState, ChromeChecks, Effect, Environment,
+    ForgetOutcome, Frontend, OpenRequest,
 };

@@ -17,6 +17,7 @@
 //!   the pixels a painter reports it changed.
 //! - [`semantic`]: a document's content as structure, and actions on it, for frontends that
 //!   show text instead of pixels.
+//! - [`hints`]: what one can activate in a view's viewport now, for link hints (`page.hint`).
 //! - [`services`]: privileged requests (clipboard, downloads, file pickers, external URLs,
 //!   permissions, questions to the user) and their answers.
 //! - [`prompt`]: the one question the browser puts to the user: what a page asks, what it is
@@ -41,6 +42,7 @@ pub mod commands;
 pub mod engine;
 pub mod events;
 pub mod geometry;
+pub mod hints;
 pub mod ids;
 pub mod input;
 pub mod keymap;

@@ -63,9 +63,9 @@ pub fn info(kind: PageInfo, core: &BrowserState, paths: &Paths) -> String {
         PageInfo::UserCommands => config
             .commands()
             .iter()
-            .map(|(name, commands)| {
-                let commands: Vec<String> = commands.iter().map(ToString::to_string).collect();
-                vec![name.clone(), commands.join(" ; ")]
+            .map(|(name, definition)| match definition.takes_argument() {
+                true => vec![format!("{name} [argument]"), definition.describe()],
+                false => vec![name.clone(), definition.describe()],
             })
             .collect(),
         PageInfo::Keys => core

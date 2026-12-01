@@ -11,11 +11,22 @@ and the path), so the tests can count loads. Besides the files in PAGES:
     /count.html        a page whose title is "load N", N counting the requests for it
     /ua.html           a page that puts the User-Agent header of its request and what its script
                        sees as navigator.userAgent in its address: #["header","script"]
+    /cached.html       a page with an ETag and Cache-Control: max-age=0, must-revalidate, which
+                       loads /cached.js, served the same way; a request with If-None-Match is
+                       answered 304 and logged as "GET <path> conditional" (others as "GET <path>")
     /slow.html?s=N     a page that answers after N seconds
     /hold.png          an image held for a minute, or until the client gives up
     /coexist.html      coexist.sh's page: its title, background and link depend on the Host
                        header (127.0.0.N); a script reports what is typed into its field as
                        GET /typed/HOST/VALUE
+    /dl/...            the downloads scenario's (engines.sh downloads): /dl/start.html sets the
+                       cookie sid=s3cret (HttpOnly, host-only) and shows a page of download
+                       links; /dl/secret.bin is an attachment only with that cookie (403
+                       without); /dl/again redirects to it; /dl/away redirects to 127.0.0.2,
+                       whose /dl/echo is an attachment holding the Cookie header it got (or
+                       "none"); /dl/archive.zip is a zip with no name; /dl/plain.txt is text;
+                       /dl/private.html is an HTML page only with that cookie (page.save);
+                       /dl/slow.bin sends 64 KiB every half second of 16 MiB
 
 SERVE_BIND (default 127.0.0.1) and SERVE_PORT (default: any) choose the address.
 """
@@ -55,9 +66,33 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         with lock:
             counts[url.path] = counts.get(url.path, 0) + 1
             count = counts[url.path]
+            cached = url.path in ("/cached.html", "/cached.js")
+            conditional = cached and "If-None-Match" in self.headers
             with open(log_file, "a") as log:
-                log.write(f"{time.monotonic():.6f} GET {url.path}\n")
-        if url.path == "/count.html":
+                log.write(f"{time.monotonic():.6f} GET {url.path}"
+                          f"{' conditional' if conditional else ''}\n")
+        if cached:
+            etag = '"cached-1"'
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "max-age=0, must-revalidate")
+                self.end_headers()
+                return
+            if url.path == "/cached.js":
+                data, kind = b"document.title = 'cached';\n", "text/javascript"
+            else:
+                data = (b"<!DOCTYPE html><meta charset=utf-8><title>cached</title><h1>Cached</h1>"
+                        b"<script src=/cached.js></script>")
+                kind = "text/html; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "max-age=0, must-revalidate")
+            self.end_headers()
+            self.wfile.write(data)
+        elif url.path == "/count.html":
             self.page(f"<!DOCTYPE html><meta charset=utf-8><title>load {count}</title>"
                       f"<h1>Load {count}</h1><p>This page counts its loads.</p>")
         elif url.path == "/ua.html":
@@ -110,6 +145,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif url.path.startswith("/dl/"):
+            self.downloads(url.path.removeprefix("/dl/"))
         elif url.path == "/hold.png":
             # Nothing is sent, so the document stays loading; a client that gives up closes
             # the connection and the write below fails.
@@ -121,6 +158,72 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 pass
         else:
             super().do_GET()
+
+
+    def blob(self, data, content_type, name=None, headers=()):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        if name:
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        for header in headers:
+            self.send_header(*header)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def redirect(self, location):
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def downloads(self, name):
+        cookie = self.headers.get("Cookie")
+        port = self.server.server_address[1]
+        if name == "start.html":
+            data = open(f"{pages}/downloads.html", "rb").read()
+            self.blob(data, "text/html; charset=utf-8",
+                      headers=[("Set-Cookie", "sid=s3cret; HttpOnly; Path=/; SameSite=Lax")])
+        elif name == "secret.bin":
+            if cookie and "sid=s3cret" in cookie:
+                self.blob(b"secret bytes for a logged-in user\n", "application/octet-stream",
+                          "secret.bin")
+            else:
+                self.send_error(403)
+        elif name == "private.html":
+            # A page, not an attachment: page.save of it needs the cookie too.
+            if cookie and "sid=s3cret" in cookie:
+                self.blob(b"<p>private page for a logged-in user</p>\n", "text/html; charset=utf-8")
+            else:
+                self.send_error(403)
+        elif name == "again":
+            self.redirect("/dl/secret.bin")
+        elif name == "away":
+            self.redirect(f"http://127.0.0.2:{port}/dl/echo")
+        elif name == "echo":
+            self.blob((cookie or "none").encode(), "application/octet-stream", "echo.txt")
+        elif name == "archive.zip":
+            # An empty zip: the end-of-central-directory record alone.
+            self.blob(b"PK\x05\x06" + bytes(18), "application/zip")
+        elif name == "plain.txt":
+            self.blob(b"plain text the page names\n", "text/plain; charset=utf-8")
+        elif name == "slow.bin":
+            chunk, total = bytes(64 * 1024), 16 * 1024 * 1024
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", 'attachment; filename="slow.bin"')
+            self.send_header("Content-Length", str(total))
+            self.end_headers()
+            try:
+                for _ in range(total // len(chunk)):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                    time.sleep(0.5)
+            except OSError:
+                pass
+        else:
+            self.send_error(404)
 
 
 server = http.server.ThreadingHTTPServer(

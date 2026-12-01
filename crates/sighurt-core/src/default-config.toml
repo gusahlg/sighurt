@@ -165,10 +165,14 @@ keymap = "example"
 scroll-speed = 1.0
 
 # The mouse's side buttons, wherever the pointer is: a command, or "" for none, which leaves
-# the button to the page under the pointer.
+# the button to the page under the pointer. ctrl-wheel-up and ctrl-wheel-down are the wheel
+# with Ctrl held over the page, one command per notch (a touchpad's scrolling adds up to
+# notches); the page gets none of it. "" leaves Ctrl and the wheel to the page.
 [input.buttons]
 back = "page.back"
 forward = "page.forward"
+ctrl-wheel-up = "page.zoom-in"
+ctrl-wheel-down = "page.zoom-out"
 
 # ── Keys ─────────────────────────────────────────────────────────────────────────────────
 #
@@ -183,10 +187,12 @@ forward = "page.forward"
 # the find field (page.find), n and N move to the next and previous match of the search, t
 # opens a tab, x and d close the tab, u reopens the tab closed last, ? and f1 (f1 from the
 # address line too) run help, which opens sig://help, J and K move to the next and
-# previous tab, H and L go back and forward, r and ctrl-r reload (ctrl-r from anywhere), f11
-# toggles fullscreen (from anywhere), e
-# reopens the page in the next web engine, j and k scroll, ctrl-d and ctrl-u scroll a page, g
-# and G go to the top and the bottom, and + - = zoom. The arrows, pageup, pagedown, home, end,
+# previous tab, H and L go back and forward, r and ctrl-r reload (ctrl-r from anywhere), R
+# reloads past the engine's cache, s stops loading, f11 toggles fullscreen (from anywhere), e
+# reopens the page in the next web engine, j and k scroll, h and l scroll sideways, ctrl-d and
+# ctrl-u scroll half a page, g g and G go to the top and the bottom, + - = zoom, D duplicates
+# the tab, < and > move it, g $ selects the last tab, g h opens the home page, and p and P open
+# the clipboard's text (an address or a search) here and in a new tab. The arrows, pageup, pagedown, home, end,
 # space and shift-space are sent to the page to scroll it, and tab, shift-tab and enter to move
 # between its links and follow one (space and enter not while a text field of the page has the
 # keyboard). Every other key does nothing: this normal mode never types into the page, a text
@@ -196,9 +202,14 @@ forward = "page.forward"
 # listening (the "from anywhere" ones neither), until Escape returns to normal; while a page's
 # element is fullscreen, Escape leaves that instead and the mode stays. The mouse reaches the
 # page in both modes; the address line and the find field take typing in both. y y copies the page's
-# address, y f the link the pointer is over, and c o closes the other tabs, highest number
-# first: actions the experience computes from what the browser shows. The
-# other tab commands are typed after ":": tab.move left, tab.duplicate, tab.new <address>.
+# address, y t its title, y f the link the pointer is over (in the terminal's text mode, the
+# link the focus is on), and c o closes the other tabs, highest number first: actions the
+# experience computes from what the browser shows. y s, and ctrl-c in the window, copy what is
+# selected in the page (page.copy), and ctrl-v in the window pastes the clipboard into the page
+# (page.paste). f labels what can be clicked in the visible page and
+# follows the label typed, F opens a labelled link in a new tab, y l copies a labelled link's
+# address (page.hint, [hints] below). Other commands are typed after ":": tab.move 3,
+# tab.new <address>, page.scroll down 5.
 #
 # In the terminal only: ctrl-c quits and m switches between text and graphics, both while
 # the page has the keyboard, and ctrl-l redraws the page wherever the keyboard is (in normal,
@@ -292,13 +303,15 @@ forward = "page.forward"
 # sighurt-config (the README says how). [keys] binds commands.
 #
 # Commands: tab.new [address], tab.duplicate, tab.move left|right|<n>, tab.reopen,
-# tab.close [n], tab.next, tab.previous, tab.select <n>, tab.last, page.open <url>,
-# page.open-in <engine> [url], page.switch-engine, page.reload, page.stop, page.back,
-# page.forward, page.zoom-in, page.zoom-out, page.zoom-reset, page.send-key <key>,
+# tab.close [n], tab.unload [n], tab.next, tab.previous, tab.select <n>, tab.last,
+# tab.open-clipboard, page.open <url>, page.open-in <engine> [url], page.switch-engine,
+# page.reload [hard], page.stop, page.back, page.forward, page.zoom-in, page.zoom-out,
+# page.zoom-reset, page.send-key <key>, page.copy, page.paste, page.scroll up|down|left|right [n|half|page],
+# page.scroll top|bottom, page.open-clipboard,
 # page.find [text], page.find-next, page.find-previous, page.find-stop,
-# page.exit-fullscreen, clipboard.copy <text>, file.choose <path>, location.focus [text],
-# input.mode <name>, history.clear, tab.pick, prompt.accept, prompt.cancel, prompt.next,
-# prompt.previous,
+# page.hint [follow|tab|copy], page.exit-fullscreen, clipboard.copy <text>, file.choose <path>, location.focus [text],
+# input.mode <name>, history.clear, download.cancel, page.save, tab.pick, prompt.accept,
+# prompt.cancel, prompt.next, prompt.previous,
 # browser.home, browser.fullscreen, browser.quit, site.forget [host], the chrome's own,
 # chrome.<action>, and the ones [commands] below defines, such as help. Tabs count from 1.
 #
@@ -327,7 +340,15 @@ forward = "page.forward"
 # and page.find-stop ends the search; a new page in the tab ends it too. The chrome shows what
 # the search found ("3 of 12"). The page's engine searches (Servo and Wasm can't, and say so);
 # in the terminal's text mode sig searches the page's text itself.
-# history.clear forgets the pages you visited ([history] below). browser.fullscreen puts the
+# page.hint labels what can be clicked in the visible page (Servo, WPE WebKit and the demo
+# engine find it; the terminal's text mode labels its own text); typing a label clicks it
+# (follow, the default; a text field is focused), opens its link in a new tab (tab) or copies
+# its address (copy). Escape, any other key, a click, scrolling or the tab changing ends it.
+# history.clear forgets the pages you visited ([history] below). download.cancel stops every
+# download in progress and removes what it wrote. page.save downloads the page shown (its
+# document as the server gives it for that address now: one file, not its pictures and styles; a
+# data: page its bytes) into [downloads] directory; file:, sig: and about: pages say there is
+# nothing to save. browser.fullscreen puts the
 # window in fullscreen, or takes it out (in the window only; the compositor decides), and leaves a
 # page's fullscreen with it; page.exit-fullscreen leaves the fullscreen a page put one of its
 # elements in (a video, a game). A page gets that only right after a click or key press in
@@ -383,7 +404,22 @@ forward = "page.forward"
 # you pressed it (a repeat of the key that runs it sends a repeat): down, up, left, right,
 # pageup, pagedown, home, end, space, enter, escape, tab, f1 to f24, or a W3C key name such as
 # BrowserBack, with modifiers ("shift-space"). It never types a character. On sig://home, which the chrome draws, the chrome gets it (in the
-# terminal, tab moves between home's links and enter follows one). chrome.<action> runs one of the commands of the chrome that draws
+# terminal, tab moves between home's links and enter follows one).
+#
+# page.scroll scrolls the page while it has the keyboard: up, down, left or right by n lines (1
+# when no amount is given; a line is a third of a wheel notch, and a row in the terminal's text
+# mode), half a page or a page, at the pointer if it is over the page and else at its centre;
+# top and bottom press home and end. page.copy copies what is selected in the page, in any mode,
+# as the engine's own copy does (an engine that can't says so). page.paste pastes the clipboard
+# where the page's focus is, in any mode, as the engine's own paste key does: text, a picture
+# or copied files (the command counts as the key press a paste of files needs, so only for the
+# page shown, with the keyboard, in a window that has it). page.reload hard reloads past
+# the engine's cache (Servo can't: it reloads normally and says so). page.open-clipboard and
+# tab.open-clipboard open the clipboard's text, at most 8 KiB, as page.open and tab.new would.
+# A link a page hands over whose scheme another program opens (mailto:, tel:, ...) goes to the
+# desktop when you clicked it, never one that mounts a share or reaches another machine.
+#
+# chrome.<action> runs one of the commands of the chrome that draws
 # the window; the UI section says which the windowed chrome has, and the Terminal section
 # which the terminal's chrome has. In [tui.keys] the commands are the terminal's, in either
 # frontend.
@@ -395,15 +431,17 @@ forward = "page.forward"
 # or chrome), that runs one built-in command or a list of up to 8, in order. Keys, the mouse's
 # buttons and the command line (":help") run them like built-in ones. They take no argument
 # (":help keys" is an error). A command here runs built-in commands only, never another of
-# these, and there are at most 64. A bare word that isn't defined here is an unknown command,
+# these, and there are at most 64. The experience compiled into sig defines commands too,
+# some computed when they run, which take an argument (the rest of the line); yours replace
+# them by name, and theirs replace these. A bare word defined nowhere is an unknown command,
 # in the file as on the command line. Yours merge with these by name: set one to replace it.
 #
 #   [commands]
 #   wiki = "tab.new https://en.wikipedia.org/"
 #   reading = ["page.zoom-reset", "page.zoom-in", "page.zoom-in"]
 #
-# help opens sig://help, sig's own help, in a new tab; the experience binds it to
-# ? and f1.
+# help opens sig://help, sig's own help, in a new tab; the default experience defines it as
+# well, with the same meaning, and binds it to ? and f1.
 
 [commands]
 help = "tab.new sig://help"
@@ -624,3 +662,10 @@ restore = true
 # storage are separate: to keep nothing, set remember = false and restore = false here, and
 # storage = "ephemeral" for each engine.
 remember = true
+
+[hints]
+# The characters link hints' labels are made of (page.hint, bound to f, F and y l by default):
+# 2 to 32 distinct characters, each written in lower case (a label is typed in either case).
+# Labels are as short as the number of things to click allows, and none starts another, so a
+# label is done the moment it is typed. The home row by default.
+alphabet = "asdfghjkl"

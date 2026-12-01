@@ -56,8 +56,9 @@ pub const MAX_SITE_NAME: usize = 253;
 /// The most bytes of an error message kept from a site-data report. A message is text for the
 /// user, not a name, so [`EngineEvent::check`] cuts it instead of refusing the report.
 pub const MAX_SITE_MESSAGE: usize = 16 * 1024;
+use crate::hints::HintTargets;
 use crate::input::TextInputState;
-use crate::semantic::SemanticSnapshot;
+use crate::semantic::{NodeId, SemanticSnapshot};
 use crate::services::ServiceRequest;
 
 /// Something an engine reports.
@@ -288,6 +289,35 @@ pub enum EngineEvent {
         /// How many matches there are, when the engine knows.
         total: Option<u32>,
     },
+    /// What one can activate in the view's viewport, answering
+    /// [`EngineCommand::Hints`](crate::engine::EngineCommand::Hints) `request` for `document`.
+    /// Ordered, not replaceable: each request gets its answer. Page data, after
+    /// [`HintTargets::check`](crate::hints::HintTargets::check). The core drops it unless
+    /// `request` is the view's hint request and `document` still its document.
+    HintTargets {
+        /// The view.
+        view: ViewId,
+        /// The document looked in.
+        document: DocumentGeneration,
+        /// The request this answers.
+        request: RequestId,
+        /// The targets.
+        targets: HintTargets,
+    },
+    /// The engine refused a [`SemanticAction`](crate::semantic::SemanticAction) on `node` of
+    /// `document`: the node is gone, disabled, read-only or doesn't take it. A fact for the
+    /// user, never a retry; ordered. An engine that cannot tell reports nothing.
+    SemanticRefused {
+        /// The view.
+        view: ViewId,
+        /// The document of the action.
+        document: DocumentGeneration,
+        /// The node acted on.
+        node: NodeId,
+        /// Why, in a word ("missing", "detached", "disabled", "readonly", "kind"); at most 32
+        /// bytes of ASCII, the adapter's own word, never page text.
+        why: &'static str,
+    },
     /// The document entered or left element fullscreen inside the view (a video, a game): a
     /// fact, not a request. The browser answers with its policy: the window's own state, or
     /// [`ExitFullscreen`](crate::engine::EngineCommand::ExitFullscreen). Ordered, not
@@ -299,6 +329,27 @@ pub enum EngineEvent {
         document: DocumentGeneration,
         /// Whether an element is fullscreen now.
         fullscreen: bool,
+    },
+    /// How the transfer of the download `download` goes, which the engine carries out itself
+    /// ([`DownloadSource::Engine`](crate::services::DownloadSource::Engine)): the bytes written so
+    /// far, and the size the server announced. Not about a view: a download outlives the page
+    /// that started it. Not replaceable; an engine sends it at most a few times a second.
+    DownloadProgress {
+        /// The download: the id of the request that started it.
+        download: RequestId,
+        /// Bytes written so far.
+        received: u64,
+        /// The whole size, if the server said.
+        total: Option<u64>,
+    },
+    /// The transfer of the download `download` ended, reported once: `Ok` when its file is
+    /// complete at the path the browser gave, `Err` with why not (it failed, or was cancelled),
+    /// and then the engine has removed what it wrote. Not replaceable.
+    DownloadEnded {
+        /// The download: the id of the request that started it.
+        download: RequestId,
+        /// Whether it is complete.
+        result: Result<(), String>,
     },
     /// [`crate::engine::SiteDataRequest::Forget`] or [`ForgetAll`](crate::engine::SiteDataRequest::ForgetAll)
     /// finished. Not replaceable. [`EngineEvent::check`] drops an empty `removed` name or one
@@ -313,8 +364,9 @@ pub enum EngineEvent {
 }
 
 impl EngineEvent {
-    /// The view the event is about, or `None` for [`EngineEvent::RuntimeFailed`] and the
-    /// site-data reports ([`EngineEvent::SitesListed`], [`EngineEvent::SiteDataDone`]).
+    /// The view the event is about, or `None` for [`EngineEvent::RuntimeFailed`], the
+    /// site-data reports ([`EngineEvent::SitesListed`], [`EngineEvent::SiteDataDone`]) and the
+    /// downloads' ([`EngineEvent::DownloadProgress`], [`EngineEvent::DownloadEnded`]).
     pub fn view(&self) -> Option<ViewId> {
         match self {
             Self::ViewReady { view }
@@ -337,11 +389,15 @@ impl EngineEvent {
             | Self::ViewClosed { view }
             | Self::ViewFailed { view, .. }
             | Self::FindResult { view, .. }
+            | Self::HintTargets { view, .. }
+            | Self::SemanticRefused { view, .. }
             | Self::FullscreenChanged { view, .. } => Some(*view),
             Self::ServiceRequested(request) => Some(request.view),
-            Self::RuntimeFailed { .. } | Self::SitesListed { .. } | Self::SiteDataDone { .. } => {
-                None
-            }
+            Self::RuntimeFailed { .. }
+            | Self::SitesListed { .. }
+            | Self::SiteDataDone { .. }
+            | Self::DownloadProgress { .. }
+            | Self::DownloadEnded { .. } => None,
         }
     }
 

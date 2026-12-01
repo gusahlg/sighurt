@@ -17,13 +17,18 @@
 //! name is a button: a rounded outline in the theme's colours, brighter under the pointer,
 //! sunk while held, and naming the engine being opened while a switch is under way. The find
 //! field, in the address field's place, has a muted `/` before its text; the search's state
-//! ("3 of 12") is muted text at the field's right, before the engine button.
+//! ("3 of 12") is muted text at the field's right, before the engine button. A label's surface
+//! (`label-1` to `label-3`) is a line like the status strip's, or an overlay with a background
+//! and borders like the status overlay, with the label's spans one after another from 8 px in,
+//! in small text, each in its tone's colour (accent: the links' colour), cut with an ellipsis
+//! where the line ends.
 //!
 //! The prompt's panel on [`PROMPT`] is [`crate::prompt`]'s drawing.
 //!
 //! Must not own: buffers, pixels or how a scene is rendered (the backend's), or page pixels.
 
 use sighurt_api::geometry::WindowRect;
+use sighurt_api::ui::Tone as SpanTone;
 use sighurt_render::Pen;
 
 use crate::chrome::{
@@ -73,7 +78,11 @@ pub fn draw(pen: &mut Pen, chrome: &mut Model, surface: SurfaceName) {
     }
     let colors = *chrome.colors();
     let layout = chrome.layout().clone();
-    let overlay = surface == STATUS && layout.status_layer.is_some();
+    let label = layout
+        .surface(surface)
+        .and_then(|s| Some((s.label?, s.layer)));
+    let overlay = surface == STATUS && layout.status_layer.is_some()
+        || label.is_some_and(|(_, layer)| layer.is_some());
     let background = if overlay { colors.surface } else { colors.bg };
     pen.clear(Rgba {
         a: 255,
@@ -83,6 +92,10 @@ pub fn draw(pen: &mut Pen, chrome: &mut Model, surface: SurfaceName) {
         if chrome.draws_page() {
             draw_page(pen, chrome, &colors);
         }
+        return;
+    }
+    if let Some((id, _)) = label {
+        draw_label(pen, chrome, &colors, id);
         return;
     }
     let kinds = layout.surface(surface).map(|s| s.kinds.clone());
@@ -438,16 +451,7 @@ fn draw_status(pen: &mut Pen, chrome: &mut Model, colors: &Colors) {
     let [x, y, w, h] = rect_f(layout.status);
     match layout.status_layer {
         None => separator(pen, layout.status, layout.edges.status, colors),
-        Some((anchor, _)) => {
-            let (edge, side) = match anchor {
-                Anchor::BottomLeft => (Edge::Top, Edge::Right),
-                Anchor::BottomRight => (Edge::Top, Edge::Left),
-                Anchor::TopLeft => (Edge::Bottom, Edge::Right),
-                Anchor::TopRight => (Edge::Bottom, Edge::Left),
-            };
-            separator(pen, layout.status, edge, colors);
-            separator(pen, layout.status, side, colors);
-        }
+        Some((anchor, _)) => layer_separators(pen, layout.status, anchor, colors),
     }
     let Some((line, shade)) = chrome.status_line() else {
         return;
@@ -458,6 +462,65 @@ fn draw_status(pen: &mut Pen, chrome: &mut Model, colors: &Colors) {
     let top = y + (h - f32::from(style.line_height)) / 2.0;
     let clip = [x + k(8.0), y, width, h];
     pen.text(&text, (x + k(8.0), top), tone(colors, shade), clip);
+}
+
+/// The lines along the two edges of an overlay layer at `anchor` that lie inside the page.
+fn layer_separators(pen: &mut Pen, rect: WindowRect, anchor: Anchor, colors: &Colors) {
+    let (edge, side) = match anchor {
+        Anchor::BottomLeft => (Edge::Top, Edge::Right),
+        Anchor::BottomRight => (Edge::Top, Edge::Left),
+        Anchor::TopLeft => (Edge::Bottom, Edge::Right),
+        Anchor::TopRight => (Edge::Bottom, Edge::Left),
+    };
+    separator(pen, rect, edge, colors);
+    separator(pen, rect, side, colors);
+}
+
+/// A label: its line or layer's separators, then its spans in their tones, from 8 px in, the
+/// one that reaches the end cut with an ellipsis and the rest dropped.
+fn draw_label(pen: &mut Pen, chrome: &mut Model, colors: &Colors, id: u16) {
+    let layout = chrome.layout().clone();
+    let Some(place) = layout.labels.iter().find(|label| label.id == id) else {
+        return;
+    };
+    match place.layer {
+        None => separator(pen, place.rect, place.edge, colors),
+        Some((anchor, _)) => layer_separators(pen, place.rect, anchor, colors),
+    }
+    let k = |px| layout.sizing.scaled(px);
+    let [x, y, w, h] = rect_f(place.rect);
+    let style = layout.sizing.text(TextStyle::XS);
+    let end = x + w - k(8.0);
+    let top = y + (h - f32::from(style.line_height)) / 2.0;
+    let clip = [x, y, w, h];
+    let spans = chrome
+        .snapshot()
+        .labels
+        .iter()
+        .find(|(label, _)| *label == id)
+        .map(|(_, spans)| spans.clone())
+        .unwrap_or_default();
+    let mut at = x + k(8.0);
+    for span in spans {
+        let room = (end - at).max(0.0);
+        let whole = chrome.fonts().line(&span.text, style);
+        let (text, last) = match whole.width <= room {
+            true => (whole, false),
+            false => (chrome.fonts().fitted(&span.text, style, room), true),
+        };
+        let color = match span.tone {
+            SpanTone::Text => colors.text,
+            SpanTone::Muted => colors.text_muted,
+            SpanTone::Dim => colors.text_dim,
+            SpanTone::Error => colors.error,
+            SpanTone::Accent => link_color(colors),
+        };
+        pen.text(&text, (at, top), color, clip);
+        if last || room <= 0.0 {
+            break;
+        }
+        at += text.width;
+    }
 }
 
 fn draw_page(pen: &mut Pen, chrome: &mut Model, colors: &Colors) {

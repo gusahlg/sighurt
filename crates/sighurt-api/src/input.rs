@@ -127,7 +127,10 @@ pub enum PointerButton {
 /// events.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScrollDelta {
-    /// Smooth scrolling (touchpads, continuous axes), in surface-local logical pixels.
+    /// Smooth scrolling (touchpads, continuous axes, and `page.scroll`'s half and page), in
+    /// surface-local logical pixels: the distance the content scrolls before `[input]
+    /// scroll-speed`. An adapter whose engine scales such deltas itself undoes that, so the
+    /// same delta scrolls the same distance in every engine.
     Pixels {
         /// Horizontal distance.
         x: f64,

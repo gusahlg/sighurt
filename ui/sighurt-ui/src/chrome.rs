@@ -71,7 +71,7 @@ use sighurt_api::ui::{Component, Kind, Node, Side};
 
 use crate::extension::{contained, readable_url, ChromeAction, Completion, SurfaceName, TextField};
 use crate::hit_test::{hit_test, Target};
-use crate::layout::{Arrangement, Layout, Sizing};
+use crate::layout::{Arrangement, Layout, Sizing, LABEL_SURFACES};
 use crate::prompt::PromptPanel;
 use crate::state::{
     is_home, ChromeState, FindField, HomeInfo, Snapshot, TabContent, TabSnapshot,
@@ -223,6 +223,8 @@ pub struct Damage {
     pub tabs: bool,
     /// The status line: [`Layout::status`].
     pub status: bool,
+    /// The label surfaces, by place in [`LABEL_SURFACES`].
+    pub labels: [bool; 3],
     /// The page area, while the chrome draws a page there ([`Model::draws_page`]).
     pub page: bool,
 }
@@ -232,20 +234,25 @@ impl Damage {
         chrome: true,
         tabs: true,
         status: true,
+        labels: [true; 3],
         page: true,
     };
 
     /// Whether anything needs repainting.
     pub fn any(self) -> bool {
-        self.chrome || self.tabs || self.status || self.page
+        self.chrome || self.tabs || self.status || self.labels.contains(&true) || self.page
     }
 
-    /// The surfaces that need repainting: [`CHROME`], [`TABS`], [`STATUS`] and [`PAGE`].
+    /// The surfaces that need repainting: [`CHROME`], [`TABS`], [`STATUS`], the label surfaces
+    /// and [`PAGE`].
     pub fn surfaces(self) -> impl Iterator<Item = SurfaceName> {
         let surfaces = [
             (self.chrome, CHROME),
             (self.tabs, TABS),
             (self.status, STATUS),
+            (self.labels[0], LABEL_SURFACES[0]),
+            (self.labels[1], LABEL_SURFACES[1]),
+            (self.labels[2], LABEL_SURFACES[2]),
             (self.page, PAGE),
         ];
         surfaces
@@ -613,6 +620,24 @@ impl Model {
             let status = old.status != new.status;
             let page = internal_page(&old) != internal_page(new);
             let (damage, layout) = (&mut self.damage, &self.layout);
+            // A label's surface is damaged when what its label says changed (or it was added
+            // or removed).
+            let says = |snapshot: &'_ Snapshot, id: u16| {
+                snapshot
+                    .labels
+                    .iter()
+                    .find(|(label, _)| *label == id)
+                    .map(|(_, spans)| spans.clone())
+            };
+            let ids = old.labels.iter().chain(&new.labels).map(|(id, _)| *id);
+            for id in ids.filter(|&id| says(&old, id) != says(new, id)) {
+                let place = layout
+                    .label_surface(id)
+                    .and_then(|name| LABEL_SURFACES.iter().position(|&n| n == name));
+                if let Some(place) = place {
+                    damage.labels[place] = true;
+                }
+            }
             for (kind, changed) in [
                 (Kind::AddressBar, toolbar),
                 (Kind::TabBar, tabs),
@@ -1084,7 +1109,7 @@ impl Model {
         }
         let line = self.state.address.text().trim();
         if let Some(command) = line.strip_prefix(':') {
-            let commands = CommandSet::ANY.with_custom(&self.snapshot.commands);
+            let commands = CommandSet::ANY.with_custom_commands(&self.snapshot.commands);
             match commands.parse(command) {
                 Ok(command) => {
                     self.discard_edit();
@@ -1516,6 +1541,14 @@ impl Model {
         }
     }
 
+    /// Whether the label `id` says anything now.
+    pub(crate) fn label_says(&self, id: u16) -> bool {
+        self.snapshot
+            .labels
+            .iter()
+            .any(|(label, spans)| *label == id && !spans.is_empty())
+    }
+
     pub(crate) fn fonts(&mut self) -> &mut Fonts {
         &mut self.fonts
     }
@@ -1832,6 +1865,11 @@ fn mark(damage: &mut Damage, layout: &Layout, kind: Kind) {
         Some(CHROME) => damage.chrome = true,
         Some(TABS) => damage.tabs = true,
         Some(STATUS) => damage.status = true,
+        Some(name) if LABEL_SURFACES.contains(&name) => {
+            for (flag, label) in damage.labels.iter_mut().zip(LABEL_SURFACES) {
+                *flag |= label == name;
+            }
+        }
         Some(PAGE) => damage.page = true,
         Some(_) => {}
         None if kind == Kind::TabBar => damage.tabs = true,

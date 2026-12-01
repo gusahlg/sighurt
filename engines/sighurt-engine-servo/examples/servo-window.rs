@@ -129,6 +129,7 @@ fn act(state: &mut State, action: &str) {
             view,
             EngineCommand::Reload {
                 navigation: NavigationId::next(),
+                bypass_cache: false,
             },
         ),
         "stop" => state.command(view, EngineCommand::Stop),

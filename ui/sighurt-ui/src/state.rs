@@ -14,6 +14,7 @@
 
 use sighurt_api::ids::{RequestId, TabId};
 use sighurt_api::prompt::{Asker, PromptView, MAX_CHOICES, MAX_INPUT, MAX_MESSAGE_LINES};
+use sighurt_api::ui::{Span, MAX_LABEL_CHARS};
 
 use crate::extension::{contained, is_contained, InlineCompletion};
 use crate::hit_test::Target;
@@ -44,9 +45,13 @@ pub struct Snapshot {
     /// [`Snapshot::status`] is `Some`, and while it draws the page area; otherwise it lists none
     /// and puts the page at the whole window.
     pub fullscreen: bool,
-    /// The configuration's own commands (`[commands]`), by name: the bare words the command
-    /// line runs besides the built-in commands.
-    pub commands: Vec<String>,
+    /// The configuration's own commands (`[commands]` and the experience's), by name, each
+    /// saying whether it takes an argument: the bare words the command line runs besides the
+    /// built-in commands.
+    pub commands: Vec<sighurt_api::commands::CustomCommand>,
+    /// What the tree's labels say, by label id (the core's `BrowserState::labels`): each span's
+    /// text contained to 256 characters.
+    pub labels: Vec<(u16, Vec<Span>)>,
     /// The question open to the user (`BrowserState::prompt`), if any. While it is `Some` and
     /// the chrome has the keyboard, the chrome is in prompt mode (`crate::prompt`). Its message
     /// keeps its line breaks: each line contained, at most [`MAX_MESSAGE_LINES`] lines and
@@ -134,6 +139,11 @@ impl Snapshot {
         }
         if let Some(prompt) = &mut self.prompt {
             contain_prompt(prompt);
+        }
+        for (_, spans) in &mut self.labels {
+            for span in spans {
+                contain(&mut span.text, MAX_LABEL_CHARS);
+            }
         }
         let home = &mut self.home;
         contain(&mut home.version, MAX_VERSION);

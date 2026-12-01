@@ -33,9 +33,10 @@ use std::time::{Duration, Instant};
 use servo::{
     AllowOrDenyRequest, AuthenticationRequest, ClipboardDelegate, ConsoleLogLevel,
     CreateNewWebViewRequest, Cursor, EmbedderControl, EmbedderControlId, InputEventId,
-    InputEventResult, LoadStatus, NavigationRequest, PermissionRequest, ServoDelegate, ServoError,
-    StringRequest, TraversalId, WebView, WebViewDelegate, WebViewId,
+    InputEventResult, JSValue, LoadStatus, NavigationRequest, PermissionRequest, ServoDelegate,
+    ServoError, StringRequest, TraversalId, WebView, WebViewDelegate, WebViewId,
 };
+use sighurt_api::ids::DocumentGeneration;
 use url::Url;
 
 /// Something Servo said about one WebView.
@@ -79,6 +80,20 @@ pub(crate) enum Note {
     /// A script this runtime evaluated finished. The string is its value, or a short error
     /// with no snapshot body.
     Semantic(crate::semantic::Tag, Result<String, String>),
+    /// The download script queued an item (`console.debug` with [`crate::download::MARKER`]).
+    /// Replaceable: one take serves the hints that came together.
+    DownloadHint,
+    /// A script of `crate::download` finished, for the document it was started for.
+    Download(Scripted, DocumentGeneration, Result<JSValue, String>),
+}
+
+/// Which script of `crate::download` a [`Note::Download`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scripted {
+    /// The unknown-content check.
+    Unknown,
+    /// The take of the download script's queue.
+    Take,
 }
 
 impl Note {
@@ -86,7 +101,11 @@ impl Note {
     fn replaceable(&self) -> bool {
         matches!(
             self,
-            Note::FrameReady | Note::Title(_) | Note::Status(_) | Note::Cursor(_)
+            Note::FrameReady
+                | Note::Title(_)
+                | Note::Status(_)
+                | Note::Cursor(_)
+                | Note::DownloadHint
         )
     }
 }
@@ -306,6 +325,17 @@ impl Delegate {
     ) {
         self.note_for(webview, Note::Semantic(tag, result));
     }
+
+    /// Queues the result of a download script (structured: the take returns objects).
+    pub fn download_finished(
+        &self,
+        webview: WebViewId,
+        kind: Scripted,
+        document: DocumentGeneration,
+        result: Result<JSValue, String>,
+    ) {
+        self.note_for(webview, Note::Download(kind, document, result));
+    }
 }
 
 impl ServoDelegate for Delegate {
@@ -411,6 +441,10 @@ impl WebViewDelegate for Delegate {
     }
 
     fn show_console_message(&self, webview: WebView, level: ConsoleLogLevel, message: String) {
+        if message == crate::download::MARKER {
+            self.note(&webview, Note::DownloadHint);
+            return;
+        }
         self.log_console(Some(webview.id()), level, &message);
     }
 }

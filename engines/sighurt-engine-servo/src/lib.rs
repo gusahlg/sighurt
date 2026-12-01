@@ -24,6 +24,7 @@
 
 mod ask;
 pub mod delegate;
+mod download;
 pub mod input;
 pub mod navigation;
 pub(crate) mod offscreen;

@@ -51,10 +51,12 @@
 //! the executable's, checked here.
 //!
 //! `[commands]` defines the configuration's own commands ([`Command::Custom`]): a bare
-//! kebab-case word that runs one to [`MAX_COMMAND_STEPS`] built-in commands
-//! ([`Config::command`]), with no argument. They are checked whole when the file loads, and
-//! `[keys]`, `[keymap.<name>]`, `[tui.keys]` and `[input.buttons]` may bind them; a bare word
-//! the table doesn't define is an unknown command there. `[pages.terminal]` holds
+//! kebab-case word that runs one to [`MAX_COMMAND_STEPS`] built-in commands, with no
+//! argument. The experience defines some too ([`Environment::commands`], computed ones taking
+//! an argument); by name the built-in file's yield to the experience's, and those to the user's
+//! file's ([`Config::command`], [`Config::custom_commands`]). They are checked whole when the
+//! file loads, and `[keys]`, `[keymap.<name>]`, `[tui.keys]` and `[input.buttons]` may bind
+//! them; a bare word defined nowhere is an unknown command there. `[pages.terminal]` holds
 //! `sig://terminal`'s settings: `enabled`, whether it may start programs, and `command`, the
 //! shell it runs. `[pages.config]` holds `sig://config`'s: `enabled`, whether it may run the
 //! editor (on unless the file turns it off), and `editor`, the editor it runs.
@@ -70,7 +72,7 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use sighurt_api::commands::{Command, CommandSet};
+use sighurt_api::commands::{Command, CommandSet, CustomCommand, Definition};
 use sighurt_api::input::PointerButton;
 use sighurt_api::keymap::{Frontend as KeyFrontend, Keys};
 use sighurt_api::settings::{Table, Value};
@@ -301,8 +303,8 @@ pub struct Config {
     /// The keys the engine runs: that starting point with the key tables applied over it.
     pub(crate) keys: Keys,
     scroll_speed: f64,
-    /// `[input.buttons]`: the side buttons bound to commands.
-    buttons: Vec<(PointerButton, Command)>,
+    /// `[input.buttons]`: the side buttons, and Ctrl with the wheel, bound to commands.
+    buttons: Vec<(Bound, Command)>,
     chrome: String,
     renderer: String,
     font: Option<String>,
@@ -315,10 +317,13 @@ pub struct Config {
     downloads: Option<PathBuf>,
     restore_session: bool,
     remember_history: bool,
+    /// `[hints] alphabet`: what link hints' labels are made of.
+    hint_alphabet: Vec<char>,
     /// `[tui]`. The windowed frontend leaves it unused.
     tui: TuiConfig,
-    /// `[commands]`, by name: the built-in commands each runs, in order.
-    commands: BTreeMap<String, Vec<Command>>,
+    /// The configuration's own commands, by name: the built-in file's `[commands]`, the
+    /// experience's over them, the user's file's over both.
+    commands: BTreeMap<String, Definition>,
     /// `[pages]`.
     pages: PagesConfig,
     /// The internal pages this build has ([`Environment::pages`]), which routing opens.
@@ -422,8 +427,14 @@ struct Raw {
     session: RawSession,
     #[serde(default)]
     history: RawHistory,
-    /// `[commands]`, as TOML parsed it.
+    #[serde(default)]
+    hints: RawHints,
+    /// `[commands]`, as TOML parsed it: the user's file's, once the built-in file's are split
+    /// out into `bundled_commands`.
     commands: Option<toml::Table>,
+    /// The built-in file's `[commands]`, which the experience's commands override.
+    #[serde(skip)]
+    bundled_commands: Option<toml::Table>,
     /// `[pages]`.
     #[serde(default)]
     pages: RawPages,
@@ -458,6 +469,12 @@ struct RawSession {
 #[serde(deny_unknown_fields)]
 struct RawHistory {
     remember: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawHints {
+    alphabet: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -502,11 +519,24 @@ struct RawInput {
     buttons: RawButtons,
 }
 
+/// What `[input.buttons]` binds a command to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bound {
+    /// A side button of the mouse.
+    Button(PointerButton),
+    /// A notch of the wheel with Ctrl held, up or down.
+    CtrlWheel { up: bool },
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawButtons {
     back: Option<String>,
     forward: Option<String>,
+    #[serde(rename = "ctrl-wheel-up")]
+    ctrl_wheel_up: Option<String>,
+    #[serde(rename = "ctrl-wheel-down")]
+    ctrl_wheel_down: Option<String>,
 }
 
 thread_local! {
@@ -593,6 +623,7 @@ impl Config {
             }
         }
         let mut defaults: Raw = toml::from_str(DEFAULT_CONFIG).map_err(toml_error)?;
+        defaults.bundled_commands = defaults.commands.take();
         let builtin_keys = take_keys(&mut defaults.tui);
         let Some(user) = user else {
             return validate(
@@ -708,7 +739,16 @@ impl Config {
     pub fn button(&self, button: PointerButton) -> Option<&Command> {
         let mut buttons = self.buttons.iter();
         buttons
-            .find(|(b, _)| *b == button)
+            .find(|(b, _)| *b == Bound::Button(button))
+            .map(|(_, command)| command)
+    }
+
+    /// The command `[input.buttons] ctrl-wheel-up` (`up`) or `ctrl-wheel-down` binds: what one
+    /// notch of the wheel with Ctrl held runs over the page, if anything.
+    pub fn ctrl_wheel(&self, up: bool) -> Option<&Command> {
+        let mut buttons = self.buttons.iter();
+        buttons
+            .find(|(b, _)| *b == Bound::CtrlWheel { up })
             .map(|(_, command)| command)
     }
 
@@ -774,6 +814,12 @@ impl Config {
         self.remember_history
     }
 
+    /// `[hints] alphabet`: the characters link hints' labels are made of
+    /// ([`crate::hints::labels`]).
+    pub fn hint_alphabet(&self) -> &[char] {
+        &self.hint_alphabet
+    }
+
     /// `[tui]`: the terminal's settings. The windowed frontend accepts them and does not use
     /// them.
     pub fn tui(&self) -> &TuiConfig {
@@ -792,14 +838,20 @@ impl Config {
         &self.keys
     }
 
-    /// The built-in commands `[commands]` runs for `name`, if it defines it.
-    pub fn command(&self, name: &str) -> Option<&[Command]> {
-        self.commands.get(name).map(Vec::as_slice)
+    /// What the command `name` of the configuration's own runs, if there is one.
+    pub fn command(&self, name: &str) -> Option<&Definition> {
+        self.commands.get(name)
     }
 
-    /// `[commands]`: every command the configuration defines, by name.
-    pub fn commands(&self) -> &BTreeMap<String, Vec<Command>> {
+    /// Every command of the configuration's own, by name: the built-in file's `[commands]`,
+    /// the experience's over them ([`Environment::commands`]), the user's file's over both.
+    pub fn commands(&self) -> &BTreeMap<String, Definition> {
         &self.commands
+    }
+
+    /// The configuration's own commands as a parser knows them ([`CommandSet::with_custom_commands`]).
+    pub fn custom_commands(&self) -> Vec<CustomCommand> {
+        descriptors(&self.commands)
     }
 
     /// `[pages]`: the internal pages' settings.
@@ -917,7 +969,9 @@ fn sections(mut table: toml::Table, problems: &mut Vec<String>) -> Raw {
         downloads: section(&mut table, "downloads", problems).unwrap_or_default(),
         session: section(&mut table, "session", problems).unwrap_or_default(),
         history: section(&mut table, "history", problems).unwrap_or_default(),
+        hints: section(&mut table, "hints", problems).unwrap_or_default(),
         commands: user_table(&mut table, "commands", problems),
+        bundled_commands: None,
         pages: section(&mut table, "pages", problems).unwrap_or_default(),
         tui: user_table(&mut table, "tui", problems).unwrap_or_default(),
     };
@@ -970,6 +1024,16 @@ fn merge(defaults: Raw, user: Raw) -> Raw {
                     .buttons
                     .forward
                     .or(defaults.input.buttons.forward),
+                ctrl_wheel_up: user
+                    .input
+                    .buttons
+                    .ctrl_wheel_up
+                    .or(defaults.input.buttons.ctrl_wheel_up),
+                ctrl_wheel_down: user
+                    .input
+                    .buttons
+                    .ctrl_wheel_down
+                    .or(defaults.input.buttons.ctrl_wheel_down),
             },
         },
         keys: user.keys,
@@ -985,10 +1049,11 @@ fn merge(defaults: Raw, user: Raw) -> Raw {
         history: RawHistory {
             remember: user.history.remember.or(defaults.history.remember),
         },
-        commands: match (defaults.commands, user.commands) {
-            (Some(base), Some(user)) => Some(merge_table(base, user)),
-            (base, user) => user.or(base),
+        hints: RawHints {
+            alphabet: user.hints.alphabet.or(defaults.hints.alphabet),
         },
+        commands: user.commands,
+        bundled_commands: defaults.bundled_commands,
         pages: RawPages {
             terminal: RawTerminalPage {
                 enabled: user
@@ -1215,14 +1280,24 @@ fn validate(
     // `[keys]` and the buttons use the running frontend's chrome. `[tui.keys]` is the
     // terminal's in either frontend, so it is checked against the terminal chrome. Both may
     // bind the commands `[commands]` defines, which run built-in ones only.
-    let custom = check_commands(
-        raw.commands.unwrap_or_default(),
-        &running_commands(env, &ui.chrome),
+    // Provenance (decision of 1.2.0, customization-2026-11-29.md D): the built-in file's
+    // `[commands]` < the experience's < the user's file's, by name, arity included.
+    let builtin = running_commands(env, &ui.chrome);
+    let bundled = check_commands(
+        raw.bundled_commands.unwrap_or_default(),
+        &builtin,
         &mut problems,
     );
-    let names: Vec<String> = custom.keys().cloned().collect();
-    let commands = running_commands(env, &ui.chrome).with_custom(&names);
-    let terminal = CommandSet::new("terminal", TERMINAL_CHROME_COMMANDS).with_custom(&names);
+    let user_commands = check_commands(raw.commands.unwrap_or_default(), &builtin, &mut problems);
+    let mut custom: BTreeMap<String, Definition> = (bundled.into_iter())
+        .map(|(name, run)| (name, Definition::Alias(run)))
+        .collect();
+    custom.extend(env.commands.clone());
+    custom.extend((user_commands.into_iter()).map(|(name, run)| (name, Definition::Alias(run))));
+    let known = descriptors(&custom);
+    let commands = running_commands(env, &ui.chrome).with_custom_commands(&known);
+    let terminal =
+        CommandSet::new("terminal", TERMINAL_CHROME_COMMANDS).with_custom_commands(&known);
     // The built-in file no longer ships a key table. One that appears is still checked, and
     // not installed: the experience owns the default keys.
     let _ = read_keys(builtin_keys, &terminal, &mut problems);
@@ -1245,10 +1320,28 @@ fn validate(
         ));
     }
     let buttons = [
-        (PointerButton::Back, "back", raw.input.buttons.back),
-        (PointerButton::Forward, "forward", raw.input.buttons.forward),
+        (
+            Bound::Button(PointerButton::Back),
+            "back",
+            raw.input.buttons.back,
+        ),
+        (
+            Bound::Button(PointerButton::Forward),
+            "forward",
+            raw.input.buttons.forward,
+        ),
+        (
+            Bound::CtrlWheel { up: true },
+            "ctrl-wheel-up",
+            raw.input.buttons.ctrl_wheel_up,
+        ),
+        (
+            Bound::CtrlWheel { up: false },
+            "ctrl-wheel-down",
+            raw.input.buttons.ctrl_wheel_down,
+        ),
     ];
-    let buttons: Vec<(PointerButton, &str, Command)> = buttons
+    let buttons: Vec<(Bound, &str, Command)> = buttons
         .into_iter()
         .filter_map(|(button, name, text)| {
             let text = text.filter(|text| !text.trim().is_empty())?;
@@ -1272,7 +1365,10 @@ fn validate(
         Command::InputMode(name) if keys.mode(name).is_none() => Some(name.clone()),
         _ => None,
     };
-    for (alias, run) in &custom {
+    for (alias, definition) in &custom {
+        let Definition::Alias(run) = definition else {
+            continue;
+        };
         for command in run {
             if let Some(mode) = missing_mode(command) {
                 problems.push(format!(
@@ -1316,6 +1412,16 @@ fn validate(
             fits
         }),
     };
+    let hint_alphabet = crate::hints::alphabet(
+        raw.hints
+            .alphabet
+            .as_deref()
+            .unwrap_or(crate::hints::DEFAULT_ALPHABET),
+    )
+    .unwrap_or_else(|problem| {
+        problems.push(problem);
+        Vec::new()
+    });
     let downloads = raw.downloads.directory.and_then(|directory| {
         directory_path(&directory, env.home_dir.as_deref())
             .map_err(|e| problems.push(format!("[downloads] directory: {e}")))
@@ -1348,6 +1454,7 @@ fn validate(
         downloads,
         restore_session: raw.session.restore.unwrap_or(true),
         remember_history: raw.history.remember.unwrap_or(true),
+        hint_alphabet,
         tui,
         commands: custom,
         pages,
@@ -1463,6 +1570,17 @@ fn check_commands(
         commands.insert(name, parsed);
     }
     commands
+}
+
+/// The configuration's own commands as a parser knows them: an alias takes no argument, a
+/// computed command one.
+fn descriptors(commands: &BTreeMap<String, Definition>) -> Vec<CustomCommand> {
+    (commands.iter())
+        .map(|(name, definition)| CustomCommand {
+            name: name.clone(),
+            argument: definition.takes_argument(),
+        })
+        .collect()
 }
 
 /// The commands `[keys]` and `[input.buttons]` may bind for the frontend that is running.
@@ -2158,6 +2276,7 @@ mod tests {
             keys: experience(),
             notices: Vec::new(),
             interface: Interface::standard(),
+            commands: BTreeMap::new(),
             chromes: vec![STANDARD],
             color_names: &COLORS,
             renderers: RENDERERS,
@@ -2165,6 +2284,7 @@ mod tests {
             web_engines: Vec::new(),
             starting_engine: None,
             pages: Default::default(),
+            after_crash: None,
         }
     }
 

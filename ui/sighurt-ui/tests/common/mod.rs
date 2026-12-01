@@ -127,6 +127,7 @@ pub fn three_tabs() -> Snapshot {
         fullscreen: false,
         commands: Vec::new(),
         prompt: None,
+        labels: Vec::new(),
     }
 }
 

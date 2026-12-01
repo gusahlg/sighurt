@@ -82,8 +82,14 @@ pub enum Tag {
     Test,
     /// An extraction that started for this document.
     Extract(DocumentGeneration),
-    /// An action that was sent for this document.
-    Action(DocumentGeneration),
+    /// An action that was sent for this document, on this node.
+    Action(DocumentGeneration, sighurt_api::semantic::NodeId),
+    /// The link-hint script (`sighurt_semantic::HINTS`) that was sent for this document,
+    /// answering this request.
+    Hints {
+        document: DocumentGeneration,
+        request: sighurt_api::ids::RequestId,
+    },
     /// A paste's script (`sighurt_semantic::paste`) that was sent for this document.
     Paste(DocumentGeneration),
 }

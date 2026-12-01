@@ -339,10 +339,34 @@ impl PastedFile {
 /// What a download saves.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DownloadSource {
-    /// A resource the browser fetches.
+    /// A resource the browser fetches, with the cookies the engine's [`CookieJar`] gives for
+    /// each request of it, if the engine has one.
     Url(String),
     /// Bytes the page produced.
     Data(Vec<u8>),
+    /// A transfer of this URL that the engine has started and carries out itself, with its own
+    /// cookies, referrer and authentication, into the file the browser makes for it and
+    /// answers with ([`ServiceReply::Destination`]): the engine never chooses the path. The
+    /// engine reports how it goes under the request's id
+    /// ([`EngineEvent::DownloadProgress`](crate::events::EngineEvent::DownloadProgress), then
+    /// once [`EngineEvent::DownloadEnded`](crate::events::EngineEvent::DownloadEnded)), and
+    /// stops it when the browser asks
+    /// ([`EngineRuntime::cancel_download`](crate::engine::EngineRuntime::cancel_download)).
+    /// An answer that is not `Destination` means the engine drops the transfer.
+    Engine(String),
+}
+
+/// The cookies an engine's pages would send, for the browser's own fetch of a download one of
+/// them asked for ([`DownloadSource::Url`]). The browser asks again for every request of the
+/// fetch, a redirect's too, so a cookie never follows a redirect to another site.
+pub trait CookieJar: Send + Sync {
+    /// The `Cookie` header's value the engine would send with a request to `url`, an http or
+    /// https URL, or `None` for no cookie: the cookies whose domain, path and `Secure` match
+    /// `url`, `HttpOnly` ones included (the request is the browser's). With `strict` false the
+    /// cookies marked `SameSite=Strict` are left out (the request was started from another
+    /// origin). Called on the download's own thread, which it may block briefly while the
+    /// engine answers on the owner thread; never called on the owner thread.
+    fn cookie_header(&self, url: &str, strict: bool) -> Option<String>;
 }
 
 /// What a file picker picks.
@@ -382,6 +406,9 @@ pub enum ServiceReply {
     /// Files or a folder the user picked. The engine decides what its content may see of them:
     /// the Wasm engine hands guests opaque handles, never paths.
     Files(Vec<PathBuf>),
+    /// The file the browser made, empty, for a download the engine transfers itself
+    /// ([`DownloadSource::Engine`]): the engine writes the download there, replacing it.
+    Destination(PathBuf),
     /// What a paste carries ([`Service::Paste`]).
     Paste(Pasted),
     /// Text an internal page asked for ([`PageRequest`]).

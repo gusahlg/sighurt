@@ -17,7 +17,7 @@ use sighurt_api::input::{
     PointerEvent, Preedit, TextInputEvent,
 };
 use sighurt_api::keymap::Frontend;
-use sighurt_api::ui::{Component, Density, Kind, Node, Side};
+use sighurt_api::ui::{Anchor, Component, Density, Kind, Label, Node, Show, Side, Span, Tone};
 use sighurt_render::{Backend, RenderError, RenderOutcome};
 use sighurt_ui::accessibility::NodeId;
 use sighurt_ui::chrome::{CHROME, PAGE, STATUS, TABS};
@@ -799,4 +799,71 @@ fn frame_cost() {
             );
         }
     }
+}
+
+/// A label line or layer saying `text`, with `id`.
+fn label(id: u16, text: &str) -> Component {
+    Component::Label(Label::new(id, text.into()))
+}
+
+/// `three_tabs` with `labels`.
+fn saying(labels: Vec<(u16, Vec<Span>)>) -> sighurt_ui::Snapshot {
+    sighurt_ui::Snapshot {
+        labels,
+        ..three_tabs()
+    }
+}
+
+/// The three tones of a typical mode and zoom label, as the test hook in `sig` says it.
+fn mode_zoom() -> Vec<Span> {
+    vec![
+        Span::new("[1/3] ", Tone::Dim),
+        Span::new("NORMAL", Tone::Accent),
+        Span::new(" 100%", Tone::Muted),
+    ]
+}
+
+/// Labels: a bottom line with three tones above the status strip, a top line above the tabs, a
+/// bottom line with the tabs on the left, a layer at the top right, and the same at 200 %.
+#[test]
+fn golden_labels() {
+    let colors = Colors::default();
+    let snapshot = || saying(vec![(1, mode_zoom())]);
+
+    let bottom = tree(|t| t.place(label(1, ""), Side::Bottom));
+    let mut chrome = arranged(700, 300, snapshot(), colors, bottom);
+    assert_eq!(chrome.layout().label_surface(1), Some("label-1"));
+    golden("label-bottom-100", &paint(&mut chrome, "label-1", 120));
+
+    let top = tree(|t| t.place(label(1, ""), Side::Top));
+    let mut chrome = arranged(700, 300, snapshot(), colors, top);
+    let place = chrome.layout().labels[0].rect;
+    assert_eq!((place.y, place.height), (0, 20), "above the tabs");
+    golden("label-top-100", &paint(&mut chrome, "label-1", 120));
+
+    let left = tree(|t| {
+        t.position(Kind::TabBar, Side::Left);
+        t.place(label(1, ""), Side::Bottom);
+    });
+    let mut chrome = arranged(700, 300, snapshot(), colors, left);
+    golden("label-tabs-left-125", &paint(&mut chrome, "label-1", 150));
+    golden("label-tabs-left-tabs-125", &paint(&mut chrome, TABS, 150));
+
+    let layer = tree(|t| t.overlay(label(1, ""), Anchor::TopRight, Show::WhenNeeded));
+    let warning = vec![Span::new("typing goes to the page", Tone::Error)];
+    let mut chrome = arranged(700, 300, saying(vec![(1, warning)]), colors, layer);
+    golden("label-layer-100", &paint(&mut chrome, "label-1", 120));
+
+    let bottom = tree(|t| t.place(label(1, ""), Side::Bottom));
+    let mut chrome = arranged(500, 300, snapshot(), colors, bottom);
+    golden("label-bottom-200", &paint(&mut chrome, "label-1", 240));
+
+    // What doesn't fit is cut with an ellipsis, and nothing after it is drawn.
+    let long = vec![
+        Span::new("a long first span that runs out of room ", Tone::Text),
+        Span::new("never drawn", Tone::Error),
+    ];
+    let bottom = tree(|t| t.place(label(1, ""), Side::Bottom));
+    let mut chrome = arranged(240, 300, saying(vec![(1, long)]), colors, bottom);
+    golden("label-cut-200", &paint(&mut chrome, "label-1", 240));
 }

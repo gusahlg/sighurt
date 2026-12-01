@@ -204,7 +204,7 @@ impl Harness {
             }
             Effect::Engine {
                 view,
-                command: EngineCommand::Reload { navigation },
+                command: EngineCommand::Reload { navigation, .. },
             } => {
                 let document = DocumentGeneration::next();
                 let entry = self.views.get_mut(view).unwrap();

@@ -10,6 +10,8 @@
 # startup and startup-session (LABEL-light from its exec, 3 s, with no session or with
 # bench/r3/session-100.toml restored).
 set -u
+# sig's crash supervisor off: this script samples and signals the pid it starts (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 out=$(realpath -m "$1") label=$2
 here=$(cd "$(dirname "$0")" && pwd)
 bench=$(cd "$here/.." && pwd)

@@ -7,8 +7,8 @@ rust-version.workspace = true
 # This crate's own source is Apache-2.0. It depends on and re-exports sighurt-api, which is
 # AGPL-3.0-or-later, so a configuration built with it today is combined with AGPL code and
 # compiled into sig: the Apache licence here does not let such a configuration be distributed on
-# other terms. A permissively licensed data crate, with configurations loaded as separate
-# modules, is planned (docs/rewrite/experience-2026-11-15.md, §2).
+# other terms. An experience is compiled into sig; loading one as a separate module is not
+# planned (docs/rewrite/customization-2026-11-29.md, ruling A).
 license = "Apache-2.0"
 authors.workspace = true
 

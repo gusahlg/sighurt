@@ -30,6 +30,28 @@ JSON escaping can double a string. An unknown kind (and a heading level outside 
 unknown landmark name) becomes `Container`, then `SemanticSnapshot::check` runs. A failure is an
 error, not a partial snapshot. The walk's own budgets set `truncated` instead of failing.
 
+## Link hints
+
+`HINTS` (or `hints_script(budget_ms)`) is a second expression for the same world. It lists what a
+user can activate and see now: `a[href]`, `area[href]`, buttons, inputs but hidden ones,
+selects, text areas, summaries, `contenteditable`, the roles button, link, checkbox, radio,
+switch, tab, menuitem, option, combobox and textbox, elements with `onclick` or a `tabindex`
+other than -1; not disabled; the first client rectangle cut to its frame's viewport and every
+enclosing frame's, and not covered (`elementFromPoint` at the middle, then the top-left corner).
+Open shadow roots and same-origin frames are walked. It shares the extraction's node-id slot, so
+`action_script` finds the nodes it names: an element keeps the id it has, a new one gets one, and
+the reverse map may hold `MAX_HINT_TARGETS` entries beyond the extraction's cap (nothing is ever
+evicted; past that the answer is truncated). Bounds: `MAX_NODES * 2` elements visited, the time
+budget, `MAX_HINT_TARGETS` targets.
+
+`parse_hints(json, view)` gives `HintTargets` in the view's logical pixels: each rectangle is
+scaled by `view / viewport`, rounded outward and cut to the view; targets with nothing left,
+repeated ids, bad kinds and bad rectangles are dropped, an over-long `href` is left out, and it
+stops at `MAX_HINT_TARGETS`. Input over `max_hints_input_bytes()` is refused unparsed.
+
+`action_refusal(&result)` names why an action script refused (`missing`, `detached`,
+`disabled`, `readonly`, `kind`, `range`, `threw`), or `None` for `{"ok":true}`.
+
 ## JSON
 
 ```json

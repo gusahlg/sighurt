@@ -61,7 +61,7 @@ These areas are in scope:
 
 ### The engines run in `sig`'s process
 
-Servo, WPE WebKit's UI-process half and the Wasm engine are libraries compiled into `sig`, and there is no IPC between them and the browser. The contracts between the browser and its engines keep correct code correct; they are not a sandbox. Code execution in an engine is code execution in `sig`, with the user's privileges, and a native crash in an engine ends the whole browser. Isolating an engine would take a restricted worker process, which Sighurt doesn't have.
+Servo, WPE WebKit's UI-process half and the Wasm engine are libraries compiled into `sig`, and there is no IPC between them and the browser. The contracts between the browser and its engines keep correct code correct; they are not a sandbox. Code execution in an engine is code execution in `sig`, with the user's privileges, and a native crash in an engine ends the whole browser. Isolating an engine would take a restricted worker process, which Sighurt doesn't have. On Linux and macOS the process the user starts is a crash supervisor that starts the browser again after a crash, with the session restored (`docs/rewrite/recover-2026-11-29.md`): it is the same program forked before anything starts, holding the same privileges, and it contains nothing. A page that crashes the browser crashes it again after a restart; the supervisor only keeps the cost down (no page is loaded after a crash within 10 seconds of a start, and the third crash within a minute ends it). Its `crashes.log` holds no address or page data.
 
 What each engine adds of its own:
 
@@ -77,7 +77,7 @@ Engines report what pages do as events, and the browser core decides. Everything
 - A page can't write the address line, run a browser command through a URL, open `sig:` pages, or open `file:` URLs unless it is a `file:` page itself.
 - A page opens a new tab only within 5 seconds of a click or key press in it, one tab per click or key press. It moves its tab to another engine (a link the routing gives another engine) only within 5 seconds of the user's click on that very link (the link the page's status text named at the press), using up the same click, and never while the tab loads an address the user asked for.
 - Page-initiated downloads, a Wasm app's included, are limited to one a second per tab, and at most 8 run at once in all; more are refused with a notice. Files go into the download folder (never the home folder itself), named after the last part of the suggested name without dots or whitespace at its ends and without control or invisible formatting characters, cut to 200 bytes.
-- The clipboard, file pickers and handing a URL to the desktop need a click or key press in the page. Only URLs `sig` doesn't open itself go to the desktop (`mailto:`, an app's own scheme), and never one that makes the desktop mount a share or connect to another machine, perhaps with credentials it keeps (`smb:`, `nfs:`, `sftp:`, `ftp:`, `dav:`, `ssh:`, `telnet:`, `vnc:`, `rdp:`, GVfs's `admin:` and the like). Camera, microphone, location and screen capture need the user's answer. A request acts for one document and is dropped when that document goes. `sig` has no permission prompt yet, so those requests are refused, and anything it doesn't know is refused too. It has no file dialog either: a page's file chooser is answered by the user typing a path (below).
+- The clipboard, file pickers and handing a URL to the desktop need a click or key press in the page. Only URLs `sig` doesn't open itself go to the desktop (`mailto:`, an app's own scheme; a link to one that a page hands over, as Servo and WPE WebKit do, is such a request and uses up the click), and never one that makes the desktop mount a share or connect to another machine, perhaps with credentials it keeps (`smb:`, `nfs:`, `sftp:`, `ftp:`, `dav:`, `ssh:`, `telnet:`, `vnc:`, `rdp:`, GVfs's `admin:` and the like). Camera, microphone, location and screen capture need the user's answer. A request acts for one document and is dropped when that document goes. `sig` has no permission prompt yet, so those requests are refused, and anything it doesn't know is refused too. It has no file dialog either: a page's file chooser is answered by the user typing a path (below).
 - Password fields go to the input method marked sensitive and hidden, without their text.
 - A file chooser (`<input type=file>`) is held by the core, not performed: only for the page the
   front tab shows, while the page has the keyboard in a window that has it, after a key press or a
@@ -97,17 +97,20 @@ Engines report what pages do as events, and the browser core decides. Everything
   document, a closed view or a tab leaving the front cancels it at once; a refused path leaves it
   pending. The notice names the page's host: Servo does not tell which frame's field asked.
 - A paste may hand a page files (a picture on the clipboard, or copied files, which `sig` reads
-  itself): only when the engine's own paste key was pressed in the page in front, with the
-  keyboard, in a focused window, at most 2 seconds before, and the user is told what became of
+  itself): only when the engine's own paste key was pressed in the page in front, or the user's
+  own `page.paste` command was run for it (the command counts as that key press and as nothing
+  else), with the keyboard, in a focused window, at most 2 seconds before, and the user is told what became of
   the files in which site (pasted, not claimed, not pasted, or maybe not arrived). A page's own
   clipboard read gets text only. Copied files are read as regular files only (a FIFO, a device or
   a directory fails the paste and is never opened), at most 16 files and 16 MiB, and the page
-  sees each file's base name, never its path. In the terminal `sig` runs `wl-paste` from
-  `PATH`'s absolute directories, with no argument from a page.
+  sees each file's base name, never its path. In the terminal `sig` runs `wl-paste` (and, for a
+  picture a page copies, `wl-copy`) from `PATH`'s absolute directories, with no argument from a
+  page.
 - `sig` trusts what other programs put on the clipboard, as every browser does: copied files
-  (`text/uri-list`) and pictures are the user's copy. A page in `sig` cannot put file names or
-  pictures there: a page's clipboard write keeps only text and HTML, so no page can plant the
-  name of a local file for a later paste to read.
+  (`text/uri-list`) and pictures are the user's copy. A page in `sig` cannot put file names
+  there: a page's clipboard write keeps only text and HTML and at most one `image/png` (a site's
+  "copy image": checked to be a PNG, at most 16 MiB, under the click-or-key rule of any write),
+  so no page can plant the name of a local file for a later paste to read.
 - The diagnostics and the logs hold no clipboard contents, credentials or page data.
 
 ### `sig://terminal` and `sig://config` run programs with your full rights

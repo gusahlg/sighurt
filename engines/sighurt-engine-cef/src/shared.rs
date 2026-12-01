@@ -327,7 +327,8 @@ fn weight(event: &EngineEvent) -> usize {
                     } => {
                         suggested_name.as_ref().map_or(0, String::len)
                             + match source {
-                                sighurt_api::services::DownloadSource::Url(url) => url.len(),
+                                sighurt_api::services::DownloadSource::Url(url)
+                                | sighurt_api::services::DownloadSource::Engine(url) => url.len(),
                                 sighurt_api::services::DownloadSource::Data(data) => data.len(),
                             }
                     }

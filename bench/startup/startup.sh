@@ -18,6 +18,8 @@
 # START_URL (default demo://pattern), START_WAIT (a regex for the page's first frame line; default
 # " frame engine=demo") and START_ENGINE ([engines] default; default demo) pick another page.
 set -u
+# sig's crash supervisor off: this script samples and signals the pid it starts (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 out=$(realpath -m "${1:?usage: startup.sh OUT REPS SIG...}")
 reps=${2:?usage: startup.sh OUT REPS SIG...}
 shift 2

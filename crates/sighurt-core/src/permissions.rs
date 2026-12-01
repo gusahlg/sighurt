@@ -29,9 +29,12 @@
 //!   text paste. The core names no key: which key pastes is the engine's. What it granted is
 //!   kept with the request ([`PasteGrant`]) and the answer is checked against it
 //!   ([`check_paste`]) before the engine sees it.
-//! - A page writes only text and HTML to the clipboard ([`page_may_write`]): any other item
-//!   (a `text/uri-list` naming local files, a picture) is dropped, so a page in `sig` can never
-//!   plant what a later paste would read as the user's own copy.
+//! - A page writes only text and HTML to the clipboard ([`page_may_write`]), and at most one
+//!   `image/png` picture, a site's own "copy image" ([`page_write_items`]): the bytes must be
+//!   a PNG (its signature and a plausible `IHDR`) of at most [`MAX_PASTE`] bytes, the bound a
+//!   paste carries. Any other item (a `text/uri-list` naming local files, a file list, another
+//!   picture type, a second picture, a fake PNG) is dropped, so a page in `sig` can never
+//!   plant file names that a later paste would read as the user's own copy.
 //! - Camera, microphone, location and screen capture need the user's answer to a prompt.
 //! - A question to the user (`Service::Ask`: a dialog, a `<select>`, HTTP authentication) is
 //!   asked only by the page in front, with the keyboard, in a focused window, and a document
@@ -65,8 +68,8 @@ use std::time::{Duration, Instant};
 
 use sighurt_api::ids::{DocumentGeneration, PtySession, RequestId, ViewId};
 use sighurt_api::services::{
-    DownloadSource, PageGrant, Pasted, PastedFile, Permission, PtyProgram, Service, ServiceError,
-    ServiceReply, ServiceResult, MAX_PASTE, MAX_PASTED_FILES,
+    ClipboardData, DownloadSource, PageGrant, Pasted, PastedFile, Permission, PtyProgram, Service,
+    ServiceError, ServiceReply, ServiceResult, MAX_PASTE, MAX_PASTED_FILES,
 };
 
 use crate::tabs::MAX_URL;
@@ -137,7 +140,7 @@ pub(crate) fn requirement(service: &Service) -> Requirement {
         }
         Service::OpenExternal { .. } => Requirement::Refused,
         Service::Download {
-            source: DownloadSource::Url(url),
+            source: DownloadSource::Url(url) | DownloadSource::Engine(url),
             ..
         } if url.len() > MAX_URL || url::Url::parse(url).is_err() => Requirement::Refused,
         Service::Download { .. } => Requirement::Throttle,
@@ -183,7 +186,7 @@ const NEVER_EXTERNAL: [&str; 29] = [
 
 /// Whether `url` is one to hand to the desktop (`mailto:`, a custom scheme) rather than one the
 /// browser opens itself, that runs code, or that reaches files or machines ([`NEVER_EXTERNAL`]).
-fn is_external(url: &str) -> bool {
+pub(crate) fn is_external(url: &str) -> bool {
     const OURS: [&str; 10] = [
         "http",
         "https",
@@ -263,6 +266,47 @@ pub(crate) fn page_may_write(mime_type: &str) -> bool {
     essence.eq_ignore_ascii_case("text/plain")
         || essence.eq_ignore_ascii_case("text/html")
         || matches!(mime_type, "UTF8_STRING" | "STRING" | "TEXT")
+}
+
+/// Whether `data` looks like a PNG: its signature, then an `IHDR` chunk (13 bytes) with a
+/// width and height of at least 1 and at most 2^31 - 1, a bit depth and a colour type PNG has;
+/// and no more than [`MAX_PASTE`] bytes.
+pub(crate) fn is_png(data: &[u8]) -> bool {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if data.len() < 33 || data.len() > MAX_PASTE || !data.starts_with(SIGNATURE) {
+        return false;
+    }
+    let (length, kind, header) = (&data[8..12], &data[12..16], &data[16..29]);
+    let dimension = |at: usize| {
+        let n = u32::from_be_bytes(header[at..at + 4].try_into().expect("4 bytes"));
+        (1..=0x7fff_ffff).contains(&n)
+    };
+    length == [0, 0, 0, 13]
+        && kind == b"IHDR"
+        && dimension(0)
+        && dimension(4)
+        && matches!(header[8], 1 | 2 | 4 | 8 | 16)
+        && matches!(header[9], 0 | 2 | 3 | 4 | 6)
+}
+
+/// What of a page's clipboard write the core lets through: its text and HTML items
+/// ([`page_may_write`]) and the first `image/png` item whose bytes are a PNG ([`is_png`]);
+/// every other item is dropped.
+pub(crate) fn page_write_items(items: Vec<ClipboardData>) -> Vec<ClipboardData> {
+    let mut picture = false;
+    items
+        .into_iter()
+        .filter(|item| {
+            let essence = item.mime_type.split(';').next().unwrap_or_default().trim();
+            if essence.eq_ignore_ascii_case("image/png") {
+                let keep = !picture && is_png(&item.data);
+                picture |= keep;
+                keep
+            } else {
+                page_may_write(&item.mime_type)
+            }
+        })
+        .collect()
 }
 
 /// What a paste may carry: `files` as asked, kept only if `files_allowed`; a limit of at most
@@ -368,6 +412,11 @@ impl Ptys {
             .any(|pty| pty.view == view && pty.document == document)
     }
 
+    /// Whether `view` has a terminal, of any document, in any state.
+    pub(crate) fn any(&self, view: ViewId) -> bool {
+        self.0.values().any(|pty| pty.view == view)
+    }
+
     /// Moves `request`'s terminal to closing; whether it was not closing yet.
     pub(crate) fn close_one(&mut self, request: RequestId) -> bool {
         match self.0.get_mut(&request) {
@@ -429,6 +478,7 @@ mod tests {
         for refused in [
             "text/uri-list",
             "image/png",
+            "image/jpeg",
             "x-special/gnome-copied-files",
             "application/x-kde-cutselection",
             "text/plainx",
@@ -437,6 +487,71 @@ mod tests {
         ] {
             assert!(!page_may_write(refused), "{refused}");
         }
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut data = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        data.extend(width.to_be_bytes());
+        data.extend(height.to_be_bytes());
+        data.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        data
+    }
+
+    #[test]
+    fn a_png_is_its_signature_and_a_plausible_header() {
+        assert!(is_png(&png(2, 2)));
+        assert!(!is_png(&png(0, 2)));
+        assert!(!is_png(&png(2, 0)));
+        assert!(!is_png(&png(u32::MAX, 2)));
+        assert!(!is_png(
+            b"GIF89a plus some bytes that make it long enough to look at"
+        ));
+        assert!(!is_png(&png(2, 2)[..20]));
+        let mut depth = png(2, 2);
+        depth[24] = 7;
+        assert!(!is_png(&depth));
+        let mut kind = png(2, 2);
+        kind[25] = 5;
+        assert!(!is_png(&kind));
+        let mut name = png(2, 2);
+        name[12] = b'X';
+        assert!(!is_png(&name));
+        let mut big = png(2, 2);
+        big.resize(MAX_PASTE + 1, 0);
+        assert!(!is_png(&big));
+        big.truncate(MAX_PASTE);
+        assert!(is_png(&big));
+    }
+
+    #[test]
+    fn a_page_writes_text_html_and_one_png() {
+        let item = |mime: &str, data: Vec<u8>| ClipboardData {
+            mime_type: mime.into(),
+            data,
+        };
+        let kept = page_write_items(vec![
+            item("text/plain", b"t".to_vec()),
+            item("image/png", png(2, 2)),
+            item("image/png", png(3, 3)),
+            item("image/PNG; x=y", png(4, 4)),
+            item(
+                "image/png",
+                b"not a picture, though it is long enough".to_vec(),
+            ),
+            item("image/jpeg", png(2, 2)),
+            item("text/uri-list", b"file:///etc/passwd".to_vec()),
+            item("text/html", b"<b>".to_vec()),
+        ]);
+        let types: Vec<_> = kept.iter().map(|i| i.mime_type.as_str()).collect();
+        assert_eq!(types, ["text/plain", "image/png", "text/html"]);
+        assert_eq!(kept[1].data, png(2, 2));
+        // A fake first picture does not use the one picture up.
+        let kept = page_write_items(vec![
+            item("image/png", b"fake".to_vec()),
+            item("image/png", png(2, 2)),
+        ]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].data, png(2, 2));
     }
 
     #[test]
@@ -481,6 +596,20 @@ mod tests {
         );
         let long = format!("https://a.test/{}", "x".repeat(MAX_URL));
         assert_eq!(requirement(&download(long)), Requirement::Refused);
+        let engine = |url: String| Service::Download {
+            source: DownloadSource::Engine(url),
+            suggested_name: None,
+        };
+        assert_eq!(
+            requirement(&engine("https://a.test/x.zip".into())),
+            Requirement::Throttle
+        );
+        assert_eq!(
+            requirement(&engine("not a url".into())),
+            Requirement::Refused
+        );
+        let long = format!("https://a.test/{}", "x".repeat(MAX_URL));
+        assert_eq!(requirement(&engine(long)), Requirement::Refused);
         assert_eq!(
             requirement(&Service::Permission(Permission::Camera)),
             Requirement::Prompt(Permission::Camera)

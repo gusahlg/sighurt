@@ -66,6 +66,7 @@
 pub mod accessibility;
 pub mod chrome;
 pub mod extension;
+pub mod hints;
 pub mod hit_test;
 pub mod layout;
 pub mod paint;

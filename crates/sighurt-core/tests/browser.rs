@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
+use sighurt_api::commands::Command;
 use sighurt_api::engine::{
     EngineCapabilities, EngineCommand, EngineError, FindCommand, ViewOptions,
 };
@@ -28,7 +29,7 @@ use sighurt_core::navigation::RETAINED_VIEWS;
 use sighurt_core::session::{Session, MAX_TABS};
 use sighurt_core::tabs::{Content, TabSummary, ViewState, MAX_URL};
 use sighurt_core::{
-    update, BrowserEvent, BrowserState, ChromeChecks, Effect, Environment, OpenRequest,
+    update, AfterCrash, BrowserEvent, BrowserState, ChromeChecks, Effect, Environment, OpenRequest,
 };
 
 /// A view as the fake engine keeps it: its session history, like Servo's.
@@ -45,12 +46,14 @@ fn engines(names: &[&str]) -> BTreeMap<String, EngineCapabilities> {
     let full = EngineCapabilities {
         history_traversal: true,
         page_zoom: true,
+        paste: true,
         ..EngineCapabilities::default()
     };
     let capabilities = |name| match name {
         "demo" => EngineCapabilities::default(),
         "wasm" => EngineCapabilities {
             find_in_page: true,
+            paste: false,
             ..full
         },
         _ => full,
@@ -238,7 +241,7 @@ impl Harness {
                 view.current = view.entries.len() - 1;
                 (*navigation, same)
             }
-            EngineCommand::Reload { navigation } => (*navigation, false),
+            EngineCommand::Reload { navigation, .. } => (*navigation, false),
             EngineCommand::Traverse { navigation, delta } => {
                 let Some(target) = view
                     .current
@@ -536,6 +539,70 @@ fn tabs_keep_their_numbering_and_closing_rules() {
     assert!(effects.contains(&Effect::Focus(KeyboardFocus::Chrome)));
     let effects = b.apply(command("tab.last"));
     assert!(effects.contains(&Effect::Focus(KeyboardFocus::Page)));
+}
+
+#[test]
+fn tab_unload_closes_background_pages_and_they_load_again_when_shown() {
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/"]);
+    b.apply(command("tab.select 1"));
+    let shown = b.shown();
+    let Content::View(background) = b.tab(1).content else {
+        panic!("tab 2 has a view");
+    };
+    b.engine(EngineEvent::TitleChanged {
+        view: background,
+        title: Some("Bee".into()),
+    });
+    // No argument: every tab but the shown one, with nothing said.
+    let effects = b.apply(command("tab.unload"));
+    assert_eq!(closed(&effects), [background]);
+    assert!(notices(&effects).is_empty());
+    assert_eq!(b.shown(), shown, "the shown tab is left alone");
+    assert!(b.state.view(background).is_none());
+    let tab = b.tab(1);
+    assert!(tab.reloads);
+    assert_eq!((tab.url, &*tab.title), (Some("https://b.test/"), "Bee"));
+    // Showing it opens a new view on the same address.
+    let effects = b.apply(command("tab.select 2"));
+    let opened = opened(&effects);
+    assert_eq!(opened.len(), 1);
+    assert_ne!(opened[0].0, background);
+    assert_eq!(opened[0].1, "servo");
+}
+
+#[test]
+fn tab_unload_names_the_tab_and_skips_the_shown_one_with_a_notice() {
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/"]);
+    b.apply(command("tab.select 1"));
+    let shown = b.shown();
+    let effects = b.apply(command("tab.unload 1"));
+    assert!(closed(&effects).is_empty());
+    assert_eq!(notices(&effects), ["The shown tab stays loaded."]);
+    assert_eq!(b.shown(), shown);
+    let effects = b.apply(command("tab.unload 2"));
+    assert_eq!(closed(&effects).len(), 1);
+    assert!(b.tab(1).reloads);
+}
+
+#[test]
+fn tab_unload_skips_a_tab_with_a_switch_in_flight() {
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/"]);
+    b.apply(command("tab.select 2"));
+    b.update(command("page.open file:///tmp/x.wasm"));
+    assert!(b.active().switching_to.is_some());
+    b.apply(command("tab.select 1"));
+    let effects = b.apply(command("tab.unload"));
+    assert!(closed(&effects).is_empty());
+    assert_eq!(notices(&effects).len(), 1);
+    assert!(!b.tab(1).reloads);
+}
+
+#[test]
+fn tab_unload_of_no_such_tab_does_nothing() {
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/"]);
+    let effects = b.apply(command("tab.unload 99"));
+    assert!(closed(&effects).is_empty() && notices(&effects).is_empty());
+    assert!(!b.tab(0).reloads && !b.tab(1).reloads);
 }
 
 /// The tabs' committed addresses, in order.
@@ -1094,6 +1161,14 @@ fn find_says_what_it_cannot_do() {
             ["This tab shows no page to find in."]
         );
     }
+}
+
+#[test]
+fn download_cancel_asks_the_executable_to_stop_the_downloads() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let effects = b.apply(command("download.cancel"));
+    assert!(effects.contains(&Effect::CancelDownloads));
+    assert!(notices(&effects).is_empty());
 }
 
 #[test]
@@ -3313,6 +3388,134 @@ fn a_damaged_session_is_refused() {
     b.apply(command("tab.new"));
 }
 
+/// A browser started again after a crash, with `quick` saying whether the crashed one lived
+/// less than 10 seconds.
+fn after_crash(quick: bool) -> Harness {
+    let env = Environment {
+        after_crash: Some(AfterCrash {
+            signal: "SIGSEGV".into(),
+            restart: 1,
+            quick,
+            log: Some("/state/sighurt/crashes.log".into()),
+        }),
+        ..environment()
+    };
+    Harness::with_env("", env)
+}
+
+/// The session of a browser with a tab for each of `urls`, the second shown.
+fn two_tabs() -> Session {
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/"]);
+    b.apply(command("tab.select 2"));
+    b.state.session()
+}
+
+#[test]
+fn after_a_crash_the_session_comes_back_with_a_notice_and_the_command_line_is_not_opened_again() {
+    let mut b = after_crash(false);
+    let effects = b.apply(BrowserEvent::Start {
+        session: Some(two_tabs()),
+        open: vec![open("https://a.test/")],
+    });
+    assert_eq!(urls(&b), ["https://a.test/", "https://b.test/"]);
+    assert_eq!(b.state.active(), 1);
+    // The shown tab loads, as at any start.
+    let loaded: Vec<_> = opened(&effects).iter().map(|(_, url, _)| *url).collect();
+    assert_eq!(loaded.len(), 1, "{loaded:?}");
+    let said = notices(&effects);
+    assert!(
+        said.iter()
+            .any(|n| n.contains("sig crashed (SIGSEGV) and started again")
+                && n.contains("/state/sighurt/crashes.log")
+                && !n.contains("no page was loaded")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn after_a_crash_with_no_session_the_command_line_opens_again() {
+    // `[session] restore = false`, or no session saved yet: nothing was restored.
+    let mut b = after_crash(false);
+    let effects = b.apply(BrowserEvent::Start {
+        session: None,
+        open: vec![open("https://a.test/")],
+    });
+    assert_eq!(urls(&b), ["https://a.test/"]);
+    assert_eq!(opened(&effects).len(), 1);
+    assert!(notices(&effects).iter().any(|n| n.contains("SIGSEGV")));
+}
+
+#[test]
+fn a_crash_soon_after_the_start_loads_no_page_and_shows_home() {
+    let mut b = after_crash(true);
+    let effects = b.apply(BrowserEvent::Start {
+        session: Some(two_tabs()),
+        open: vec![open("https://c.test/")],
+    });
+    assert_eq!(b.state.tabs().len(), 3);
+    assert_eq!(b.state.active(), 2);
+    assert_eq!(b.active().content, Content::Internal("sig://home"));
+    assert!(opened(&effects).is_empty(), "no engine loads a page");
+    let said = notices(&effects);
+    assert!(
+        said.iter()
+            .any(|n| n.contains("SIGSEGV") && n.contains("Your 2 tabs are there")),
+        "{said:?}"
+    );
+    // The restored tabs are there, and load when shown.
+    assert!(b.tab(0).reloads && b.tab(1).reloads);
+    let effects = b.apply(command("tab.select 2"));
+    assert_eq!(
+        navigation(&effects, opened(&effects)[0].0).1,
+        "https://b.test/"
+    );
+}
+
+#[test]
+fn a_second_quick_crash_adds_no_second_home_tab() {
+    let mut b = after_crash(true);
+    b.apply(BrowserEvent::Start {
+        session: Some(two_tabs()),
+        open: Vec::new(),
+    });
+    let session = b.state.session();
+    let mut again = after_crash(true);
+    let effects = again.apply(BrowserEvent::Start {
+        session: Some(session),
+        open: Vec::new(),
+    });
+    assert_eq!(again.state.tabs().len(), 3);
+    assert_eq!(again.state.active(), 2);
+    assert_eq!(again.active().content, Content::Internal("sig://home"));
+    assert!(opened(&effects).is_empty());
+}
+
+#[test]
+fn a_quick_crash_with_no_session_opens_home_and_not_the_command_line() {
+    let mut b = after_crash(true);
+    let effects = b.apply(BrowserEvent::Start {
+        session: None,
+        open: vec![open("https://c.test/")],
+    });
+    assert_eq!(b.state.tabs().len(), 1);
+    assert_eq!(b.active().content, Content::Internal("sig://home"));
+    assert!(opened(&effects).is_empty());
+    assert!(notices(&effects)
+        .iter()
+        .any(|n| n.contains("were not opened again")));
+}
+
+#[test]
+fn a_start_that_follows_no_crash_says_nothing_of_one() {
+    let mut b = Harness::new("");
+    let effects = b.apply(BrowserEvent::Start {
+        session: Some(two_tabs()),
+        open: vec![open("https://c.test/")],
+    });
+    assert_eq!(b.state.tabs().len(), 3);
+    assert!(!notices(&effects).iter().any(|n| n.contains("crashed")));
+}
+
 #[test]
 fn no_more_tabs_open_than_a_session_holds() {
     let mut b = Harness::start("", &[]);
@@ -3689,6 +3892,42 @@ fn a_keymap_reads_the_tabs_it_decides_with() {
     assert_eq!(b.state.tabs().len(), 2);
     assert_eq!(b.tab(0).title, "Keep");
     assert_eq!(b.tab(1).title, "Stay");
+}
+
+#[test]
+fn a_panicking_action_is_a_notice_and_the_browser_goes_on() {
+    use sighurt_api::keymap::{Action, Custom, Outcome};
+    // The classic: a title cut inside a multibyte character.
+    let cut = Action::Custom(Custom::new("the first byte of the title", |browser| {
+        let title = browser.active().and_then(|tab| tab.title).unwrap_or("");
+        Outcome::run(vec![Command::ClipboardCopy(title[..1].to_owned())])
+    }));
+    let keys = script::keys(vec![
+        script::bind("x", cut),
+        script::bind("t", script::run(&["tab.new"])),
+    ]);
+    let mut b = Harness::start_keys(keys, "", &["https://a.test/"]);
+    let view = b.shown();
+    b.engine(EngineEvent::TitleChanged {
+        view,
+        title: Some("ärger".into()),
+    });
+    let press = typed("x");
+    let effects = b.key(press.clone());
+    let said = notices(&effects);
+    assert_eq!(said.len(), 1, "{effects:?}");
+    assert!(
+        said[0].contains("\"the first byte of the title\" panicked"),
+        "{said:?}"
+    );
+    assert!(!effects
+        .iter()
+        .any(|e| matches!(e, Effect::ClipboardWrite(_) | Effect::Engine { .. })));
+    // The key was taken: its release goes nowhere either.
+    assert!(!delivers(&b.key(release(&press)), view));
+    // And the browser carries on.
+    b.key(typed("t"));
+    assert_eq!(b.state.tabs().len(), 2);
 }
 
 #[test]
@@ -5980,4 +6219,496 @@ fn tab_pick_filters_the_tabs_and_selects_one() {
     b.apply(command("prompt.cancel"));
     assert_eq!(b.state.active(), 2);
     assert!(b.state.prompt().is_none());
+}
+
+// ── page.paste: the paste as a command ──────────────────────────────────────────────────────
+
+/// The browser of a mode that gives the page no text (as NORMAL does) and binds Ctrl+V to
+/// `page.paste`, with a tab for each of `urls`.
+fn paste_browser(config: &str, urls: &[&str]) -> Harness {
+    use sighurt_api::keymap::{Fallback, Keys, Mode};
+    let mut mode = Mode::new("normal")
+        .page_text(false)
+        .unmatched(Fallback::Take);
+    mode.bindings = vec![script::bind("ctrl-v", script::run(&["page.paste"]))];
+    let keys = Keys {
+        modes: vec![mode],
+        initial: "normal".into(),
+        line: Vec::new(),
+    };
+    Harness::start_keys(keys, config, urls)
+}
+
+/// The engine commands `effects` send.
+fn sent(effects: &[Effect]) -> Vec<&EngineCommand> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Engine { command, .. } => Some(command),
+            _ => None,
+        })
+        .collect()
+}
+
+fn denied(effects: &[Effect], view: ViewId) -> bool {
+    matches!(answers(effects, view)[..], [(_, Err(ServiceError::Denied))])
+}
+
+#[test]
+fn page_paste_stands_in_for_the_key_press_the_paste_rule_needs() {
+    let mut b = paste_browser("", &["https://a.test/"]);
+    let view = b.shown();
+    // Ctrl+V in a mode that gives the page no key and no text: the engine is asked to paste, and
+    // no key reaches it.
+    let effects = b.key(press(47, "v", CTRL));
+    assert_eq!(sent(&effects), [&EngineCommand::Paste], "{effects:?}");
+    // The paste the engine then asks for carries files, up to `MAX_PASTE`.
+    let (_, effects) = b.request(view, paste(usize::MAX));
+    assert_eq!(paste_granted(&effects), Some((true, MAX_PASTE)));
+    // The activation is used up, as a key's is: a second request has none.
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert!(denied(&effects, view), "{effects:?}");
+    // The mode did not change, and no focus moved.
+    assert_eq!(b.state.focus(), KeyboardFocus::Page);
+    // The command alone (the line's `:page.paste`) does the same.
+    let effects = b.apply(command("page.paste"));
+    assert_eq!(sent(&effects), [&EngineCommand::Paste], "{effects:?}");
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((true, MAX_PASTE)));
+}
+
+#[test]
+fn page_paste_is_a_key_press_for_its_own_document_only() {
+    let mut b = paste_browser("", &["https://a.test/"]);
+    let view = b.shown();
+    b.apply(command("page.paste"));
+    // The page navigated before its request came: the key was for the old document, so the new
+    // one's paste carries text only.
+    b.apply(command("page.open https://b.test/"));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_ne!(paste_granted(&effects).map(|(files, _)| files), Some(true));
+}
+
+#[test]
+fn page_paste_is_not_a_weaker_rule() {
+    // Old: two seconds, as for a key.
+    let mut b = paste_browser("", &["https://a.test/", "https://b.test/"]);
+    b.apply(command("tab.select 2"));
+    let view = b.shown();
+    b.apply(command("page.paste"));
+    b.tick(Duration::from_secs(2));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((false, MAX_PASTE)));
+    b.apply(command("page.paste"));
+    b.tick(Duration::from_millis(1999));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((true, MAX_PASTE)));
+    // A background tab's document may ask, for text only.
+    b.apply(command("page.paste"));
+    b.apply(command("tab.select 1"));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((false, MAX_PASTE)));
+    b.apply(command("tab.select 2"));
+    // The window lost the keyboard: text.
+    b.apply(command("page.paste"));
+    b.update(BrowserEvent::Keyboard {
+        event: InputEvent {
+            seat: b.seat,
+            kind: InputKind::Focus(FocusEvent::Deactivated),
+        },
+        at: b.now,
+    });
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((false, MAX_PASTE)));
+    b.update(BrowserEvent::Keyboard {
+        event: InputEvent {
+            seat: b.seat,
+            kind: InputKind::Focus(FocusEvent::Activated),
+        },
+        at: b.now,
+    });
+    // The chrome has the keyboard: text.
+    b.apply(command("page.paste"));
+    b.apply(command("location.focus"));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((false, MAX_PASTE)));
+    // Without the command a paste has no activation at all.
+    b.apply(command("page.open https://c.test/"));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert!(denied(&effects, view), "{effects:?}");
+    // A page's own read after the command's paste was used is not a paste.
+    b.apply(command("page.paste"));
+    let (_, effects) = b.request(view, paste(MAX_PASTE));
+    assert_eq!(paste_granted(&effects), Some((true, MAX_PASTE)));
+    let read = Service::ClipboardRead {
+        selection: Selection::Clipboard,
+        mime_types: vec!["text/plain".into()],
+        limit: 1 << 20,
+    };
+    let (_, effects) = b.request(view, read);
+    assert!(denied(&effects, view), "{effects:?}");
+}
+
+#[test]
+fn page_paste_where_it_cannot_is_a_notice() {
+    let notices = |effects: &[Effect]| -> Vec<String> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Notice { message, .. } => Some(message.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    // An engine without the capability.
+    let mut b = paste_browser("[engines]\ndefault = \"demo\"\n", &["https://a.test/"]);
+    let effects = b.apply(command("page.paste"));
+    assert!(sent(&effects).is_empty(), "{effects:?}");
+    assert_eq!(notices(&effects), ["demo can't paste into the page."]);
+    // A page the chrome draws.
+    let mut b = paste_browser("", &["sig://home"]);
+    let effects = b.apply(command("page.paste"));
+    assert!(sent(&effects).is_empty(), "{effects:?}");
+    assert_eq!(notices(&effects), ["This page has nothing to paste into."]);
+    // An internal page, which takes its pastes another way (the Wasm engine has no paste).
+    let mut b = paste_browser("", &["sig://help"]);
+    let effects = b.apply(command("page.paste"));
+    assert!(sent(&effects).is_empty(), "{effects:?}");
+    assert_eq!(notices(&effects).len(), 1);
+}
+
+#[test]
+fn a_page_writes_one_png_to_the_clipboard_under_the_activation_rule() {
+    let png = |extra: u8| {
+        let mut data =
+            b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x02\x08\x06\0\0\0".to_vec();
+        data.resize(40, 0);
+        data.push(extra);
+        data
+    };
+    let item = |mime: &str, data: Vec<u8>| ClipboardData {
+        mime_type: mime.into(),
+        data,
+    };
+    let write = |items| Service::ClipboardWrite {
+        selection: Selection::Clipboard,
+        items,
+    };
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let view = b.shown();
+    let written = |effects: &[Effect]| {
+        effects.iter().find_map(|e| match e {
+            Effect::Service {
+                service: Service::ClipboardWrite { items, .. },
+                ..
+            } => Some(
+                items
+                    .iter()
+                    .map(|i| i.mime_type.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+    };
+    // No activation: dropped, as text is.
+    let (_, effects) = b.request(view, write(vec![item("image/png", png(0))]));
+    assert!(denied(&effects, view), "{effects:?}");
+    b.click(view, PointerButton::Left, ButtonState::Pressed);
+    // One PNG, text beside it; a second PNG, a fake, another type and a file list are dropped.
+    let (_, effects) = b.request(
+        view,
+        write(vec![
+            item("text/plain", b"alt".to_vec()),
+            item("image/png", png(1)),
+            item("image/png", png(2)),
+            item("image/jpeg", png(3)),
+            item("text/uri-list", b"file:///etc/passwd".to_vec()),
+        ]),
+    );
+    assert_eq!(written(&effects).unwrap(), ["text/plain", "image/png"]);
+    // A write of only a fake PNG is refused.
+    let (_, effects) = b.request(view, write(vec![item("image/png", b"GIF89a".to_vec())]));
+    assert!(denied(&effects, view), "{effects:?}");
+    // An oversized one too.
+    let mut big = png(0);
+    big.resize(MAX_PASTE + 1, 0);
+    let (_, effects) = b.request(view, write(vec![item("image/png", big)]));
+    assert!(denied(&effects, view), "{effects:?}");
+    // Never file names: a uri-list alone is refused as always.
+    let (_, effects) = b.request(
+        view,
+        write(vec![item("text/uri-list", b"file:///x".to_vec())]),
+    );
+    assert!(denied(&effects, view), "{effects:?}");
+}
+
+// ── Commands of the experience (docs/rewrite/customization-2026-11-29.md, D) ───────────────
+
+mod defined {
+    use std::collections::BTreeMap;
+
+    use sighurt_api::commands::{Command, Definition};
+    use sighurt_api::keymap::{Action, Keys};
+    use sighurt_core::Environment;
+
+    /// `title [suffix]`: copies the selected tab's title, the argument after it.
+    pub fn title() -> Definition {
+        Definition::computed("copy the title", |argument, browser| {
+            let title = browser.active().and_then(|tab| tab.title).unwrap_or("");
+            vec![Command::ClipboardCopy(format!("{title}{argument}"))]
+        })
+    }
+
+    /// The test build with `keys` and the experience's commands `commands`.
+    pub fn env(keys: Keys, commands: &[(&str, Definition)]) -> Environment {
+        Environment {
+            commands: BTreeMap::from_iter(
+                commands.iter().map(|(n, d)| ((*n).to_owned(), d.clone())),
+            ),
+            ..super::script::env(keys)
+        }
+    }
+
+    pub fn custom(name: &str, argument: Option<&str>) -> Command {
+        Command::Custom(name.into(), argument.map(Into::into))
+    }
+
+    pub fn run(commands: Vec<Command>) -> Action {
+        Action::Run(commands)
+    }
+}
+
+impl Harness {
+    /// Starts with the build `env`, `config` and a tab for each of `urls`.
+    fn start_env(env: Environment, config: &str, urls: &[&str]) -> Self {
+        let mut harness = Self::with_env(config, env);
+        harness.apply(BrowserEvent::Start {
+            session: None,
+            open: urls.iter().map(|url| open(url)).collect(),
+        });
+        harness
+    }
+
+    /// The selected tab's view gets the title `title`.
+    fn titled(&mut self, index: usize, title: &str) {
+        let Content::View(view) = self.tab(index).content else {
+            panic!("tab {index} shows no view");
+        };
+        self.engine(EngineEvent::TitleChanged {
+            view,
+            title: Some(title.into()),
+        });
+    }
+}
+
+fn copied(effects: &[Effect]) -> Option<String> {
+    effects.iter().find_map(|e| match e {
+        Effect::ClipboardWrite(text) => Some(text.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_experiences_commands_run_from_the_line_a_toml_binding_and_a_button() {
+    use sighurt_api::commands::Definition;
+    let two = Definition::Alias(vec![Command::TabNew(None), Command::TabNew(None)]);
+    let env = defined::env(
+        script::keys(Vec::new()),
+        &[("title", defined::title()), ("two", two)],
+    );
+    let config = "[keys]\n\"ctrl-t\" = \"title !\"\n[input.buttons]\nback = \"two\"\n";
+    let mut b = Harness::start_env(env, config, &["https://a.test/"]);
+    b.titled(0, "A");
+    // Typed on the line: the chrome parses it with the descriptors and hands it over.
+    let typed_line = b.update(BrowserEvent::Command(defined::custom("title", Some("?"))));
+    assert_eq!(copied(&typed_line).as_deref(), Some("A?"));
+    // A TOML binding with an argument.
+    assert_eq!(copied(&b.key(press(20, "t", CTRL))).as_deref(), Some("A!"));
+    // A mouse button.
+    let view = b.shown();
+    b.click(view, PointerButton::Back, ButtonState::Pressed);
+    assert_eq!(b.state.tabs().len(), 3);
+    // An alias takes no argument, even when a reload changed what it is since it was typed.
+    let effects = b.update(BrowserEvent::Command(defined::custom("two", Some("x"))));
+    assert_eq!(notices(&effects), ["two takes no argument"]);
+    assert_eq!(b.state.tabs().len(), 3);
+}
+
+#[test]
+fn a_computed_command_sees_what_the_commands_before_it_did() {
+    let keys = script::keys(vec![script::bind(
+        "y",
+        defined::run(vec![Command::TabNext, defined::custom("title", None)]),
+    )]);
+    let env = defined::env(keys, &[("title", defined::title())]);
+    let mut b = Harness::start_env(env, "", &["https://a.test/", "https://b.test/"]);
+    b.titled(0, "A");
+    b.titled(1, "B");
+    b.apply(command("tab.select 1"));
+    // Not the title of the tab shown before the press: of the one `tab.next` selected.
+    assert_eq!(copied(&b.key(typed("y"))).as_deref(), Some("B"));
+}
+
+#[test]
+fn a_computed_result_that_is_not_built_in_commands_runs_nothing() {
+    use sighurt_api::commands::{Definition, MAX_COMPUTED};
+    let nested = Definition::computed("nested", |_, _| {
+        vec![Command::TabNew(None), defined::custom("title", None)]
+    });
+    let many = Definition::computed("many", |_, _| vec![Command::TabNew(None); MAX_COMPUTED + 1]);
+    let panics = Definition::computed("the second tab's title", |_, browser| {
+        let title = browser.tab(1).and_then(|tab| tab.title).unwrap_or("ä");
+        vec![Command::ClipboardCopy(title[..1].to_owned())]
+    });
+    let env = defined::env(
+        script::keys(Vec::new()),
+        &[("nested", nested), ("many", many), ("panics", panics)],
+    );
+    let mut b = Harness::start_env(env, "", &["https://a.test/"]);
+    for (name, said) in [
+        (
+            "nested",
+            "computed title, which is no built-in command; none ran",
+        ),
+        ("many", "computed 65 commands, more than 64; none ran"),
+        ("panics", "\"the second tab's title\" panicked"),
+    ] {
+        let effects = b.update(BrowserEvent::Command(defined::custom(name, None)));
+        let notices = notices(&effects);
+        assert_eq!(notices.len(), 1, "{name}: {effects:?}");
+        assert!(notices[0].contains(said), "{name}: {notices:?}");
+        assert_eq!(b.state.tabs().len(), 1, "{name} ran something");
+    }
+}
+
+#[test]
+fn the_built_in_file_yields_to_the_experience_and_the_experience_to_the_users_file() {
+    use sighurt_api::commands::{CustomCommand, Definition};
+    let reload = Definition::Alias(vec![Command::PageReload]);
+    let env = defined::env(script::keys(Vec::new()), &[("help", reload.clone())]);
+    // The built-in file's `help` (tab.new sig://help) does not override the experience's.
+    let config = Config::parse(Some("version = 1\n"), &env).unwrap();
+    assert_eq!(config.command("help"), Some(&reload));
+    // The user's file does, arity included.
+    let env = defined::env(script::keys(Vec::new()), &[("help", defined::title())]);
+    let user = "version = 1\n[commands]\nhelp = \"tab.reopen\"\n";
+    let config = Config::parse(Some(user), &env).unwrap();
+    assert_eq!(
+        config.command("help"),
+        Some(&Definition::Alias(vec![Command::TabReopen]))
+    );
+    assert!(config.custom_commands().contains(&CustomCommand {
+        name: "help".into(),
+        argument: false
+    }));
+    // Without a file of the user's, the computed one stands, and takes an argument.
+    let config = Config::parse(Some("version = 1\n"), &env).unwrap();
+    assert!(config
+        .command("help")
+        .is_some_and(Definition::takes_argument));
+    let bound = "version = 1\n[keys]\n\"h\" = \"help keys\"\n";
+    assert!(Config::parse(Some(bound), &env).is_ok());
+}
+
+#[test]
+fn a_rust_binding_may_name_a_command_the_users_file_defines() {
+    let keys = script::keys(vec![script::bind(
+        "u",
+        defined::run(vec![defined::custom("up", None)]),
+    )]);
+    let env = defined::env(keys, &[]);
+    let with = "version = 1\n[commands]\nup = \"page.back\"\n";
+    assert!(Config::parse(Some(with), &env).is_ok());
+    let error = Config::parse(Some("version = 1\n"), &env).unwrap_err();
+    assert!(
+        error.to_string().contains("unknown command \"up\""),
+        "{error}"
+    );
+}
+
+// ── A mode by address (docs/rewrite/customization-2026-11-29.md, E) ───────────────────────
+
+/// `script`, which gives the page text, and `strict` (indicator STRICT), which doesn't and
+/// starts on https://b.test/docs.
+fn strict_on_docs() -> sighurt_api::keymap::Keys {
+    use sighurt_api::keymap::{Fallback, Mode};
+    let mut keys = script::keys(Vec::new());
+    let mut strict = Mode::new("strict")
+        .indicator("STRICT")
+        .page_text(false)
+        .unmatched(Fallback::Take);
+    strict.auto_on = vec!["https://b.test/docs".parse().unwrap()];
+    keys.modes.push(strict);
+    keys
+}
+
+#[test]
+fn a_same_document_commit_into_a_pattern_starts_its_mode_in_that_update() {
+    let mut b = Harness::start_keys(strict_on_docs(), "", &["https://b.test/"]);
+    let view = b.shown();
+    let document = b.document(view);
+    let text = TextInputState {
+        caret: SurfaceRect::default(),
+        surrounding: None,
+        purpose: TextPurpose::Normal,
+        multiline: false,
+    };
+    let effects = b.engine(EngineEvent::TextInputChanged {
+        view,
+        state: Some(text.clone()),
+    });
+    assert_eq!(effects, [Effect::PageTextInput(Some(text.clone()))]);
+    assert_eq!(b.state.keymap_indicator(), None);
+    // pushState into the pattern: the document stays, the address changes, and the mode, its
+    // indicator and the page's text input change in the same update.
+    let commit = |b: &mut Harness, url: &str| {
+        b.engine(EngineEvent::NavigationCommitted {
+            view,
+            navigation: NavigationId::next(),
+            url: url.into(),
+            document,
+            history: None,
+        })
+    };
+    let effects = commit(&mut b, "https://b.test/docs/1");
+    assert!(
+        effects.contains(&Effect::PageTextInput(None)),
+        "{effects:?}"
+    );
+    assert_eq!(b.state.keymap_indicator(), Some("STRICT"));
+    // Leaving it hands the mode back, and the page its text input, in that update too.
+    let effects = commit(&mut b, "https://b.test/other");
+    assert!(
+        effects.contains(&Effect::PageTextInput(Some(text))),
+        "{effects:?}"
+    );
+    assert_eq!(b.state.keymap_indicator(), None);
+}
+
+#[test]
+fn a_mode_by_address_follows_the_shown_tab_and_one_left_by_hand_stays_left() {
+    let mut b = Harness::start_keys(
+        strict_on_docs(),
+        "",
+        &["https://b.test/docs", "https://a.test/"],
+    );
+    // The first tab shown is on the pattern.
+    b.apply(command("tab.select 1"));
+    assert_eq!(b.state.keymap_indicator(), Some("STRICT"));
+    b.apply(command("tab.select 2"));
+    assert_eq!(b.state.keymap_indicator(), None);
+    b.apply(command("tab.select 1"));
+    assert_eq!(b.state.keymap_indicator(), Some("STRICT"));
+    // Left by hand, it stays left while the tab stays on the pattern.
+    b.apply(command("input.mode script"));
+    let view = b.shown();
+    b.apply(command("page.reload"));
+    b.engine(EngineEvent::NavigationCommitted {
+        view,
+        navigation: NavigationId::next(),
+        url: "https://b.test/docs#again".into(),
+        document: b.document(view),
+        history: None,
+    });
+    assert_eq!(b.state.keymap_indicator(), None);
 }

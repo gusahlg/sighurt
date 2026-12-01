@@ -15,4 +15,4 @@ mod chrome;
 mod engines;
 mod render;
 
-pub use app::{run, Options};
+pub use app::{environment, run, Options};

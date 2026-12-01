@@ -289,9 +289,10 @@ fn commands<M: FnMut(&Font, &str) -> f32>(b: &mut Builder<M>, d: &Data) {
     b.heading(2, "Your own commands");
     b.para(
         "The [commands] table of config.toml defines commands of your own: a bare lower-case word \
-         that runs up to 8 built-in commands, in order. The built-in configuration has help = \
-         \"tab.new sig://help\", which is what ? and F1 run. They take no argument, and a word \
-         [commands] doesn't define is an unknown command.",
+         that runs up to 8 built-in commands, in order. The experience compiled into sig defines \
+         commands too (the default one defines help, which is what ? and F1 run); some are \
+         computed when they run and take an argument, the rest of the line. Yours replace them by \
+         name. A word defined nowhere is an unknown command.",
     );
     b.code("[commands]\nhelp = \"tab.new sig://help\"\nwork = [\"tab.new https://example.org\", \"tab.new https://example.net\"]");
     if let Some(rows) = rows(b, &d.user_commands, 2) {

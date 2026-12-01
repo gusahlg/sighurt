@@ -55,6 +55,20 @@
 //! one extraction is in flight per view. Action scripts are not logged: `SetValue` carries
 //! plaintext. The snapshot is page data and is never logged beyond a short head on failure.
 //!
+//! Downloads (`crate::download`; Servo 0.7 has none): a top-level document that is Servo's
+//! synthesized "Unknown content type" page (checked at `HeadParsed`, at `Complete` and at a
+//! commit, acted on once per document) becomes `Service::Download` of its address, and, once the
+//! browser accepts, the tab goes back to the page before it. A user script installed with the
+//! view's user content sees `a[download]` clicks and script-made saves (detached anchors,
+//! `dispatchEvent`) and queues them in the page; its `console.debug` hint makes the runtime take
+//! the queue and ask `Service::Download` for each item (an address of the document's origin, or
+//! the bytes of a blob or data URL). The browser's own fetch asks [`EngineRuntime::cookie_jar`],
+//! which sends each request to the owner thread (answered by `pump` with Servo's cookies for
+//! that address, `HttpOnly` ones included). What remains: a displayable
+//! `Content-Disposition: attachment` is shown, not downloaded; unknown content in a frame
+//! other than the top-level document is not noticed; the browser fetches an unknown-content
+//! address a second time.
+//!
 //! Servo keeps its profile (cookies, local storage, HSTS) in the directory the executable
 //! passes. HTTP authentication stays in memory and is never written. This runtime holds
 //! `{profile}/lock` from before Servo is built until Servo has shut down: the profile writer
@@ -102,6 +116,8 @@ use std::mem::Discriminant;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use servo::{
@@ -119,15 +135,16 @@ use sighurt_api::events::{
 use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, ViewId};
 use sighurt_api::prompt::Question;
 use sighurt_api::services::{
-    ClipboardData, Pasted, Permission, PickMode, Selection, Service, ServiceReply, ServiceRequest,
-    ServiceResult, MAX_PASTE,
+    ClipboardData, CookieJar, DownloadSource, Pasted, Permission, PickMode, Selection, Service,
+    ServiceReply, ServiceRequest, ServiceResult, MAX_PASTE,
 };
 use sighurt_semantic::paste::Expect;
 use sighurt_wayland::TargetLease;
 use url::Url;
 
 use crate::ask::Held;
-use crate::delegate::{contained, Coalescing, Delegate, Note};
+use crate::delegate::{contained, Coalescing, Delegate, Note, Scripted};
+use crate::download::{self, CookieRequest, Item, ServoCookieJar};
 use crate::input::text_input_state;
 use crate::navigation::{Navigator, Request};
 use crate::presentation::{physical, Egl, GlInfo, OffscreenAdapter, PageSurface, Readbacks};
@@ -170,6 +187,12 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     semantics: true,
     site_data: sighurt_api::engine::SiteDataKinds::NONE,
     fullscreen: true,
+    hints: true,
+    copy: true,
+    paste: true,
+    // Servo 0.7's reload (`WebView::reload`, the constellation's and the script thread's
+    // `Reload`) has no cache mode: a hard reload is a normal one, and the core says so.
+    reload_bypass_cache: false,
 };
 
 /// What the executable decides for the Servo runtime.
@@ -369,6 +392,10 @@ pub struct ServoRuntime<T: ServoTarget = TargetLease> {
     user_content: Option<Rc<UserContentManager>>,
     /// The threads that appeared while Servo was built: shutdown waits for its TLS prewarm.
     started: Started,
+    /// The cookie jar the browser's downloads ask, and the requests it sends. The queue is
+    /// dropped at shutdown, which answers every later request `None`.
+    cookie_jar: Arc<ServoCookieJar>,
+    cookie_requests: Option<Receiver<CookieRequest>>,
 }
 
 impl<T: ServoTarget> ServoRuntime<T> {
@@ -409,6 +436,11 @@ impl<T: ServoTarget> ServoRuntime<T> {
             DIALOG_USER_CSS.to_owned(),
             Url::parse("sighurt://user/dialog.css").expect("dialog user stylesheet url"),
         )));
+        user_content.add_script(Rc::new(servo::UserScript::new(
+            download::hook_script().to_owned(),
+            None,
+        )));
+        let (cookie_jar, cookie_requests) = ServoCookieJar::new(waker.clone());
         Self {
             servo: Some(servo),
             delegate,
@@ -434,6 +466,8 @@ impl<T: ServoTarget> ServoRuntime<T> {
             leaked: false,
             user_content: Some(user_content),
             started,
+            cookie_jar: Arc::new(cookie_jar),
+            cookie_requests: Some(cookie_requests),
         }
     }
 
@@ -472,6 +506,27 @@ impl<T: ServoTarget> ServoRuntime<T> {
     }
 
     /// Spins Servo once and takes in what its delegates queued.
+    /// Answers the browser's downloads' requests for cookies: Servo's own for that address.
+    /// The callbacks run in a later spin; a request that can't be asked is dropped, which
+    /// answers `None`.
+    fn serve_cookies(&mut self) {
+        let Some(requests) = &self.cookie_requests else {
+            return;
+        };
+        while let Ok(CookieRequest { url, strict, reply }) = requests.try_recv() {
+            let Some(servo) = self.servo.as_ref().filter(|_| self.failed.is_none()) else {
+                continue;
+            };
+            servo.site_data_manager().cookies_for_url_async(
+                url,
+                servo::CookieSource::HTTP,
+                move |cookies| {
+                    let _ = reply.send(download::cookie_header(&cookies, strict));
+                },
+            );
+        }
+    }
+
     fn spin(&mut self) {
         if let Some(servo) = &self.servo {
             servo.spin_event_loop();
@@ -844,6 +899,11 @@ impl<T: ServoTarget> ServoRuntime<T> {
                     view.navigator.load_completed();
                     begin_extract(view, &delegate);
                 }
+                // The synthesized "unknown content" document exists once the head is parsed,
+                // before a slow body ends; whichever comes first is acted on, once.
+                if matches!(status, LoadStatus::HeadParsed | LoadStatus::Complete) {
+                    begin_unknown_check(view, &delegate);
+                }
                 if let (true, Some(load)) = (started, &mut view.load) {
                     // Its document is on its way: the commit follows.
                     load.since = Instant::now();
@@ -890,6 +950,8 @@ impl<T: ServoTarget> ServoRuntime<T> {
                         // cancels its requests itself, and its navigations are denied.
                         view.requests.clear();
                         view.paste = None;
+                        view.downloads.taking = false;
+                        view.downloads.again = false;
                         view.asked.clear();
                         view.reloading = false;
                         // A scroll in flight was the old document's.
@@ -916,6 +978,7 @@ impl<T: ServoTarget> ServoRuntime<T> {
                             }
                         }
                         begin_extract(view, &delegate);
+                        begin_unknown_check(view, &delegate);
                     }
                 }
                 push(
@@ -1207,6 +1270,55 @@ impl<T: ServoTarget> ServoRuntime<T> {
                     Pending::ClipboardWrite,
                 );
             }
+            Note::DownloadHint => {
+                if view.downloads.taking {
+                    view.downloads.again = true;
+                } else {
+                    begin_take(view, &delegate);
+                }
+            }
+            Note::Download(Scripted::Take, document, result) => {
+                view.downloads.taking = false;
+                if view.document() == Some(document) && !view.crashed {
+                    if let Ok(value) = result {
+                        for item in download::parse_items(value) {
+                            let (source, name) = match item {
+                                Item::Url { url, name } => (DownloadSource::Url(url), name),
+                                Item::Data { bytes, name } => (DownloadSource::Data(bytes), name),
+                                Item::Failed => {
+                                    log::info!("servo: a page's download could not be read");
+                                    continue;
+                                }
+                            };
+                            let service = Service::Download {
+                                source,
+                                suggested_name: name,
+                            };
+                            ask(view, events, service, Pending::Download { leave: false });
+                        }
+                    }
+                }
+                if std::mem::take(&mut view.downloads.again) {
+                    begin_take(view, &delegate);
+                }
+            }
+            Note::Download(Scripted::Unknown, document, result) => {
+                let address = result.ok().and_then(|v| download::unknown_address(&v));
+                if let (Some(url), true, true) = (
+                    address,
+                    view.document() == Some(document) && !view.crashed,
+                    view.downloads.handled != Some(document),
+                ) {
+                    // Servo showed nothing of it: the browser fetches the address itself.
+                    let service = Service::Download {
+                        source: DownloadSource::Url(url),
+                        suggested_name: None,
+                    };
+                    if ask(view, events, service, Pending::Download { leave: true }).is_some() {
+                        view.downloads.handled = Some(document);
+                    }
+                }
+            }
             Note::Stopped => {
                 if view.loading {
                     view.loading = false;
@@ -1265,12 +1377,49 @@ impl<T: ServoTarget> ServoRuntime<T> {
             let mut deliver = None;
             let mut extract_again = false;
             match tag {
-                Tag::Action(document) => {
-                    if current == Some(document) && on && !crashed {
-                        if result.is_err() {
-                            log::debug!("semantic action failed");
+                Tag::Action(document, node) => {
+                    if current == Some(document) && !crashed {
+                        if let Some(why) = sighurt_semantic::action_refusal(&result) {
+                            log::debug!("semantic action refused: {why}");
+                            push(
+                                &mut self.events,
+                                EngineEvent::SemanticRefused {
+                                    view: id,
+                                    document,
+                                    node,
+                                    why,
+                                },
+                            );
                         }
+                    }
+                    if current == Some(document) && on && !crashed {
                         extract_again = true;
+                    }
+                }
+                Tag::Hints { document, request } => {
+                    // The answer always comes for the current document, empty when the script
+                    // failed: the core then says there is nothing to click.
+                    if current == Some(document) && !crashed {
+                        let size = view.metrics.rect().size();
+                        let targets = result
+                            .map_err(|message| contained(&message, 160))
+                            .and_then(|json| {
+                                sighurt_semantic::parse_hints(&json, size)
+                                    .map_err(|error| error.to_string())
+                            })
+                            .unwrap_or_else(|why| {
+                                log::debug!("link hints failed: {why}");
+                                sighurt_api::hints::HintTargets::default()
+                            });
+                        push(
+                            &mut self.events,
+                            EngineEvent::HintTargets {
+                                view: id,
+                                document,
+                                request,
+                                targets,
+                            },
+                        );
                     }
                 }
                 Tag::Extract { document, token } => {
@@ -1560,7 +1709,7 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                     push(&mut self.events, cancelled(id, given_up));
                 }
             }
-            EngineCommand::Reload { navigation } => match &view.webview {
+            EngineCommand::Reload { navigation, .. } => match &view.webview {
                 Some(_) if view.crashed => {
                     match view.navigator.url().and_then(|url| Url::parse(url).ok()) {
                         Some(url) => self.restart(id, navigation, url),
@@ -1664,23 +1813,8 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
             EngineCommand::Input(event) => {
                 // Servo's paste key starts the user's paste, which may carry files; what
                 // Servo's own paste then reads is held against it.
-                if view.paste.is_none() && crate::input::pastes(&event) {
-                    let service = Service::Paste {
-                        selection: Selection::Clipboard,
-                        limit: MAX_PASTE,
-                        files: true,
-                    };
-                    // The document the files may go to, as the request names it now.
-                    let expect = Expect::of(view.origin(), view.navigator.url());
-                    let asked = expect.and_then(|expect| {
-                        let (request, document) =
-                            ask(view, &mut self.events, service, Pending::Paste)?;
-                        Some(Paste::new(request, document, expect))
-                    });
-                    if let Some(paste) = asked {
-                        log::debug!("servo: the paste key asks for paste {:?}", paste.request);
-                        view.paste = Some(paste);
-                    }
+                if crate::input::pastes(&event) {
+                    start_paste(view, &mut self.events);
                 }
                 let events = view.translate(&event);
                 view.send(events);
@@ -1694,6 +1828,12 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                     match view.requests.remove(index) {
                         (_, Pending::Paste) => {
                             pasted(view, &mut self.events, &delegate, request, result)
+                        }
+                        // The unknown-content page was handed over: back to the page before.
+                        (_, Pending::Download { leave }) => {
+                            if leave && result.is_ok() {
+                                view.leave_document();
+                            }
                         }
                         (_, pending) => resolve(pending, result),
                     }
@@ -1740,10 +1880,11 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                         let script = sighurt_semantic::action_script(&action);
                         let delegate = Rc::clone(&delegate);
                         let webview_id = webview.id();
+                        let node = action.node();
                         webview.evaluate_javascript(&script, move |result| {
                             delegate.script_finished(
                                 webview_id,
-                                Tag::Action(document),
+                                Tag::Action(document, node),
                                 js_outcome(result),
                             );
                         });
@@ -1751,6 +1892,47 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                 }
             }
             EngineCommand::Find(_) => return Err(EngineError::Unsupported("find in page")),
+            EngineCommand::Hints { request, document } => {
+                // A request for another document is dropped: the core has ended its hint mode.
+                // The script runs in the main world, where the extraction keeps its node ids.
+                if view.document() == Some(document) {
+                    if let Some(webview) = view.webview.as_ref() {
+                        let delegate = Rc::clone(&delegate);
+                        let webview_id = webview.id();
+                        webview.evaluate_javascript(
+                            sighurt_semantic::HINTS.as_str(),
+                            move |result| {
+                                delegate.script_finished(
+                                    webview_id,
+                                    Tag::Hints { document, request },
+                                    js_outcome(result),
+                                );
+                            },
+                        );
+                    }
+                }
+            }
+            // Servo's own copy: the page's `copy` event, then the selection through the
+            // clipboard delegate (`Note::ClipboardWrite`), a request like any of the page's.
+            EngineCommand::Copy => {
+                if let Some(webview) = &view.webview {
+                    webview.notify_input_event(servo::InputEvent::EditingAction(
+                        servo::ClipboardAction::Copy,
+                    ));
+                }
+            }
+            // What Servo's paste key does: the user's paste starts as the key starts it, and
+            // Servo's own paste (the page's `paste` event, then `get_text`) is held against it.
+            EngineCommand::Paste => {
+                if view.webview.is_some() {
+                    start_paste(view, &mut self.events);
+                }
+                if let Some(webview) = &view.webview {
+                    webview.notify_input_event(servo::InputEvent::EditingAction(
+                        servo::ClipboardAction::Paste,
+                    ));
+                }
+            }
             EngineCommand::ExitFullscreen => {
                 // Servo's page leaves it and says so; with nothing fullscreen, nothing to do.
                 if let (Some(_), Some(webview)) = (view.fullscreen, &view.webview) {
@@ -1766,6 +1948,7 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
         let now = Instant::now();
         // A console window that closed while the loop slept: the summary has no page text.
         self.delegate.flush_console_logs(now);
+        self.serve_cookies();
         if self.servo.is_some() && self.failed.is_none() {
             // With a backlog, what Servo has next waits in its own channels.
             if self.events.len() < MAX_EVENTS_PER_PUMP {
@@ -1941,7 +2124,13 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
         }
     }
 
+    fn cookie_jar(&self) -> Option<Arc<dyn CookieJar>> {
+        Some(Arc::clone(&self.cookie_jar) as Arc<dyn CookieJar>)
+    }
+
     fn shutdown(&mut self) {
+        // Every later request of the browser's fetch answers `None` at once.
+        self.cookie_requests = None;
         if self.servo.is_some() {
             // The manager holds a Servo clone. Drop it while this runtime still holds one,
             // so it is never the last clone: the crash path below forgets that clone rather
@@ -2070,6 +2259,43 @@ fn begin_extract<T: ServoTarget>(view: &mut View<T>, delegate: &Rc<Delegate>) {
     });
 }
 
+/// Asks whether the document is Servo's "unknown content" page (`download::UNKNOWN_CHECK`).
+/// Stamped with the document at the start; a result for another is dropped.
+fn begin_unknown_check<T: ServoTarget>(view: &mut View<T>, delegate: &Rc<Delegate>) {
+    let (Some(webview), Some(document)) = (view.webview.clone(), view.document()) else {
+        return;
+    };
+    if view.crashed || view.downloads.handled == Some(document) {
+        return;
+    }
+    let delegate = Rc::clone(delegate);
+    let webview_id = webview.id();
+    webview.evaluate_javascript(download::UNKNOWN_CHECK, move |result| {
+        delegate.download_finished(webview_id, Scripted::Unknown, document, js_value(result));
+    });
+}
+
+/// Takes what the download script queued in the document (`download::TAKE`).
+fn begin_take<T: ServoTarget>(view: &mut View<T>, delegate: &Rc<Delegate>) {
+    let (Some(webview), Some(document)) = (view.webview.clone(), view.document()) else {
+        return;
+    };
+    if view.crashed {
+        return;
+    }
+    view.downloads.taking = true;
+    let delegate = Rc::clone(delegate);
+    let webview_id = webview.id();
+    webview.evaluate_javascript(download::TAKE, move |result| {
+        delegate.download_finished(webview_id, Scripted::Take, document, js_value(result));
+    });
+}
+
+/// The script's value, or a short error with no page text.
+fn js_value(result: Result<JSValue, JavaScriptEvaluationError>) -> Result<JSValue, String> {
+    result.map_err(|error| format!("{error:?}").chars().take(160).collect())
+}
+
 /// Reads and clears the document's dirty flag. At most one check is in flight. The token is
 /// the view's `check_token` at the start, so a result from a check that was superseded does
 /// not clear the one running now.
@@ -2156,6 +2382,29 @@ fn pump_status(remaining: usize, deadline: Option<Instant>) -> PumpStatus {
         (0, None) => PumpStatus::Idle,
         (0, deadline) => PumpStatus::Pending { deadline },
         _ => PumpStatus::Pending { deadline: None },
+    }
+}
+
+/// Starts the user's paste in `view` (its paste key's, or `page.paste`), unless one is in flight:
+/// asks the browser for `Service::Paste { files: true }` and holds Servo's own read against it.
+fn start_paste<T: ServoTarget>(view: &mut View<T>, events: &mut Events) {
+    if view.paste.is_some() {
+        return;
+    }
+    let service = Service::Paste {
+        selection: Selection::Clipboard,
+        limit: MAX_PASTE,
+        files: true,
+    };
+    // The document the files may go to, as the request names it now.
+    let expect = Expect::of(view.origin(), view.navigator.url());
+    let asked = expect.and_then(|expect| {
+        let (request, document) = ask(view, events, service, Pending::Paste)?;
+        Some(Paste::new(request, document, expect))
+    });
+    if let Some(paste) = asked {
+        log::debug!("servo: a paste starts as paste {:?}", paste.request);
+        view.paste = Some(paste);
     }
 }
 

@@ -49,6 +49,10 @@ render-wgpu = ["frontend-gui", "sighurt-gui/render-wgpu"]
 # The chrome's Vulkan renderer on ash, `[ui] renderer = "vulkan"`: in no default set, never
 # chosen by `auto` (RENDER.md §14.13).
 render-vulkan = ["frontend-gui", "sighurt-gui/render-vulkan"]
+# jemalloc as the allocator of Rust's heap (Servo's servo-allocator with `use-jemalloc`, the
+# allocator servoshell ships). C libraries (SpiderMonkey, WebKit, FFmpeg) keep the C library's
+# malloc: jemalloc's symbols are prefixed. Not on Windows (servo-allocator keeps the system's).
+alloc-jemalloc = ["dep:servo-allocator", "servo-allocator/use-jemalloc"]
 
 [dependencies]
 sighurt-core = { path = "../../crates/sighurt-core" }
@@ -61,13 +65,20 @@ sighurt-tui = { path = "../../frontends/sighurt-tui", optional = true, default-f
 # The panic hook asks Servo whether it caught the panic (decision 26). Linking the engine
 # itself is sighurt-gui's.
 sighurt-engine-servo = { path = "../../engines/sighurt-engine-servo", optional = true }
+# The experience `sig` runs: the configuration crate's `configure()`, `run`'s argument
+# (docs/rewrite/customization-2026-11-29.md, B).
+sighurt-config = { path = "../../sdk/sighurt-config" }
+sighurt-config-example = { path = "../../extensions/sighurt-config-example" }
 log = "0.4"
+# The global allocator with `alloc-jemalloc` (linked by Servo too, which declares it there).
+servo-allocator = { workspace = true, optional = true }
 # `sig` installs the TLS provider before anything builds a TLS configuration (decision 26).
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 
 # The self-pipe for signals.
 [target.'cfg(unix)'.dependencies]
-rustix.workspace = true
+# termios and fs: the crash supervisor saves and restores the terminal's state.
+rustix = { workspace = true, features = ["termios", "fs"] }
 # SIGUSR1 (diagnostics), SIGTERM and SIGINT (a clean quit), each handled by writing to a pipe.
 signal-hook-registry = "1.4"
 libc = "0.2"

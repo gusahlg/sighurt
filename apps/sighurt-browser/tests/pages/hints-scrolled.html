@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>hints scrolled</title>
+<!-- Link hints (engines.sh hints): a page scrolled by its script at load, so only the second
+     link is in the viewport; the first label (a) is that link's. -->
+<body style="font: 20px sans-serif; margin: 24px; background: #fff">
+<p><a href="/hinted/top">The link at the top</a></p>
+<div style="height: 3000px"></div>
+<p><a href="/hinted/bottom">The link far down</a></p>
+<div style="height: 3000px"></div>
+<script>
+addEventListener('load', () => { scrollTo(0, 3000); document.title = 'scrolled ' + scrollY; });
+</script>
+</body>

@@ -10,7 +10,7 @@ mod fuzz;
 use std::time::Duration;
 
 use fuzz::{iterations, run, Rng};
-use sighurt_api::commands::{Command, CommandSet, SentKey, TabMove, MAX_FIND};
+use sighurt_api::commands::{Command, CommandSet, CustomCommand, SentKey, TabMove, MAX_FIND};
 use sighurt_api::input::{ButtonState, Key, KeyCode, KeyEvent, Modifiers};
 use sighurt_api::keymap::{Chord, Frontend, KeySeq, UrlPattern};
 use sighurt_api::ui::{Anchor, Button, Component, Kind, LabelText, Layer, Node, Show, Side, Size};
@@ -261,6 +261,56 @@ fn fuzz_the_new_commands() {
             Ok(&command),
             "round trip"
         );
+    });
+}
+
+/// Commands of the configuration's own, registered as a checked set knows them (an alias, a
+/// computed command, and a computed command overriding an alias's name), typed with arguments
+/// of every kind: they parse, round-trip through `Display` with the same set (what `Keys::check`
+/// does), and an alias never gets an argument.
+#[test]
+fn fuzz_custom_commands_round_trip_with_their_descriptors() {
+    let known = [
+        CustomCommand {
+            name: "help".into(),
+            argument: false,
+        },
+        CustomCommand {
+            name: "gh".into(),
+            argument: true,
+        },
+        CustomCommand {
+            name: "up-2".into(),
+            argument: true,
+        },
+    ];
+    run("fuzz_custom_commands", iterations(100) * 5, LIMIT, |case| {
+        let rng = &mut case.rng;
+        let name = *rng.pick(&["help", "gh", "up-2", "nope", "Help", "tab", "gh.x"]);
+        let separator = *rng.pick(&[" ", "  ", "\t", "\n", "\u{a0}", "\u{2003}", ""]);
+        let mut text = format!("{name}{separator}{}", argument(rng));
+        if rng.one_in(4) {
+            text = rng.mutate(&text);
+        }
+        case.note(|| format!("{text:?}"));
+        let set = CommandSet::ANY.with_custom_commands(&known);
+        let Ok(command) = set.parse(&text) else {
+            return;
+        };
+        let shown = command.to_string();
+        case.note(|| format!("{text:?} parsed to {command:?}, shown as {shown:?}"));
+        assert_eq!(set.parse(&shown).as_ref(), Ok(&command), "round trip");
+        assert_eq!(set.parse(&shown).unwrap().to_string(), shown, "canonical");
+        if let Command::Custom(name, argument) = &command {
+            assert!(["help", "gh", "up-2"].contains(&name.as_str()), "{name}");
+            assert!(
+                name != "help" || argument.is_none(),
+                "an alias got {argument:?}"
+            );
+            if let Some(argument) = argument {
+                assert!(!argument.is_empty() && argument.trim() == argument);
+            }
+        }
     });
 }
 
@@ -621,5 +671,47 @@ fn fuzz_interface_changes_are_whole() {
         case.note(|| format!("{random:?}"));
         let _ = random.check(frontend);
         let _ = random.chrome_surfaces();
+    });
+}
+
+/// Whatever a label's function returns, what a chrome sees of it is bounded and contained:
+/// at most 8 spans and 256 characters, no control, line separator or bidi character, no
+/// empty span; and containing it again changes nothing.
+#[test]
+fn fuzz_label_spans_are_contained() {
+    use sighurt_api::ui::{contain_spans, Span, Tone, MAX_LABEL_CHARS, MAX_LABEL_SPANS};
+    run("fuzz_label_spans", iterations(100), LIMIT, |case| {
+        let tones = [
+            Tone::Text,
+            Tone::Muted,
+            Tone::Dim,
+            Tone::Error,
+            Tone::Accent,
+        ];
+        let spans: Vec<Span> = (0..case.rng.below(12))
+            .map(|_| {
+                let len = case.rng.below(400);
+                let mut text = case.rng.string(len);
+                if case.rng.one_in(3) {
+                    text.push_str("\u{1b}[2J\u{202e}\u{2066}\u{200f}\n\u{2028}\u{85}");
+                }
+                Span::new(text, *case.rng.pick(&tones))
+            })
+            .collect();
+        case.note(|| format!("{spans:?}"));
+        let contained = contain_spans(spans);
+        assert!(contained.len() <= MAX_LABEL_SPANS);
+        let chars: usize = contained.iter().map(|s| s.text.chars().count()).sum();
+        assert!(chars <= MAX_LABEL_CHARS);
+        for span in &contained {
+            assert!(!span.text.is_empty());
+            assert!(span.text.chars().all(|c| !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                        | '\u{200e}' | '\u{200f}' | '\u{061c}'
+                )));
+        }
+        assert_eq!(contain_spans(contained.clone()), contained);
     });
 }

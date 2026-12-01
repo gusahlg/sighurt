@@ -26,6 +26,8 @@
 
 use std::collections::HashMap;
 
+use sighurt_api::commands::ScrollAmount;
+use sighurt_api::hints::HintTargets;
 use sighurt_api::ids::{DocumentGeneration, RequestId, ViewId};
 use sighurt_api::input::{ButtonState, Key, KeyEvent};
 use sighurt_api::semantic::{
@@ -37,7 +39,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::chrome::LineEditor;
 use crate::grid::{Attrs, Color, Grid};
 use crate::sanitize::sanitize;
-use crate::textmode::{self, Area, CellRange, Intent, TextDocument, TextView};
+use crate::textmode::{self, Area, CellRange, Intent, ItemKind, TextDocument, TextView};
 
 /// The notice for a field activated while the keymap's mode types nothing into the page.
 pub const NO_TYPING: &str = "This keymap mode doesn't type into the page";
@@ -531,6 +533,18 @@ impl TextPages {
         Some((page.view.scroll, page.view.focused_item))
     }
 
+    /// The links and controls `view`'s page shows now, as hint targets in cells of the page
+    /// rows ([`crate::hints::text_targets`]); `None` before its first snapshot.
+    pub fn hint_targets(&self, view: ViewId) -> Option<HintTargets> {
+        let page = self.pages.get(&view)?;
+        Some(crate::hints::text_targets(
+            &page.doc,
+            page.view.scroll,
+            self.cols,
+            self.rows,
+        ))
+    }
+
     /// A key the keymap left for `view`'s page. Returns the action it chose, if any. A field it
     /// activates opens the editor only if the page `takes_text` (the keymap's
     /// `page_takes_text`); otherwise a notice says why not.
@@ -574,6 +588,41 @@ impl TextPages {
         if let Some(page) = self.pages.get_mut(&view) {
             page.view.scroll_lines(&page.doc, rows, lines);
         }
+    }
+
+    /// `page.scroll`: `amount` rows down, or up, in `view`'s page. A half page is half the rows
+    /// (at least one), a page as the Page keys scroll. Returns whether the view has a page.
+    pub fn scroll(&mut self, view: ViewId, down: bool, amount: ScrollAmount) -> bool {
+        let rows = self.rows;
+        let Some(page) = self.pages.get_mut(&view) else {
+            return false;
+        };
+        let sign: isize = if down { 1 } else { -1 };
+        match amount {
+            ScrollAmount::Lines(n) => {
+                let lines = isize::try_from(n.get()).unwrap_or(isize::MAX);
+                page.view.scroll_lines(&page.doc, rows, sign * lines);
+            }
+            ScrollAmount::Half => {
+                let half = isize::try_from((rows / 2).max(1)).unwrap_or(1);
+                page.view.scroll_lines(&page.doc, rows, sign * half);
+            }
+            ScrollAmount::Page => page.view.scroll_pages(&page.doc, rows, sign),
+        }
+        true
+    }
+
+    /// The document of `view`'s page and the address of the link it has focused, if the focus
+    /// is on one. `None` for a view with no page.
+    pub fn focused_link(&self, view: ViewId) -> Option<(DocumentGeneration, Option<String>)> {
+        let page = self.pages.get(&view)?;
+        let link = page
+            .view
+            .focused_item
+            .and_then(|i| page.doc.items.get(i))
+            .filter(|item| item.kind == ItemKind::Link)
+            .and_then(|item| item.href.clone());
+        Some((page.doc.document, link))
     }
 
     /// An activation's [`Intent`]: an action to send, or a prompt to open. A field's editor

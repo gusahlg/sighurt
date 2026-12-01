@@ -190,10 +190,31 @@ impl Wayland {
         }
         let dmabuf = self.dmabuf.as_ref().ok_or("no zwp_linux_dmabuf_v1")?;
         let (width, height) = buffer.size();
+        // `create_immed` makes a buffer the compositor refuses a protocol error, which ends the
+        // whole connection: a buffer it cannot take is refused here instead (the frame is
+        // dropped). The compositor's format table lists what it imports from any device.
+        let (format, modifier, planes) = unsafe {
+            (
+                ffi::wpe_buffer_dma_buf_get_format(raw),
+                ffi::wpe_buffer_dma_buf_get_modifier(raw),
+                ffi::wpe_buffer_dma_buf_get_n_planes(raw),
+            )
+        };
+        let table = &self.state.feedback.table;
+        if !(1..=4).contains(&planes)
+            || width == 0
+            || height == 0
+            || i32::try_from(width).is_err()
+            || i32::try_from(height).is_err()
+            || (!table.is_empty() && !table.contains(&(format, modifier)))
+        {
+            return Err(format!(
+                "a DMA-BUF the compositor does not import ({width}x{height}, format {format:#x}, modifier {modifier:#x}, {planes} planes)"
+            ));
+        }
         let params = dmabuf.create_params(&self.qh, ());
         unsafe {
-            let modifier = ffi::wpe_buffer_dma_buf_get_modifier(raw);
-            for plane in 0..ffi::wpe_buffer_dma_buf_get_n_planes(raw) {
+            for plane in 0..planes {
                 // WebKit keeps the descriptor; libwayland duplicates it to send it.
                 let fd = BorrowedFd::borrow_raw(ffi::wpe_buffer_dma_buf_get_fd(raw, plane));
                 params.add(
@@ -207,7 +228,6 @@ impl Wayland {
             }
         }
         let key = self.key();
-        let format = unsafe { ffi::wpe_buffer_dma_buf_get_format(raw) };
         let wl_buffer = params.create_immed(
             width as i32,
             height as i32,

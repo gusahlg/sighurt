@@ -772,8 +772,16 @@ when dropped, which also happens when a new document commits):
   `webkit_file_chooser_request_select_files`, which percent-decodes its paths, so every `%` in a
   chosen path is written `%25` (`view::escape_percent`; WebKit gives no frame origin for a chooser, so the notice names the page's host; a test selects a file named `a%2fb.txt`).
 - Downloads: a response WebKit can't show (WebKit's default ignores it) or an attachment becomes
-  WebKit's download, which the engine cancels before anything is written and hands to the
-  browser as `Download { Url, suggested_name }`; the navigation ends `Cancelled`.
+  WebKit's download. At `decide-destination` the engine answers true and sets none, so WebKit
+  waits, and asks the browser as `Download { Engine(url), suggested_name }`; the browser answers
+  with an empty file of its own (`Destination`), the engine reserves `<file>.wkdownload` with
+  `create_new` (a file of that name in the way ends the download with a message, so nothing of
+  the user's is overwritten), sets `allow-overwrite` and the destination, and WebKit's network
+  process transfers into it. Progress (`received-data`, at most four a second) and the end
+  (`failed`, `finished`) are `DownloadProgress` and `DownloadEnded`; `cancel_download` is
+  `webkit_download_cancel`. Any other answer, a closed view or a new document while it waits, and
+  the shutdown cancel it. A transfer under way outlives its view; the shutdown cancels it and
+  removes the intermediate file. The navigation ends `Cancelled`.
 - The clipboard: WebKit's clipboard is one per process and synchronous. A page's copy becomes
   `ClipboardWrite` (text, and HTML when WebKit has it) and WebKit keeps nothing. The clipboard
   always offers text; a paste that finds nothing granted asks with `ClipboardRead`, and the
@@ -1041,9 +1049,11 @@ whole of `engines.sh`, 217 checks, passes with them):
 3. **Paste** shows the page an empty paste before the real one; the clipboard acts for the view
    with the latest input; text, or files through a script's untrusted `paste` event (HTML too
    when a page copies).
-4. **Downloads are fetched again by the browser**, without WebKit's cookies or the POST body
-   that produced them; `blob:` and `data:` downloads can't be fetched that way. A download from a
-   view that has no document yet can't be asked for (as for every engine).
+4. **Downloads**: WebKit transfers them itself, with its cookies, referrer and authentication, into
+   the browser's file. A transfer is not resumed after a failure or a restart, and the
+   `<file>.wkdownload` intermediate file is WebKit's (moved over the file when complete, removed
+   by the engine when not). A download from a view that has no document yet can't be asked for
+   (as for every engine).
 5. **Media**: `file:` videos don't play (WebKit's sandboxed web process reads them itself and
    sees no files outside its sandbox; pages and images load through the network process and
    work); no media without an audio server. Camera and microphone requests are mapped but

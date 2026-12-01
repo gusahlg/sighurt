@@ -705,6 +705,7 @@ fn hover_sets_the_cursor_and_repaints_only_the_chrome() {
     assert_eq!(
         damage,
         Damage {
+            labels: [false; 3],
             chrome: true,
             tabs: false,
             status: false,
@@ -744,6 +745,7 @@ fn idle_snapshots_repaint_nothing() {
     assert_eq!(
         chrome.take_damage(),
         Damage {
+            labels: [false; 3],
             chrome: false,
             tabs: false,
             status: true,
@@ -759,6 +761,7 @@ fn idle_snapshots_repaint_nothing() {
     assert_eq!(
         chrome.take_damage(),
         Damage {
+            labels: [false; 3],
             chrome: true,
             tabs: false,
             status: false,
@@ -774,6 +777,7 @@ fn idle_snapshots_repaint_nothing() {
     assert_eq!(
         chrome.take_damage(),
         Damage {
+            labels: [false; 3],
             chrome: true,
             tabs: false,
             status: false,
@@ -1200,6 +1204,7 @@ fn the_tab_list_scrolls_and_follows_the_active_tab() {
     assert_eq!(
         chrome.take_damage(),
         Damage {
+            labels: [false; 3],
             tabs: true,
             ..Damage::default()
         }
@@ -1691,6 +1696,7 @@ fn a_click_on_the_address_fields_engine_label_switches_engine() {
     assert_eq!(
         chrome.take_damage(),
         Damage {
+            labels: [false; 3],
             chrome: true,
             ..Damage::default()
         }
@@ -1841,6 +1847,7 @@ fn the_engine_button_hits_its_drawn_rect() {
             assert_eq!(
                 chrome.take_damage(),
                 Damage {
+                    labels: [false; 3],
                     chrome: true,
                     ..Damage::default()
                 }
@@ -1896,6 +1903,7 @@ fn the_engine_button_hits_its_drawn_rect() {
     assert_eq!(
         chrome.take_damage(),
         Damage {
+            labels: [false; 3],
             chrome: true,
             ..Damage::default()
         }

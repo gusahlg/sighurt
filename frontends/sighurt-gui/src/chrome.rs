@@ -20,7 +20,9 @@
 //! state (the core), or targets' lifetimes (the owner loop and the host).
 
 use sighurt_api::geometry::{LogicalSize, SurfaceRect, WindowRect};
+use sighurt_api::ids::TargetId;
 use sighurt_core::config::Config;
+use sighurt_core::hints::{HintSource, Hints};
 use sighurt_core::tabs::{Content, TabSummary};
 use sighurt_core::{BrowserState, ChromeChecks};
 use sighurt_render::Presents;
@@ -29,9 +31,9 @@ use sighurt_ui::extension::{
     ChromeEvent, ChromeKind, ChromeLayout, InputArea, SurfaceName, Theme, MAX_SURFACES,
 };
 use sighurt_ui::{
-    EngineRow, FindSnapshot, HomeInfo, HomeKey, HomeLink, Snapshot, TabContent, TabSnapshot,
+    hints, EngineRow, FindSnapshot, HomeInfo, HomeKey, HomeLink, Snapshot, TabContent, TabSnapshot,
 };
-use sighurt_wayland::{InputRegion, PresentMode};
+use sighurt_wayland::{InputRegion, PresentMode, TargetPlacement};
 
 /// The chromes compiled into this build: the standard one always, then those of features.
 pub const CHROMES: &[ChromeKind] = &[
@@ -169,7 +171,8 @@ pub fn snapshot(
         home,
         keymap: core.keymap_indicator().map(str::to_owned),
         fullscreen: core.fullscreen().window,
-        commands: core.config().commands().keys().cloned().collect(),
+        commands: core.config().custom_commands(),
+        labels: core.labels().to_vec(),
         // Contained with the other strings outside the tabs by `Snapshot::contain` below.
         prompt: core.prompt(),
         ..Snapshot::default()
@@ -449,6 +452,68 @@ fn intersect(a: WindowRect, b: WindowRect) -> Option<WindowRect> {
     })
 }
 
+/// The page area as a placement gives it: the chrome's `layout.page` clipped to the window.
+pub fn page_rect(layout: &ChromeLayout, window: LogicalSize) -> WindowRect {
+    let bounds = WindowRect {
+        x: 0,
+        y: 0,
+        width: window.width,
+        height: window.height,
+    };
+    clip(layout.page, bounds)
+}
+
+/// What the hints' overlay shows: the labels hint mode lists and the part typed, with the page
+/// area they are placed over. Two values are equal exactly when the overlay would look the same,
+/// so one is compared with the last to decide whether to draw again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HintLabels {
+    /// The page area, window-logical.
+    pub page: WindowRect,
+    /// The labels, in the core's order.
+    pub labels: Vec<hints::Label>,
+}
+
+/// The labels to show for `matching` (label text and target rectangle, surface-local to the
+/// page) once `typed` is typed, over `page`. `None` if there are none or the page has no room.
+pub fn hint_labels<'a>(
+    page: WindowRect,
+    typed: &str,
+    matching: impl Iterator<Item = (&'a str, SurfaceRect)>,
+) -> Option<HintLabels> {
+    let labels: Vec<_> = matching
+        .map(|(text, rect)| hints::Label {
+            text: text.to_owned(),
+            typed: typed.len().min(text.len()),
+            rect,
+        })
+        .collect();
+    (!labels.is_empty() && !page.size().is_empty()).then_some(HintLabels { page, labels })
+}
+
+/// The overlay for the hint mode `hints`, if the engine answered with rectangles to draw (a
+/// frontend's own answer is the frontend's to show: the window has none).
+pub fn hint_labels_of(hints: &Hints, page: WindowRect) -> Option<HintLabels> {
+    if hints.source() != Some(HintSource::Engine) {
+        return None;
+    }
+    let matching = hints
+        .matching()
+        .map(|label| (label.text.as_str(), label.target.rect));
+    hint_labels(page, hints.typed(), matching)
+}
+
+/// The hints overlay's place in a placement: `page`, shown, above everything listed before it, and
+/// taking no pointer input at all.
+pub fn overlay_placement(target: TargetId, page: WindowRect) -> TargetPlacement {
+    TargetPlacement {
+        target,
+        rect: page,
+        visible: true,
+        input: InputRegion::Rects(Vec::new()),
+    }
+}
+
 /// `rect` clipped to `bounds`; empty where they don't overlap.
 fn clip(rect: WindowRect, bounds: WindowRect) -> WindowRect {
     intersect(rect, bounds).unwrap_or(WindowRect {
@@ -518,6 +583,51 @@ mod tests {
             .iter()
             .map(|&(name, at)| ChromeSurface::new(name, at));
         ChromeLayout::new(rect(0, 84, 800, 516), surfaces.collect())
+    }
+
+    #[test]
+    fn the_overlay_is_placed_last_and_takes_no_input() {
+        let page = rect(0, 84, 800, 516);
+        let target = TargetId::next();
+        let mut placement = vec![overlay_placement(TargetId::next(), page)];
+        placement.push(overlay_placement(target, page));
+        let last = placement.last().unwrap();
+        assert_eq!((last.target, last.rect, last.visible), (target, page, true));
+        assert_eq!(last.input, InputRegion::Rects(Vec::new()));
+    }
+
+    #[test]
+    fn labels_carry_what_was_typed_and_compare_by_what_they_show() {
+        let page = rect(0, 84, 800, 516);
+        let at = SurfaceRect {
+            x: 5,
+            y: 6,
+            width: 7,
+            height: 8,
+        };
+        let make = |typed: &str| hint_labels(page, typed, [("sd", at), ("sf", at)].into_iter());
+        let shown = make("s").unwrap();
+        assert_eq!(shown.labels[0].typed, 1);
+        assert_eq!(shown, make("s").unwrap());
+        assert_ne!(shown, make("").unwrap());
+        // A typed part longer than a label never reaches past it.
+        assert_eq!(make("sdsd").unwrap().labels[0].typed, 2);
+        assert_eq!(hint_labels(page, "", std::iter::empty()), None);
+        assert_eq!(
+            hint_labels(rect(0, 84, 0, 0), "", [("a", at)].into_iter()),
+            None
+        );
+    }
+
+    #[test]
+    fn the_page_rectangle_is_clipped_to_the_window() {
+        let layout = layout(&[]);
+        assert_eq!(page_rect(&layout, WINDOW), rect(0, 84, 800, 516));
+        let small = LogicalSize {
+            width: 400,
+            height: 300,
+        };
+        assert_eq!(page_rect(&layout, small), rect(0, 84, 400, 216));
     }
 
     fn shown(placing: &Placing) -> Vec<(SurfaceName, bool)> {

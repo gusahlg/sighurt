@@ -34,9 +34,8 @@
 //!
 //! A navigation to an address WebKit doesn't load (`mailto:`, `tel:`, a custom scheme) is
 //! refused in WebKit. The browser's own request for it fails; the page's goes to the browser
-//! (`OpenRequested` in the current view) only when the user started it, as WebKit's
-//! user-gesture flag says: WebKit doesn't say which frame navigates, so a frame's or a script's
-//! navigation without one is refused, never handed over. The browser's request that WebKit
+//! (`OpenRequested` in the current view), whose activation rule decides whether it reaches the
+//! desktop (`sighurt_core::actions`) and tells the user when it doesn't. The browser's request that WebKit
 //! never starts ends with `NavigationFailed`: refused, stopped, or gone nowhere (see
 //! [`crate::navigation`]).
 //!
@@ -85,7 +84,7 @@ use sighurt_api::engine::{
 };
 use sighurt_api::events::{Cursor, EngineEvent, NavigationError, OpenDisposition, PasteOutcome};
 use sighurt_api::geometry::{Metrics, SurfaceRect};
-use sighurt_api::ids::{LayoutEpoch, NavigationId, RequestId, ViewId};
+use sighurt_api::ids::{DocumentGeneration, LayoutEpoch, NavigationId, RequestId, ViewId};
 use sighurt_api::input::{
     ButtonState, FocusEvent, InputKind, PointerEvent, TextInputState, TextPurpose,
 };
@@ -96,6 +95,7 @@ use sighurt_api::services::{
 use sighurt_wayland::TargetLease;
 
 use crate::clipboard::{self, ClipboardCall};
+use crate::download::{self, Fact, Transfer};
 use crate::ffi;
 use crate::glib_loop::GlibLoop;
 use crate::ime::Ime;
@@ -122,6 +122,10 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     semantics: true,
     site_data: sighurt_api::engine::SiteDataKinds::NONE,
     fullscreen: true,
+    hints: true,
+    copy: true,
+    paste: true,
+    reload_bypass_cache: true,
 };
 
 /// The `log` target of the timing lines: `RUST_LOG=sighurt_engine_wpe::timing=debug`.
@@ -260,6 +264,9 @@ pub struct WpeRuntime<T: WpeTarget = TargetLease> {
     glib: Option<GlibLoop>,
     platform: Option<Platform>,
     pages: HashMap<ViewId, Page<T>>,
+    /// The downloads WebKit transfers, by the request that started each. They outlive their
+    /// views.
+    downloads: HashMap<RequestId, Transfer>,
     inbox: Shared,
     events: Vec<EngineEvent>,
     /// Our DMA-BUF `wl_buffer`s the compositor holds, with the WebKit buffer to release.
@@ -312,6 +319,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
             pages: HashMap::new(),
             inbox: Shared::default(),
             events: Vec::new(),
+            downloads: HashMap::new(),
             in_flight: HashMap::new(),
             stats: PresentStats::default(),
             stale_frames: 0,
@@ -521,16 +529,21 @@ impl<T: WpeTarget> WpeRuntime<T> {
     /// Turns what WebKit's callbacks recorded into events and view state.
     fn handle_notes(&mut self) {
         loop {
-            let (notes, facts, clipboard) = {
+            let (notes, facts, clipboard, downloads) = {
                 let mut inbox = self.inbox.borrow_mut();
                 (
                     std::mem::take(&mut inbox.notes),
                     std::mem::take(&mut inbox.facts),
                     std::mem::take(&mut inbox.clipboard),
+                    std::mem::take(&mut inbox.downloads),
                 )
             };
-            if notes.is_empty() && facts.is_empty() && clipboard.is_empty() {
+            if notes.is_empty() && facts.is_empty() && clipboard.is_empty() && downloads.is_empty()
+            {
                 return;
+            }
+            for (id, fact) in downloads {
+                self.download_fact(id, fact);
             }
             for (view, note) in notes {
                 self.handle(view, note);
@@ -542,6 +555,64 @@ impl<T: WpeTarget> WpeRuntime<T> {
                 self.clipboard(call);
             }
         }
+    }
+
+    /// Carries out the browser's answer to a download request: WebKit transfers it into the
+    /// file the browser made, or is cancelled.
+    fn start_download(
+        &mut self,
+        id: RequestId,
+        pending: download::Pending,
+        destination: Option<PathBuf>,
+    ) {
+        let Some(path) = destination else {
+            return; // dropped: cancelled
+        };
+        if self.shut_down {
+            return;
+        }
+        match download::start(pending.release(), id, path, &self.inbox) {
+            Ok(transfer) => {
+                self.downloads.insert(id, transfer);
+            }
+            Err(message) => self.push(EngineEvent::DownloadEnded {
+                download: id,
+                result: Err(message),
+            }),
+        }
+    }
+
+    /// What a download's signals said: its progress, or its end.
+    fn download_fact(&mut self, id: RequestId, fact: Fact) {
+        let Some(transfer) = self.downloads.get_mut(&id) else {
+            return;
+        };
+        let result = match fact {
+            Fact::Received => {
+                if transfer.throttle.due(Instant::now()) {
+                    let (received, total) = transfer.progress();
+                    self.events.push(EngineEvent::DownloadProgress {
+                        download: id,
+                        received,
+                        total,
+                    });
+                }
+                return;
+            }
+            Fact::Failed(_) if transfer.cancelled => Err("cancelled".to_owned()),
+            Fact::Failed(message) => Err(message),
+            Fact::Finished if transfer.cancelled => Err("cancelled".to_owned()),
+            Fact::Finished => Ok(()),
+        };
+        let mut transfer = self.downloads.remove(&id).expect("looked up above");
+        transfer.disconnect();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&transfer.partial);
+        }
+        self.events.push(EngineEvent::DownloadEnded {
+            download: id,
+            result,
+        });
     }
 
     fn handle(&mut self, id: ViewId, note: Note) {
@@ -621,7 +692,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
                     push(events, EngineEvent::LoadingChanged { view: id, loading });
                 }
             }
-            Note::Elsewhere(url, gesture) => match page.navigator.refused(&url) {
+            Note::Elsewhere(url) => match page.navigator.refused(&url) {
                 // The browser asked for it: the core routed a URL here that WebKit can't load.
                 Some(navigation) => push(
                     events,
@@ -634,11 +705,10 @@ impl<T: WpeTarget> WpeRuntime<T> {
                         )),
                     },
                 ),
-                // A frame's or a script's navigation the user didn't start (an `<iframe>`
-                // pointing at `tel:`, a timer setting `location`): refused, never handed over.
-                None if !gesture => log::debug!(
-                    "wpe: refused a page's navigation to another scheme without a user gesture"
-                ),
+                // The page's: handed to the browser, whose activation rule decides (a link for
+                // another program goes to the desktop only after a click or key press in the
+                // page, and the user is told otherwise), with or without WebKit's user-gesture
+                // flag, as for every engine.
                 None => {
                     if let Some(document) = page.navigator.document() {
                         let disposition = OpenDisposition::CurrentView;
@@ -757,12 +827,13 @@ impl<T: WpeTarget> WpeRuntime<T> {
                     push(events, EngineEvent::ServiceCancelled { view: id, request });
                 }
             }
-            Note::Download(url, suggested_name) => {
+            Note::Download(pending, url, suggested_name) => {
                 let service = Service::Download {
-                    source: DownloadSource::Url(url),
+                    source: DownloadSource::Engine(url),
                     suggested_name,
                 };
-                if let Some(requests) = page.ask(vec![service], RequestKind::Done) {
+                // Refused (no document, too many requests): `ask` drops it, which cancels it.
+                if let Some(requests) = page.ask(vec![service], RequestKind::Download(pending)) {
                     push_requests(events, requests);
                 }
             }
@@ -951,14 +1022,46 @@ impl<T: WpeTarget> WpeRuntime<T> {
         let on = page.semantics.on;
         let mut deliver = None;
         let mut extract_again = false;
+        // An event for the browser once `page` is no longer borrowed.
+        let mut refused = None;
         match tag {
             Tag::Test | Tag::Paste(_) => {}
-            Tag::Action(document) => {
-                if current == Some(document) && on {
-                    if result.is_err() {
-                        log::debug!("semantic action failed");
+            Tag::Action(document, node) => {
+                if current == Some(document) {
+                    if let Some(why) = sighurt_semantic::action_refusal(&result) {
+                        log::debug!("semantic action refused: {why}");
+                        refused = Some(EngineEvent::SemanticRefused {
+                            view,
+                            document,
+                            node,
+                            why,
+                        });
                     }
+                }
+                if current == Some(document) && on {
                     extract_again = true;
+                }
+            }
+            // The answer always comes for the current document, empty when the script failed:
+            // the core then says there is nothing to click.
+            Tag::Hints { document, request } => {
+                if current == Some(document) {
+                    let targets = result
+                        .map_err(|message| contained(&message, 160))
+                        .and_then(|json| {
+                            sighurt_semantic::parse_hints(&json, page.logical)
+                                .map_err(|error| error.to_string())
+                        })
+                        .unwrap_or_else(|why| {
+                            log::debug!("link hints failed: {why}");
+                            sighurt_api::hints::HintTargets::default()
+                        });
+                    refused = Some(EngineEvent::HintTargets {
+                        view,
+                        document,
+                        request,
+                        targets,
+                    });
                 }
             }
             Tag::Extract(document) => {
@@ -969,6 +1072,9 @@ impl<T: WpeTarget> WpeRuntime<T> {
                 }
                 extract_again = again && on;
             }
+        }
+        if let Some(event) = refused {
+            self.push(event);
         }
         if let Some((document, result)) = deliver {
             match result {
@@ -1119,6 +1225,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
         page.epoch = metrics.epoch();
         page.buffer = metrics.buffer();
         let size = metrics.rect().size();
+        page.logical = size;
         let (width, height) = (size.width as i32, size.height as i32);
         if let Some(platform) = self.platform.as_ref() {
             platform.display.screen().set_size((width, height));
@@ -1245,6 +1352,33 @@ impl<T: WpeTarget> WpeRuntime<T> {
         }
     }
 
+    /// Starts the user's paste in `view` (its paste key's, or `page.paste`), unless one is in
+    /// flight: asks the browser for `Service::Paste { files: true }`, against which WebKit's own
+    /// read of the clipboard is held.
+    fn start_paste(&mut self, view: ViewId) {
+        let Some(page) = self.pages.get_mut(&view) else {
+            return;
+        };
+        if page.paste.is_some() {
+            return;
+        }
+        let service = Service::Paste {
+            selection: Selection::Clipboard,
+            limit: MAX_PASTE,
+            files: true,
+        };
+        // The document the files may go to, as the request names it now.
+        let expect = sighurt_semantic::paste::Expect::of(page.origin(), page.navigator.url());
+        let requests =
+            expect.and_then(|expect| Some((expect, page.ask(vec![service], RequestKind::Paste)?)));
+        if let Some((expect, requests)) = requests {
+            let first = &requests[0];
+            log::debug!("wpe: a paste starts as paste {:?}", first.id);
+            page.paste = Some(view::Paste::new(first.id, first.document, expect));
+            push_requests(&mut self.events, requests);
+        }
+    }
+
     fn input(&mut self, view: ViewId, kind: InputKind) {
         if !self.pages.contains_key(&view) {
             return;
@@ -1259,30 +1393,12 @@ impl<T: WpeTarget> WpeRuntime<T> {
         if pressed {
             self.note_input(view);
         }
-        let page = self.pages.get_mut(&view).expect("checked above");
         // WebKit's paste keys start the user's paste, which may carry files; WebKit's own read
         // of the clipboard (`Wanted`) is then held against it.
-        if let InputKind::Key(key) = &kind {
-            if page.paste.is_none() && crate::input::pastes(key) {
-                let service = Service::Paste {
-                    selection: Selection::Clipboard,
-                    limit: MAX_PASTE,
-                    files: true,
-                };
-                // The document the files may go to, as the request names it now.
-                let expect =
-                    sighurt_semantic::paste::Expect::of(page.origin(), page.navigator.url());
-                let requests = expect.and_then(|expect| {
-                    Some((expect, page.ask(vec![service], RequestKind::Paste)?))
-                });
-                if let Some((expect, requests)) = requests {
-                    let first = &requests[0];
-                    log::debug!("wpe: the paste key asks for paste {:?}", first.id);
-                    page.paste = Some(view::Paste::new(first.id, first.document, expect));
-                    push_requests(&mut self.events, requests);
-                }
-            }
+        if matches!(&kind, InputKind::Key(key) if crate::input::pastes(key)) {
+            self.start_paste(view);
         }
+        let page = self.pages.get_mut(&view).expect("checked above");
         let wpe = page.wpe();
         let events = match kind {
             InputKind::Pointer(event) => {
@@ -2183,6 +2299,7 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                 fullscreen: None,
                 epoch: metrics.epoch(),
                 buffer: metrics.buffer(),
+                logical: metrics.rect().size(),
                 slot,
                 target,
             },
@@ -2203,6 +2320,24 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
 
     fn command(&mut self, view: ViewId, command: EngineCommand) -> Result<(), EngineError> {
         self.alive()?;
+        // The browser's copy is the user's act on this view: WebKit's clipboard write that
+        // follows is this view's, as after a key press in it (`clipboard`).
+        if command == EngineCommand::Copy && self.pages.contains_key(&view) {
+            self.note_input(view);
+        }
+        // The browser's paste is the user's act on this view, as its paste key is: the paste
+        // starts as the key starts it, and WebKit's own paste (the page's `paste` event, then
+        // its read of the clipboard) is held against it.
+        if command == EngineCommand::Paste {
+            if !self.pages.contains_key(&view) {
+                return Err(EngineError::UnknownView(view));
+            }
+            self.note_input(view);
+            self.start_paste(view);
+            let web = self.pages[&view].web();
+            unsafe { ffi::webkit_web_view_execute_editing_command(web, c"Paste".as_ptr()) };
+            return Ok(());
+        }
         let page = self
             .pages
             .get_mut(&view)
@@ -2212,7 +2347,8 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
         enum Then {
             Nothing,
             Watch,
-            Act(String),
+            Act(String, sighurt_api::semantic::NodeId),
+            Hints(DocumentGeneration, RequestId),
         }
         let mut then = Then::Nothing;
         match command {
@@ -2222,14 +2358,20 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                 page.navigator.load(navigation, url);
                 unsafe { ffi::webkit_web_view_load_uri(web, address.as_ptr()) };
             }
-            EngineCommand::Reload { navigation } => {
+            EngineCommand::Reload {
+                navigation,
+                bypass_cache,
+            } => {
                 if page.navigator.document().is_none() {
                     // Nothing to reload: WebKit would do nothing.
                     self.push(cancelled(view, navigation));
                     return Ok(());
                 }
                 page.navigator.request(navigation);
-                unsafe { ffi::webkit_web_view_reload(web) };
+                match bypass_cache {
+                    true => unsafe { ffi::webkit_web_view_reload_bypass_cache(web) },
+                    false => unsafe { ffi::webkit_web_view_reload(web) },
+                }
             }
             EngineCommand::Stop => {
                 unsafe { ffi::webkit_web_view_stop_loading(web) };
@@ -2320,6 +2462,9 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                         }
                     }
                     Answer::Pasted(result) => self.pasted(view, request, result),
+                    Answer::Download(pending, destination) => {
+                        self.start_download(request, pending, destination)
+                    }
                 }
             }
             EngineCommand::SetSemantics(on) => {
@@ -2334,7 +2479,7 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                 // An action for another document is dropped here: its nodes are gone. The script
                 // is not logged.
                 if page.navigator.document() == Some(document) {
-                    then = Then::Act(sighurt_semantic::action_script(&action));
+                    then = Then::Act(sighurt_semantic::action_script(&action), action.node());
                 }
             }
             EngineCommand::Find(find) => {
@@ -2391,6 +2536,18 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                     }
                 }
             }
+            EngineCommand::Hints { request, document } => {
+                // A request for another document is dropped: the core has ended its hint mode.
+                if page.navigator.document() == Some(document) {
+                    then = Then::Hints(document, request);
+                }
+            }
+            // WebKit's own copy: the page's `copy` event, then the selection through its
+            // clipboard (`ClipboardCall::Written`), a request like any of the page's.
+            EngineCommand::Copy => unsafe {
+                ffi::webkit_web_view_execute_editing_command(web, c"Copy".as_ptr())
+            },
+            EngineCommand::Paste => unreachable!("handled before the page is borrowed"),
             EngineCommand::ExitFullscreen => {
                 // The toplevel leaving fullscreen asks the page to leave; `leave-fullscreen`
                 // reports it. With nothing fullscreen, nothing to do.
@@ -2405,7 +2562,7 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                 self.listen(view);
                 self.extract(view);
             }
-            Then::Act(script) => {
+            Then::Act(script, node) => {
                 if let Some(page) = self.pages.get(&view) {
                     if let Some(document) = page.navigator.document() {
                         run_script(
@@ -2413,9 +2570,25 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                             &self.inbox,
                             &script,
                             Some(semantic::WORLD),
-                            Tag::Action(document),
+                            Tag::Action(document, node),
                         )?;
                     }
+                }
+            }
+            // In the extraction's isolated world, where its node ids are. WebKit keeps a named
+            // world only while something holds it: without the message handler registered in it
+            // (semantics off, as in the window), the world and the hint ids would be gone before
+            // the action that follows a label looks them up ("missing").
+            Then::Hints(document, request) => {
+                self.listen(view);
+                if let Some(page) = self.pages.get(&view) {
+                    run_script(
+                        page,
+                        &self.inbox,
+                        sighurt_semantic::HINTS.as_str(),
+                        Some(semantic::WORLD),
+                        Tag::Hints { document, request },
+                    )?;
                 }
             }
         }
@@ -2532,6 +2705,15 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
         }
     }
 
+    fn cancel_download(&mut self, download: RequestId) -> Result<(), EngineError> {
+        if let Some(transfer) = self.downloads.get_mut(&download) {
+            transfer.cancelled = true;
+            download::cancel(&transfer.object);
+            self.handle_notes();
+        }
+        Ok(())
+    }
+
     fn close_view(&mut self, view: ViewId) {
         if let Some(left) = self.pages.get_mut(&view).and_then(Page::left_fullscreen) {
             self.push(left);
@@ -2557,14 +2739,21 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
             self.close(view);
         }
         self.in_flight.clear();
+        // Transfers end with the runtime, silently; what this adapter reserved goes with them
+        // (the browser removes its own files).
+        for (_, mut transfer) in self.downloads.drain() {
+            transfer.disconnect();
+            download::cancel(&transfer.object);
+            let _ = std::fs::remove_file(&transfer.partial);
+        }
         // Let WebKit finish tearing its views down (their buffers hold our wl_buffers).
         if let Some(glib) = self.glib.as_mut() {
             for _ in 0..8 {
                 glib.iterate();
             }
         }
-        // Taken out before it is dropped: a held question's object dropped with a note may
-        // signal WebKit's own end of it, which writes to the inbox.
+        // Dropped after the borrow ends: the notes hold WebKit objects, and a signal their
+        // release emits would borrow the inbox again (a panic in a C callback aborts).
         let notes = std::mem::take(&mut *self.inbox.borrow_mut());
         drop(notes);
         self.events.clear();

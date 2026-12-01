@@ -37,6 +37,7 @@ for k in ("CONFIG", "STATE", "DATA", "CACHE"):
 env["HOME"] = f"{out}/home"; os.makedirs(env["HOME"])
 os.makedirs(f"{out}/config/sighurt")
 env["TERM"] = "xterm-256color"
+env["SIG_NO_RESTART"] = "1"  # sig's crash supervisor off: the pid started is measured (docs/rewrite/recover-2026-11-29.md)
 if os.environ.get("SIG_PRELOAD"): env["LD_PRELOAD"] = os.environ["SIG_PRELOAD"]  # sig's alone
 graphics = {"sixel": "sixel", "kitty": "kitty", "text": "none"}[proto]
 tui = f'graphics = "{graphics}"\n'

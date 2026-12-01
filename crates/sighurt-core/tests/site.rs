@@ -159,7 +159,7 @@ impl Harness {
                 view.document = DocumentGeneration::next();
                 *navigation
             }
-            EngineCommand::Reload { navigation } => {
+            EngineCommand::Reload { navigation, .. } => {
                 view.document = DocumentGeneration::next();
                 *navigation
             }

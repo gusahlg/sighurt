@@ -20,8 +20,14 @@
 //!   limit (`TooLarge`); it is reaped when it exits, and killed first only when it runs out of
 //!   time, is cancelled or writes too much. No shell and no argument from a page.
 //!
-//! The files and the program are Linux's and macOS's; elsewhere there are none, and a paste is
-//! text.
+//! - The same directories and session give a picture a way onto the clipboard for a terminal
+//!   frontend, which can only write text (OSC 52): `wl-copy --type image/png`, with the PNG on
+//!   its standard input ([`copy_program`], [`program_copy`]). It offers one type, so a page's
+//!   copy-image replaces the clipboard with the picture alone. Nothing of the page is on its
+//!   command line.
+//!
+//! The files and the programs are Linux's and macOS's; elsewhere there are none, a paste is
+//! text and a picture is not copied.
 //!
 //! Must not own: whether a paste may carry files (the core), the frontend's clipboard, or
 //! which step comes next ([`crate::services`]).
@@ -299,17 +305,95 @@ pub fn program(vars: &[(std::ffi::OsString, std::ffi::OsString)]) -> Option<Path
             .map(|(_, value)| value.as_os_str())
     };
     var("WAYLAND_DISPLAY")?;
-    on_path(var("PATH")?)
+    on_path("wl-paste", var("PATH")?)
+}
+
+/// The program that puts a picture on the clipboard: `wl-copy`, found as [`program`] finds
+/// `wl-paste`.
+pub fn copy_program(vars: &[(std::ffi::OsString, std::ffi::OsString)]) -> Option<PathBuf> {
+    let var = |name: &str| {
+        vars.iter()
+            .find(|(key, value)| key == name && !value.is_empty())
+            .map(|(_, value)| value.as_os_str())
+    };
+    var("WAYLAND_DISPLAY")?;
+    on_path("wl-copy", var("PATH")?)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn on_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
-    crate::pty::on_path(std::ffi::OsStr::new("wl-paste"), path)
+fn on_path(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    crate::pty::on_path(std::ffi::OsStr::new(name), path)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn on_path(_path: &std::ffi::OsStr) -> Option<PathBuf> {
+fn on_path(_name: &str, _path: &std::ffi::OsStr) -> Option<PathBuf> {
     None
+}
+
+/// Gives `png` to `program` (`wl-copy`) as the content of `selection`, in type `image/png`:
+/// `wl-copy --type image/png [--primary]`, no shell, the picture on its standard input. It
+/// takes [`PROGRAM_WAIT`] to read it and go to the background; it is killed and reaped when it
+/// does not. Blocking: it runs on a service thread, never on the owner loop.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn program_copy(program: &Path, selection: Selection, png: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let mut args = vec!["--type", "image/png"];
+    if selection == Selection::Primary {
+        args.push("--primary");
+    }
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot run wl-copy: {e}"))?;
+    let mut stdin = child.stdin.take().expect("piped");
+    // A writer thread, so a program that never reads is still given up on at the deadline.
+    let data = png.to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&data));
+    let deadline = Instant::now() + PROGRAM_WAIT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if Instant::now() >= deadline => {
+                break Err("wl-copy did not answer in time".to_owned())
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => break Err(format!("wl-copy: {e}")),
+        }
+    };
+    match status {
+        Ok(status) => {
+            let wrote = writer
+                .join()
+                .map_err(|_| "wl-copy: its input failed".to_owned())?;
+            match (status.success(), wrote) {
+                (true, Ok(())) => Ok(()),
+                (true, Err(e)) => Err(format!("wl-copy: {e}")),
+                (false, _) => Err("wl-copy failed".into()),
+            }
+        }
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = writer.join();
+            Err(error)
+        }
+    }
+}
+
+/// No program elsewhere ([`copy_program`] finds none there).
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn program_copy(
+    _program: &std::path::Path,
+    _selection: Selection,
+    _png: &[u8],
+) -> Result<(), String> {
+    Err("no clipboard program here".into())
 }
 
 /// What the clipboard program gives a paste of at most `limit` bytes from `selection`:

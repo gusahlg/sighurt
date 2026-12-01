@@ -445,7 +445,7 @@ In the terminal frontend the page needs graphics, like every `sig://` page.
 | `[routing.<engine>] hosts` | hosts it opens: `"docs.example.com"`, an IP address, or `"*.example.com"` (hosts under it, not itself) | none |
 | `[input] keymap` | where the keys start: `example` (the experience compiled into `sig`, in both frontends) or `bindings` (no experience: one mode, `default`, that passes every key and gives the page text); `[keys]` applies to both | `"example"` |
 | `[input] scroll-speed` | how far a wheel notch or a swipe scrolls a page, 0.1 to 10 | `1.0` |
-| `[input.buttons]` | `back`, `forward`: the mouse's side buttons, a command or `""` | `page.back`, `page.forward` |
+| `[input.buttons]` | `back`, `forward`: the mouse's side buttons; `ctrl-wheel-up`, `ctrl-wheel-down`: a notch of the wheel with Ctrl held over the page, which then gets none of it; a command or `""` (the page's) | `page.back`, `page.forward`, `page.zoom-in`, `page.zoom-out` |
 | `[keys]`, `[keys.page]`, `[keys.location]`, `[keys.mode.<name>]`, `[keys.url."<address>"]`, `[keys.mode.<name>.url."<address>"]`, and `[tui.keys]` with the same tables | bind and unbind keys over the experience: in every mode and the address line, in every mode, in the address line, in one mode, on those addresses, in one mode on those addresses; the `[tui.keys]` ones in the terminal only | none |
 | `[ui] chrome` | the chrome that draws the window (at the next start) | `"standard"` |
 | `[ui] renderer` | what renders the chrome (at the next start): `"auto"`, `"cpu"`, `"wgpu"` (the GPU through Vulkan; a surface it can't present on, or a GPU that fails, gives the chrome back to the CPU) or `"vulkan"` (Vulkan directly, in a `sig` built with `render-vulkan`); one this build lacks gives a notice and `"auto"` is used, which is the CPU until wgpu is measured at least as good | `"auto"` |
@@ -502,7 +502,8 @@ In this order:
 6. The default engine.
 
 `page.open-in <engine>` overrides all of it for one page. There is no network probe: an engine
-that gets content it can't show downloads it or says so.
+that gets content it can't show downloads it, in the engines that can ("Downloads and saving
+pages"), or says so.
 
 `sig --engine <name>` is the engine this run starts with, overriding `[engines] default`: the
 engine that opens http(s) and file URLs no routing rule claims. An engine the build lacks, or
@@ -538,17 +539,26 @@ command, typed into the address line) all run them.
 | `tab.move left`, `tab.move right`, `tab.move <n>` | move the active tab one place (wrapping around), or to position `n` |
 | `tab.reopen` | open the address of the tab closed last again, in the engine you chose for it and at its zoom, without its history (the last 10 closed since `sig` started) |
 | `tab.close [n]` | close the active tab, or tab `n` (tabs count from 1) |
+| `tab.unload [n]` | close the pages of tab `n`, or of every tab but the active one, to free their memory; each tab keeps its history, title and zoom and loads its address again when shown (a tab with a switch in flight, a running terminal program or a request waiting is skipped, with a notice) |
 | `tab.next`, `tab.previous`, `tab.last`, `tab.select <n>` | switch tabs |
 | `page.open <url>` | open an address or a search in the active tab |
 | `page.open-in <engine> [url]` | open the address, or the page shown, in the engine named, whatever the routing says |
 | `page.switch-engine` | reopen the page shown in the next enabled web engine (`servo`, `wpe`, `ladybird`, `cef`, `netsurf`, among those this build has) |
 | `page.reload`, `page.stop`, `page.back`, `page.forward` | the page's own |
+| `page.reload hard` | reload the page and what it loads past the engine's cache (WPE WebKit, CEF and the demo engine; Servo 0.7 has no way to, so it reloads normally and says so) |
+| `page.copy` | copy what is selected in the page shown, as the engine's own copy (and the page's `copy` event) does, in any mode; an engine that can't (Wasm, Ladybird, NetSurf) says so |
+| `page.paste` | paste the clipboard (text, a picture or copied files) where the page's focus is, as the engine's own paste key does, in any mode; an engine that can't (Wasm, Ladybird, NetSurf) says so ("Copy and paste") |
+| `page.scroll up\|down\|left\|right [n\|half\|page]`, `page.scroll top\|bottom` | scroll the page shown by `n` lines (1 if none; a line is a third of a wheel notch, a row in the terminal's text mode), half a page or a page, at the pointer if it is over the page and else at its centre, or to its top or bottom (Home and End) |
+| `page.open-clipboard`, `tab.open-clipboard` | open the clipboard's text (at most 8 KiB, control characters as spaces, trimmed) as `page.open` and `tab.new <text>` would: an address, or a search; no text is a notice |
 | `page.zoom-in`, `page.zoom-out`, `page.zoom-reset` | page zoom |
 | `page.send-key <key>` | press and release a named key in the page, as if typed: `down`, `pageup`, `end`, `space`, `enter`, `f5`, `shift-space`, … |
 | `page.find [text]`, `page.find-next`, `page.find-previous`, `page.find-stop` | find text (at most 1024 bytes) in the page shown, wrapping around (case-sensitive only when the text has a capital letter), or with no text open the chrome's [find field](#find-in-page); move between the matches; end the search. A page nothing can search says so |
 | `page.exit-fullscreen` | leave the [fullscreen](#fullscreen) a page put one of its elements in (a video, a game) |
+| `page.hint [follow\|tab\|copy]` | label what you can click in the visible page; typing a label follows it (`follow`, the default), opens its link in a new tab (`tab`) or copies its address (`copy`): [link hints](#link-hints) |
 | `location.focus [text]` | focus the address line with its text selected; with text, the line holds that text instead (`location.focus :` opens the command line) |
 | `history.clear` | forget the pages you visited: the history file is emptied at once (in a `sig` that doesn't own it, only its own memory, and it says so) |
+| `download.cancel` | stop every download in progress; what they wrote is removed (a notice says how many) |
+| `page.save` | save the page shown into the download folder: a download of the document's address (see "Downloads and saving pages"); a `file:`, `sig:` or `about:` page says there is nothing to save |
 | `browser.fullscreen` | put the window in [fullscreen](#fullscreen), or take it out (and a page's with it); not in the terminal |
 | `input.mode <name>` | switch the key [mode](#keys) at once (`normal`, `insert`, or a mode of your own); it moves no focus |
 | `clipboard.copy <text>` | put the text on the clipboard |
@@ -643,17 +653,26 @@ the keys marked "from the address line too" run their commands.
 | `:` | `location.focus :`: the command line, where a command typed after `:` runs (`:tab.move left`, `:tab.duplicate`, `:tab.new <address>`) |
 | `/` | `page.find`: the [find field](#find-in-page) |
 | `n`, `N` | `page.find-next`, `page.find-previous`: the next and previous match of the search |
+| `f`, `F`, `y l` | `page.hint`, `page.hint tab`, `page.hint copy`: [link hints](#link-hints) |
 | `t`, `x` or `d`, `u` | `tab.new`, `tab.close`, `tab.reopen` |
 | `?`, `f1` | `help`: `sig://help` in a new tab (`f1` from the address line too) |
 | `J`, `K` | `tab.next`, `tab.previous` |
 | `alt-1` to `alt-9` | `tab.select 1` to `9` (from the address line too) |
 | `H`, `L` | `page.back`, `page.forward` |
 | `r`, `ctrl-r` | `page.reload` (`ctrl-r` from the address line too) |
+| `R` | `page.reload hard`: past the engine's cache (Servo can't: it reloads normally and says so) |
+| `s` | `page.stop` |
 | `f11` | `browser.fullscreen` (from the address line too) |
 | `e` | `page.switch-engine` |
 | `j`, `k` | scroll down, up (`page.send-key down`, `up`) |
-| `ctrl-d`, `ctrl-u` | page down, up |
-| `g`, `G` | top, bottom of the page |
+| `h`, `l` | scroll left, right (`page.scroll left`, `right`) |
+| `ctrl-d`, `ctrl-u` | half a page down, up (`page.scroll down half`, `up half`; before 1.2 a whole page) |
+| `g g`, `G` | top, bottom of the page (`page.scroll top`, `bottom`; before 1.2 `g` alone was the top) |
+| `D` | `tab.duplicate` |
+| `<`, `>` | `tab.move left`, `tab.move right` |
+| `g $` | `tab.last` |
+| `g h` | `browser.home` |
+| `p`, `P` | `page.open-clipboard`, `tab.open-clipboard`: open the clipboard's text (an address, or a search) here, or in a new tab |
 | arrows, `PageUp`, `PageDown`, `Home`, `End` | that key, sent to the page (`page.send-key down`, …): scrolling |
 | `Space`, `shift-space` | `page.send-key space`, `shift-space`: a page down, up (not while a text field is focused) |
 | `Tab`, `shift-tab` | `page.send-key tab`, `shift-tab`: the next, previous link or control |
@@ -662,13 +681,17 @@ the keys marked "from the address line too" run their commands.
 | `Escape` | `page.exit-fullscreen` while the page shown has an element in fullscreen (the mode stays); otherwise INSERT mode: every key but `Escape`, and pastes and input method text, go to the page, and the chrome shows `INSERT MODE`; `Escape` again returns to NORMAL |
 | on `sig://terminal` and `sig://config`, in INSERT: `ctrl-escape`, `f12` | NORMAL mode (`Escape` goes to the program there) |
 | `y y` | copy the address of the tab shown (`clipboard.copy`) |
-| `y f` | copy the link the pointer is over |
+| `y t` | copy its title |
+| `y f` | copy the link the pointer is over (in the terminal's text mode, the link the focus is on) |
+| `y s`, and in the window `ctrl-c` | `page.copy`: copy what is selected in the page |
+| in the window `ctrl-v` | `page.paste`: paste the clipboard into the page (text, a picture or copied files) |
+| `ctrl-s` | `page.save`: save the page shown into the download folder (NORMAL only: in INSERT a web application's own Ctrl+S gets the key) |
 | `c o` | close every tab but the one shown |
 | terminal only: `ctrl-c` | `browser.quit` (only while the page has the keyboard) |
 | terminal only: `m` | `chrome.toggle-mode` (text or graphics) |
 | terminal only: `ctrl-l` | `chrome.refresh` (draw the page again; from the address line too) |
 
-`y y`, `y f` and `c o` are sequences, and what they run is computed in Rust from the key engine's read-only view of the
+`y y`, `y t`, `y f` and `c o` are sequences, and what they run is computed in Rust from the key engine's read-only view of the
 tabs. Your `[keys]` tables change the keys above without a rebuild: each binding replaces only the
 key it names, and every other key stays. With `[input] keymap = "bindings"` the experience is not
 used: nothing is bound until you bind it in `[keys]` (and `[tui.keys]`, over it, in the terminal).
@@ -748,6 +771,24 @@ mode `sig` searches the page's text itself, with any engine that has page text: 
 is the bottom line, and the match found is highlighted and scrolled into view. Switching between
 text and graphics ends the search.
 
+### Link hints
+
+`f` (`page.hint`) puts a short label on everything you can click in the visible part of the page:
+links, buttons, text fields, checkboxes, selects, and elements a page made clickable. Type a label
+and it is clicked, as the mouse would (a text field is focused instead); `F` (`page.hint tab`)
+labels the links only and opens the one you type in a new tab; `y l` (`page.hint copy`) copies its
+address. Labels are made of the home row (`[hints] alphabet`), as short as the number of things
+allows, and none starts another, so a label is done the moment it is typed. Typing narrows the
+labels shown, `Backspace` takes a letter back, a letter no label continues with is ignored, and
+`Escape` ends it. So does any other key (which then does what it does), a click, scrolling, the
+page changing or the tab leaving the front. The keyboard stays where it was, and following a field
+leaves the key mode as it was: switch to INSERT (`Escape` by default) to type into it.
+
+The page's engine finds the targets where it can: Servo, WPE WebKit and the demo engine; the other
+engines say they can't. Same-origin frames are included, cross-origin frames are not. In the
+terminal's text mode `sig` labels the links and controls of its own text. The labels are the
+browser's: they are drawn over the page, not put into it, and a page can't see or move them.
+
 ### Completing addresses
 
 Typing an address in the address line completes it from the pages you visited: the rest of
@@ -783,24 +824,39 @@ keeps its rows.
 
 ### Copy and paste
 
-Pages copy and paste with their own keys (Ctrl+C and Ctrl+V in the window: nothing binds them, so
-they reach Servo and WPE WebKit, which use the browser's clipboard). The address line has Ctrl+A,
-Ctrl+C, Ctrl+X and Ctrl+V. In the terminal, copies go through OSC 52 to the terminal's clipboard,
-and pastes arrive through the terminal's own paste key (bracketed paste) or, where the terminal
-answers OSC 52 reads, from its clipboard. `clipboard.copy <text>` copies text from a binding or
-the command line.
+Copying and pasting are commands, so they work in every mode:
+
+| What | NORMAL | INSERT | Notes |
+|---|---|---|---|
+| Copy what is selected in the page (text and HTML) | `page.copy`: `y s`, and in the window `ctrl-c` | the page's own Ctrl+C | the engine's own copy, so the page's `copy` event runs; Wasm, Ladybird and NetSurf pages can't |
+| Paste text, a picture or copied files into the page's focus | `page.paste`: in the window `ctrl-v` (or `:page.paste`) | the page's own paste key (Ctrl+V; also Shift+Insert in WPE WebKit) | the engine's own paste, the same pipeline as its key: Servo, WPE WebKit and CEF (CEF pastes text only); the terminal delivers its own pastes (bracketed paste) |
+| A site's "copy image" button (`navigator.clipboard.write` of an `image/png`) | the click works as in any mode | same | WPE WebKit only: one PNG, kept only if the bytes are a PNG, at most 16 MiB, and only after a click or key press in the page; Servo 0.7 has no `navigator.clipboard.write` at all, so there it is text only (`writeText`) |
+| The address line | Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V | | while the line has the keyboard |
+| Open the clipboard's text as an address or a search | `p` (`page.open-clipboard`), `P` (`tab.open-clipboard`) | | not a paste into the page |
+| Copy text from a binding or the command line | `clipboard.copy <text>` | | `y y`, `y t`, `y f` are bindings of it |
+| The terminal | `page.paste` is not bound (the terminal pastes by itself) | | copies go through OSC 52; a copied picture goes through `wl-copy` when a Wayland session is present, else the text is kept and a notice says the picture was not copied; in text mode the page gets no key, so a paste is text |
+
+`page.paste` asks the engine of the page shown to do what its own paste key does, wherever the
+page's focus is; it moves no focus and changes no mode, though in NORMAL the page gets no key and
+no text. The command stands in for the key press the paste rule below requires, and for nothing
+else. An engine that can't paste (Wasm, Ladybird, NetSurf), a page the chrome draws, an internal
+page and a failed page get a notice and nothing more.
+
+In the terminal, copies go through OSC 52 to the terminal's clipboard, and pastes
+arrive through the terminal's own paste key (bracketed paste) or, where the terminal answers
+OSC 52 reads, from its clipboard.
 kitty asks before it answers such a read (its `clipboard_control` default is `read-clipboard-ask`), so
 in kitty a text paste shows kitty's own prompt until you allow it or set `read-clipboard`; pictures
 and files, which `sig` reads with `wl-paste`, do not ask.
 
-The same paste key pastes pictures and files into Servo and WPE WebKit pages (Ctrl+V in both,
-and Shift+Insert in WPE WebKit): with a picture on the clipboard (a screenshot tool's
+The paste (the engine's own paste key, or `page.paste`) puts pictures and files into Servo and
+WPE WebKit pages: with a picture on the clipboard (a screenshot tool's
 `image/png`, or JPEG, WebP or GIF) or copied files (a file manager's `text/uri-list`), the page
 gets a `paste` event whose `clipboardData.files` holds them, as chat sites and editors that take
 pasted images expect. One paste carries files or text, never both: copied files first, then a
 picture, then text. It needs the page in front with the keyboard, in a focused window, and the
-paste key pressed in it within the last 2 seconds; a page's own clipboard read never gets a
-file, and `sig` says when files were pasted (`Pasted image.png (212 KiB) into chatgpt.com`).
+paste key pressed in it (or `page.paste` run) within the last 2 seconds; a page's own clipboard
+read never gets a file, and `sig` says when files were pasted (`Pasted image.png (212 KiB) into chatgpt.com`).
 Known limits:
 
 - The event is a script's (`isTrusted` is false), dispatched at the focused element (through
@@ -817,7 +873,41 @@ Known limits:
 - The notice says what was seen: `(the page did not claim the paste)` when the page did not
   cancel the paste event (it may still have used the files), `was not pasted` when the page had
   changed, `may not have reached` when it did not answer within 10 seconds.
-- Pages write only text and HTML to the clipboard: a page's copy of anything else is dropped.
+- Pages write only text and HTML to the clipboard, and at most one `image/png` picture (see the
+  table): a page's copy of anything else, a second picture, bytes that are not a PNG, or file
+  names (`text/uri-list`) is dropped, so no page can plant what a later paste would read as
+  your own copy.
+
+### Downloads and saving pages
+
+Everything that saves a file goes through one path: the core allows it, the executable writes
+it into `[downloads] directory` (the desktop's download folder, else `~/Downloads`, made when
+first needed). A file is `name`, then `name (1)`, `name (2)`, ... and never overwrites one; a
+name never leaves the folder, is never a dot file and fits the file system. Progress is status
+text, and a notice says `Saved <path>`; at most 8 downloads run at once.
+
+- **Clicking a download.** WPE WebKit downloads what WebKit decides to download (an attachment, a
+  type it can't show, `<a download>`): WebKit's network process writes the file itself, with its
+  own cookies and login. Servo has no downloads of its own, so `sig` notices content it can't
+  show (a zip, a PDF), `<a download>` links and files a script makes (a blob, FileSaver.js) and
+  fetches them itself with Servo's cookies; a displayable page sent as an attachment is shown,
+  not saved. CEF, Ladybird and NetSurf hand over what they would download; the Wasm engine's
+  apps save what they ask for. A page may ask for a download only after a click or key press in
+  it, and at most one a second per tab.
+- **`page.save`** (`ctrl-s` in NORMAL mode, in both frontends) saves the page shown: a download
+  of the address it committed, as the user's own request (no click in the page is needed). For
+  an http or https page `sig` fetches that address with the engine's cookies (so a page behind a
+  login saves what the address gives you), for a `data:` page it writes the bytes in the
+  address. It is the document as the server gives it for that address now: one file, the HTML,
+  or the image or PDF when the tab shows one. It is not a snapshot of the page as it is now
+  (what scripts changed, what you typed), and not the page's pictures and styles. The name is
+  the server's `Content-Disposition` name, else the address's last path segment, else the host
+  (`example.com`), and `.html` is added to an HTML page's name that has no extension. A `file:`
+  page, `sig:` pages, `about:` and `blob:` pages, and a tab with no document say there is
+  nothing to save. CEF fetches without cookies, as it has no jar of its own to ask.
+- **`download.cancel`** stops every download in progress and removes the files they were writing.
+- Not there: a list of downloads, resuming one that stopped, a place to choose the folder per
+  download.
 
 ### Choosing files
 
@@ -953,61 +1043,133 @@ tabs are reached by keys and commands. Both name the engine a page runs in (`ser
 `wasm`, `cef`, `ladybird`, `netsurf`), small and muted: the standard chrome in each tab and at the address bar's right end, the
 line chrome at the line's end; `sig:` pages have none, and `engine-label = false` turns it off.
 Every chrome shows what pages say (titles, status text, addresses) contained to one line, and
-`sig`'s own notices whenever there are any.
+`sig`'s own notices whenever there are any. The standard chrome and the terminal also show the
+experience's labels ([below](#writing-your-own-experience-or-chrome)); the line chrome does not.
 
 ## Writing your own experience or chrome
 
-The keys, the modes and what a key computes are the experience: Rust that changes one value, and
-the defaults are written with the same API. A chrome is one small trait. Both are compiled into
-`sig`: there is no plugin loading. The API has no stability promise yet;
+Sighurt is a library and one value. `sig`'s `main` is one line, `run(configure())`, and the
+experience is yours: an ordinary Rust value, compiled into your `sig`, that holds the keys and
+modes, the commands and the interface. It is data and pure functions. A function of an experience
+is always the answer to a question the browser asks (what does this key do, what does this command
+run); it reads a read-only view and returns commands, and holds nothing of the browser, so
+everything the browser does is still a named command, however it was reached. The default
+experience is written with the same public API as yours; nothing in it is privileged. The
+configuration file is not a second system: it holds the plain settings and applies the same
+operations to the same value's data, live, for what you want to change without a rebuild. What the
+value cannot say, a chrome can: the drawing API the standard chrome is itself written against.
+There is no plugin loading. The API has no stability promise yet;
 [`docs/rewrite/extension-api.md`](./docs/rewrite/extension-api.md) is its design, with a changelog
-of breaking changes, and [`docs/rewrite/experience-2026-11-15.md`](./docs/rewrite/experience-2026-11-15.md)
-is the design of the experience.
+of breaking changes, [`docs/rewrite/experience-2026-11-15.md`](./docs/rewrite/experience-2026-11-15.md)
+is the design of the experience and
+[`docs/rewrite/customization-2026-11-29.md`](./docs/rewrite/customization-2026-11-29.md) what 1.2.0
+added to it.
 
-**A configuration in Rust.** `extensions/sighurt-config-example` is the configuration compiled
-into `sig`. Its `configure()` returns `Experience::default()`, the default experience of
-[`sighurt-config`](sdk/sighurt-config/) (depending on `sighurt-api` alone; its licence is
-[below](#credits-and-license)). Edit it, or
-point the build at a copy of the crate, and change that value with the SDK. A binding replaces only
-what it binds, so changing one key keeps the rest. The crate's comments show each kind of change:
+**Your experience in Rust.** Write a file with `pub fn experience() -> Experience` that changes
+`Experience::default()`, the default experience of [`sighurt-config`](sdk/sighurt-config/)
+(depending on `sighurt-api` alone; its licence is [below](#credits-and-license)), and build `sig`
+with the file's absolute path in `SIGHURT_EXPERIENCE`:
+
+```sh
+SIGHURT_EXPERIENCE=$HOME/.config/sighurt/experience.rs cargo build -p sighurt-browser --release
+sig --check-config      # which experience is compiled in, and every problem of it and of config.toml
+```
+
+Changing the file rebuilds only the configuration crate and `sig` itself. Without the variable,
+`sig` runs `extensions/sighurt-config-example/src/experience.rs`, which changes nothing and shows
+each kind of change in comments. A binding replaces only what it binds, so changing one key keeps
+the rest:
 
 ```rust
 use sighurt_config::prelude::*;
 
-pub fn configure() -> Experience {
+pub fn experience() -> Experience {
     let mut sig = Experience::default();
 
     // Bind a key and unbind another; every other key stays.
     sig.keys.normal().bind("e", "page.switch-engine").unbind("x");
 
-    // A mode of your own, entered with a key and left with Escape.
-    sig.keys.add_mode(Mode::new("zoom").indicator("ZOOM").unmatched(Fallback::Take));
+    // A mode of your own, entered with a key and left with Escape. `strict` gives the page no
+    // text and takes every key the mode doesn't bind, as normal does.
+    sig.keys.add_mode(Mode::strict("zoom").indicator("ZOOM"));
     sig.keys.normal().bind("z", "input.mode zoom");
     sig.keys.mode("zoom")
         .bind("i", "page.zoom-in")
         .bind("o", "page.zoom-out")
         .bind("escape", "input.mode normal");
 
-    // An action computed from what the browser shows.
-    fn duplicate_left(browser: &dyn Browser) -> Outcome {
-        let commands = match browser.active_tab() {
-            0 => vec![Command::TabDuplicate],
-            _ => vec![Command::TabDuplicate, "tab.move left".parse().unwrap()],
-        };
-        Outcome::run(commands)
+    // Several commands, written as the configuration file writes them.
+    sig.keys.normal().bind("D", ["tab.duplicate", "tab.move left"]);
+
+    // An action computed from what the browser shows. `None` takes the key and runs nothing.
+    fn copy_title(browser: &dyn Browser) -> Option<Command> {
+        Some(Command::ClipboardCopy(browser.active()?.title?.to_owned()))
     }
-    sig.keys.normal().bind("D", custom("duplicate the tab", duplicate_left));
+    sig.keys.normal().bind("y t", custom("copy the page's title", copy_title));
 
     sig
 }
 ```
 
-`sig` takes the experience apart when it starts: its keys go to the core. An experience with any
-problem (a bad key or command, a mode that doesn't exist, a key that starts another) is not used:
-`sig` says what is wrong and runs the default experience. The configuration file's `[keys]` tables
-then apply over it. `Experience::empty()` starts from nothing, as `[input] keymap = "bindings"`
-does. The tests of `sighurt-config`, `sighurt-config-example` and `sighurt-core` use the API from
-outside.
+**Commands of your own.** An experience defines commands as `[commands]` does, in Rust: typed on
+the `:` line, bound from `[keys]` in `config.toml` or to a mouse button, and listed on the help
+page. `define` names a list of built-in commands; `define_fn` computes them when the command runs,
+from its argument (the rest of the line) and what the browser shows then. The default experience
+defines `help` this way.
+
+```rust
+sig.commands.define("work", ["tab.new https://example.org", "tab.new https://example.net"]);
+// Typed as `:gh gusahlg/sighurt`; bound below to open the project's own page.
+sig.commands.define_fn("gh", "a GitHub repository", |repository, _browser| {
+    vec![Command::PageOpen(format!("https://github.com/{repository}"))]
+});
+sig.keys.normal().bind("alt-g", "gh gusahlg/sighurt");   // and in config.toml: "alt-w" = "work"
+```
+
+A computed command returns built-in commands only, at most 64; anything else runs nothing and is a
+notice. It runs where it stands among a key's commands, seeing what the commands before it did, and
+a held key never repeats it. `[commands]` in `config.toml` overrides a command of the experience of
+the same name.
+
+**A mode by address.** `sig.keys.mode("passthrough").auto_on("https://docs.google.com")` starts
+that mode when the shown tab's address comes to match, and goes back to the mode it left when the
+address stops matching, unless you left the mode yourself meanwhile. It is the same switch as
+`input.mode`: it lifts no hold and grants a page nothing. The most specific pattern wins; two modes
+with the same pattern are a problem of the experience. The help page lists the patterns with the
+mode.
+
+**Labels: text of your own.** A label is a line (or, in the window, a corner over the page) whose
+text a function of yours computes from the same read-only view of the browser a custom action
+gets. Here the tab's place, the key mode and the zoom on a line at the bottom of both frontends:
+
+```rust
+let place = label("place, mode and zoom", |b| {
+    let zoom = b.active().map_or(1.0, |tab| tab.zoom);
+    vec![Span::new(format!("[{}/{}] ", b.active_tab() + 1, b.tab_count()), Tone::Dim),
+         Span::new(b.mode().to_uppercase(), Tone::Accent),
+         Span::new(format!(" {:.0}%", zoom * 100.0), Tone::Muted)]
+});
+sig.ui.label(Side::Bottom, place.clone());          // the window: above the status strip
+sig.ui.terminal.label(Side::Bottom, place);         // the terminal: above the command line
+sig.ui.overlay_label(Anchor::TopRight, "hello");    // the window: over the page, while it says something
+```
+
+A span is text and a tone of the theme (`Text`, `Muted`, `Dim`, `Accent`, `Error`), never a colour.
+The core asks the function again after every change of the browser's state and a frontend draws
+the line again only when its answer changed; nothing asks it on a timer, so a label can't be a
+clock. What it shows is contained like a page's title (at most 8 spans and 256 characters, no
+control or bidi characters), a label line is the first line dropped when the page would lose its
+last room, and a function that panics shows nothing, with one notice naming it. At most three
+labels in each frontend; the configuration file can't write one.
+
+`sig` checks the experience once when it starts, for both frontends: its keys go to the core and
+its interface to the chromes. An experience with any problem (a bad key or command, a mode that
+doesn't exist, a key that starts another) is not used: `sig` says what is wrong and runs the
+default experience, and `sig --check-config` lists the problems and exits with 1, so a build can
+fail on them. A function of the experience that panics is caught: its key is taken, nothing runs,
+and a notice names the function. The configuration file's `[keys]` tables then apply over the
+keys. `Experience::empty()` starts from nothing, as `[input] keymap = "bindings"` does. The tests
+of `sighurt-config`, `sighurt-config-example` and `sighurt-core` use the API from outside.
 
 **A chrome** implements `sighurt_ui::extension::Chrome`: it handles events (its configuration, the
 window's size, a snapshot of the browser's state whenever something it could show changes, focus,
@@ -1116,6 +1278,28 @@ a crash loses at most that; WebKit saves them as they change and refuses third-p
 Servo 0.7 doesn't enforce SameSite yet. Per-site controls (`site.forget` and a strict mode that
 keeps only the sites you name) are planned ([site-data.md](./docs/rewrite/site-data.md)).
 
+## When sig crashes
+
+The engines run in `sig`'s process, so a crash in one ends the browser. On Linux and macOS the
+`sig` you started is a small supervisor (`sig-supervisor` in the process list), and the browser
+is its child: when the browser is killed by SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE, SIGTRAP or
+SIGSYS, the supervisor puts the terminal back (for `sig --tui`), records the crash, and starts
+the browser again with your tabs restored and a notice saying so. If it crashed within 10
+seconds of starting, the next one loads no page: your tabs are there and a home tab is shown,
+so a page that crashes `sig` as it loads can't do it again at once. The third crash within a
+minute ends the supervisor by the same signal, with a line on stderr.
+
+Each crash is one line in `crashes.log` beside the session (`~/.local/state/sighurt/crashes.log`,
+mode 0600, the last 200): the time, the version, the frontend, the signal, the browser's pid,
+how long it ran and which restart it was; never an address or anything of a page. Signals sent
+to the `sig` you started (SIGTERM, SIGINT, SIGHUP, SIGUSR1, SIGUSR2, SIGQUIT) are passed on to
+the browser, and `sig` exits as the browser did; killing the supervisor with SIGKILL makes the
+browser quit by itself on Linux. `pkill -x sig` reaches the browser only. `--no-restart` or
+`SIG_NO_RESTART=1` runs without the supervisor (under a debugger, say). For a backtrace of a
+crash, `coredumpctl list sig` then `coredumpctl debug <pid>` (the browser's pid is in
+`crashes.log`). The supervisor is not a sandbox: it contains nothing, it only starts the browser
+again. Windows has none ([PORTING.md](./docs/rewrite/PORTING.md)).
+
 ## Development
 
 [CONTRIBUTING.md](./CONTRIBUTING.md) covers the checks, the end-to-end tests and how to add an
@@ -1132,8 +1316,8 @@ available under Apache-2.0 from Oxide. The guest SDK (`sighurt-sdk`) and the exa
 Apache-2.0, so Wasm apps built with them may use any license. The configuration SDK
 (`sighurt-config`) is Apache-2.0 too, but it depends on and re-exports `sighurt-api`, which is
 AGPL-3.0-or-later: a configuration built with it today is combined with AGPL code and compiled
-into `sig`, so it is not freely licensable the way a Wasm app is. A permissively licensed data
-crate, with configurations loaded as separate modules, is planned. `sighurt-engine-servo` is
+into `sig`, so it is not freely licensable the way a Wasm app is. An experience is compiled into
+`sig`; loading one as a separate module is not planned. `sighurt-engine-servo` is
 `AGPL-3.0-or-later AND MPL-2.0`; `sig` built with Servo links Servo, which is MPL-2.0, and `sig`
 built with WPE WebKit loads WPE WebKit's libraries (LGPL and BSD licenses) dynamically.
 `sighurt-engine-cef` is `AGPL-3.0-or-later`; the CEF and Chromium BSD notices are in

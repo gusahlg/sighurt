@@ -4,6 +4,8 @@
 # new wl_keyboard.keymap; sig's CPU time over those 20 calls, per label, REPS runs interleaved:
 #   tools/heavy tools/headless-sway -- bench/r3/keymaps.sh OUT REPS "LABELS"
 set -u
+# sig's crash supervisor off: this script samples and signals the pid it starts (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 out=$(realpath -m "$1") reps=$2 labels=$3
 bin=${R3_BIN:-$HOME/sig-out/r3-perf/bin}
 mkdir -p "$out"

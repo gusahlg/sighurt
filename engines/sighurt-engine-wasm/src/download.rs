@@ -102,7 +102,7 @@ pub fn register_download_functions(linker: &mut Linker<HostState>) -> Result<()>
 /// was queued, -1 if not (in a worker, or beyond the queue's bounds).
 fn queue(state: &HostState, source: DownloadSource, name: Option<String>, tag: &str) -> i32 {
     let what = match &source {
-        DownloadSource::Url(url) => url.clone(),
+        DownloadSource::Url(url) | DownloadSource::Engine(url) => url.clone(),
         DownloadSource::Data(data) => format!("{} bytes", data.len()),
     };
     let refused = if state.worker_outbox.is_some() {
@@ -111,7 +111,7 @@ fn queue(state: &HostState, source: DownloadSource, name: Option<String>, tag: &
         let mut queued = state.downloads.lock().unwrap();
         let bytes = |download: &Download| match &download.source {
             DownloadSource::Data(data) => data.len(),
-            DownloadSource::Url(_) => 0,
+            DownloadSource::Url(_) | DownloadSource::Engine(_) => 0,
         };
         let new = Download { source, name };
         let total = queued.iter().map(bytes).sum::<usize>() + bytes(&new);
