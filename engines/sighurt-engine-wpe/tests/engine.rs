@@ -854,9 +854,10 @@ fn wpe_views_navigate_present_ask_and_fail_distinctly() {
         }
     }
 
-    // The page's own navigation to another scheme is handed to the browser when the user
-    // started it (a link clicked), and refused when a script does it by itself; neither is
-    // carried out. So is its window.close().
+    // The page's own navigation to another scheme is handed to the browser, a script's by
+    // itself as much as a link the user clicked: the browser's activation rule decides which
+    // reaches the desktop (`sighurt_core::actions`). WebKit carries out neither. So is its
+    // window.close().
     let hands_mail = |s: &State, doc| {
         s.events_of(a).any(|e| matches!(e,
             EngineEvent::OpenRequested { url, document, disposition: OpenDisposition::CurrentView, .. }
@@ -865,10 +866,14 @@ fn wpe_views_navigate_present_ask_and_fail_distinctly() {
     let mailto = d.state.navigate(a, &url("/mailto"));
     assert!(d.run_until(WAIT, |s| committed(s, a, mailto)));
     let (_, _, mailto_doc, _) = commit(&d.state, a).unwrap();
-    d.run_for(Duration::from_millis(1500));
     assert!(
-        !hands_mail(&d.state, mailto_doc),
-        "a script's navigation to mailto: without a gesture is refused"
+        d.run_until(WAIT, |s| hands_mail(s, mailto_doc)),
+        "a script's navigation to mailto: goes to the browser, which decides"
+    );
+    assert_eq!(
+        commit(&d.state, a).map(|c| c.2),
+        Some(mailto_doc),
+        "WebKit did not leave the page for it"
     );
     let link = d
         .state
