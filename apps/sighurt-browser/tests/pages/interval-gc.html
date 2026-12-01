@@ -28,6 +28,10 @@ const churn = setInterval(function () {
   document.title = done === N
     ? (bad ? "interval-gc bad arguments " + bad : "interval-gc ok")
     : "interval-gc runs " + runs + " done " + done + " bad " + bad;
-  if (done === N) clearInterval(churn);
+  if (done === N) {
+    clearInterval(churn);
+    // The test reads this in the server's log: sig saves no session for a title alone.
+    new Image().src = "/done/interval-gc-" + (bad ? "bad" : "ok");
+  }
 }, 10);
 </script>

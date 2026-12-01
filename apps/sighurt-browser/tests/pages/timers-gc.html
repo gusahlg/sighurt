@@ -24,7 +24,12 @@ function start() {
   }
   setTimeout(function () {
     if (round < ROUNDS) start();
-    else document.title = ran === ROUNDS * TIMERS ? "timers-gc ok" : "timers-gc ran " + ran;
+    else {
+      const ok = ran === ROUNDS * TIMERS;
+      document.title = ok ? "timers-gc ok" : "timers-gc ran " + ran;
+      // The test reads this in the server's log: sig saves no session for a title alone.
+      new Image().src = "/done/timers-gc-" + (ok ? "ok" : "bad");
+    }
   }, 0);
 }
 start();
