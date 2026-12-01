@@ -30,7 +30,7 @@ The same build measured twice differed by 0.95 to 1.08 between the rounds, so th
 gain (about 5 %) is small and probably real, the CPU gain (1 to 3 %) consistent. Its cost: the
 full build with thin LTO took 15 min 7 s of cargo time under `tools/cargo`'s 9 G cap (so it fits
 a 15 GB machine); nothing at run time. No run of the thin build crashed or hung (26 latency
-runs, 48 page loads). Servo's own production profile uses LTO.
+runs, 48 page loads).
 
 **jemalloc stays an opt-in feature** (`alloc-jemalloc`, off). `je` against `base`, one run per
 workload: startup the same (first chrome frame 43.4 and 44.2 ms, first Servo frame 159.5 and
