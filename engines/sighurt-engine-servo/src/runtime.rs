@@ -894,9 +894,6 @@ impl<T: ServoTarget> ServoRuntime<T> {
                     view.navigator.head_parsed(counted);
                 }
                 if status == LoadStatus::Complete {
-                    if let Some(w) = view.webview.clone() {
-                        w.evaluate_javascript(r#"(function(){try{var b=new Blob(['x']);var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='p';var f=document.querySelector('iframe');var fr='none';try{fr=f?String(f.contentWindow.HTMLElement.prototype.click).indexOf('handle')+'/'+(f.contentWindow.top===window)+'/'+f.contentWindow.location.origin+'/'+location.origin:'nof'}catch(e){fr='ferr '+e}return [typeof b.arrayBuffer,a.isConnected,String(a.href).slice(0,12),String(HTMLElement.prototype.click).indexOf('handle'),HTMLElement.prototype.click===HTMLAnchorElement.prototype.click,Object.getOwnPropertyNames(HTMLAnchorElement.prototype).indexOf('click'),String(URL.createObjectURL).indexOf('blobs'),fr].join(',')}catch(e){return 'err '+e}})()"#, |r| log::warn!("DLFIX probe {r:?}"));
-                    }
                     view.navigator.load_completed();
                     begin_extract(view, &delegate);
                 }
@@ -1232,8 +1229,14 @@ impl<T: ServoTarget> ServoRuntime<T> {
                     "DLFIX take current={} result={:?}",
                     view.document() == Some(document),
                     result.as_ref().map(|v| match v {
-                        JSValue::Array(a) => a.len() as i64,
-                        _ => -1,
+                        JSValue::Array(a) => a
+                            .iter()
+                            .map(|i| match i {
+                                JSValue::Object(o) => format!("{:?}", o.get("name")),
+                                _ => "?".into(),
+                            })
+                            .collect::<Vec<_>>(),
+                        _ => vec![],
                     })
                 );
                 view.downloads.taking = false;
@@ -1269,25 +1272,22 @@ impl<T: ServoTarget> ServoRuntime<T> {
             }
             Note::Download(Scripted::Unknown, document, result) => {
                 log::warn!(
-                    "DLFIX unknown current={} handled={:?} result={:?}",
+                    "DLFIX unknown current={} result={:?}",
                     view.document() == Some(document),
-                    view.downloads.handled,
                     result.as_ref().map(|v| matches!(v, JSValue::String(_)))
                 );
+                // The check answers an address once per document (it marks the document), so
+                // a document is handed over once however many checks ran.
                 let address = result.ok().and_then(|v| download::unknown_address(&v));
-                if let (Some(url), true, true) = (
-                    address,
-                    view.document() == Some(document) && !view.crashed,
-                    view.downloads.handled != Some(document),
-                ) {
+                if let (Some(url), true) =
+                    (address, view.document() == Some(document) && !view.crashed)
+                {
                     // Servo showed nothing of it: the browser fetches the address itself.
                     let service = Service::Download {
                         source: DownloadSource::Url(url),
                         suggested_name: None,
                     };
-                    if ask(view, events, service, Pending::Download { leave: true }).is_some() {
-                        view.downloads.handled = Some(document);
-                    }
+                    ask(view, events, service, Pending::Download { leave: true });
                 }
             }
             Note::Stopped => {
@@ -1819,11 +1819,6 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                         (_, Pending::Download { leave }) => {
                             log::warn!("DLFIX answered leave={leave} ok={}", result.is_ok());
                             if leave && result.is_ok() {
-                                // Servo reports no `Started` for the "unknown content"
-                                // document a link opened, so the navigator takes it for the
-                                // page's own document (the same generation); the next one
-                                // may be too.
-                                view.downloads.handled = None;
                                 view.leave_document();
                             }
                         }
@@ -2245,7 +2240,7 @@ fn begin_unknown_check<T: ServoTarget>(view: &mut View<T>, delegate: &Rc<Delegat
     let (Some(webview), Some(document)) = (view.webview.clone(), view.document()) else {
         return;
     };
-    if view.crashed || view.downloads.handled == Some(document) {
+    if view.crashed {
         return;
     }
     let delegate = Rc::clone(delegate);

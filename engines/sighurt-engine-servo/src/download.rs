@@ -39,7 +39,6 @@ use std::time::Duration;
 use cookie::{Cookie, SameSite};
 use servo::JSValue;
 use sighurt_api::engine::EngineWaker;
-use sighurt_api::ids::DocumentGeneration;
 use sighurt_api::services::CookieJar;
 use url::Url;
 
@@ -51,17 +50,23 @@ pub(crate) const TAKE: &str =
     "typeof window.__sighurtDownloads === 'function' ? window.__sighurtDownloads() : []";
 
 /// Evaluates to the document's address when it is the synthesized "unknown content" document
-/// (opaque origin, an http or https address, and exactly Servo's message in the body), else
-/// null. The origin is the document's (`window.origin`): `location.origin` is its URL's, which
-/// stays the server's when Servo makes the document opaque (`Document::mark_as_internal`).
+/// (opaque origin, an http or https address, and exactly Servo's message in the body), the
+/// first time it is asked in that document; else null. The origin is the document's
+/// (`window.origin`): `location.origin` is its URL's, which stays the server's when Servo makes
+/// the document opaque (`Document::mark_as_internal`). The mark is on the document itself:
+/// Servo reports no `Started` for such a document a link opened, so the adapter's navigator
+/// can't tell it from the page before it (the same `DocumentGeneration`), and the checks of
+/// its head, its end and its commit all run.
 pub(crate) const UNKNOWN_CHECK: &str = r#"(function () {
   try {
     if (window.origin !== 'null' || !/^https?:$/.test(location.protocol)) return null;
+    if (document.__sighurtUnknown) return null;
     var body = document.body;
     if (!body || body.children.length !== 1) return null;
     var text = body.textContent;
     if (!/^Unknown content type \((.+)\)\.$/.test(text) &&
         !/^Unable to load font with content type \((.+)\)\.$/.test(text)) return null;
+    Object.defineProperty(document, '__sighurtUnknown', { value: true });
     return location.href;
   } catch (e) { return null; }
 })()"#;
@@ -105,8 +110,6 @@ pub(crate) struct ViewDownloads {
     pub taking: bool,
     /// A hint came while it ran.
     pub again: bool,
-    /// The document an unknown-content download was started for: one per document.
-    pub handled: Option<DocumentGeneration>,
 }
 
 /// The `{url, name}`, `{name, data}` or `{name, error}` objects of one take, as items. Anything

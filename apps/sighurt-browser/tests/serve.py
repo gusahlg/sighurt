@@ -29,7 +29,8 @@ and the path), so the tests can count loads. Besides the files in PAGES:
                        /dl/slow.bin sends 64 KiB every half second of 16 MiB, and /dl/slow.html
                        is a page that does the same (page.save while it loads); /dl/to-private
                        redirects to /dl/private.html; /dl/pic.png is a picture (PIC below);
-                       /dl/frame.html is the start page's frame, a download link to plain.txt
+                       /dl/frame.html is the start page's frame, a download link to plain.txt;
+                       /dl/notes.txt is text sent as an attachment
 
 SERVE_BIND (default 127.0.0.1) and SERVE_PORT (default: any) choose the address.
 """
@@ -233,6 +234,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         elif name == "archive.zip":
             # An empty zip: the end-of-central-directory record alone.
             self.blob(b"PK\x05\x06" + bytes(18), "application/zip")
+        elif name == "notes.txt":
+            self.blob(b"notes sent as an attachment\n", "text/plain; charset=utf-8", "notes.txt")
         elif name == "plain.txt":
             self.blob(b"plain text the page names\n", "text/plain; charset=utf-8")
         elif name == "slow.bin":

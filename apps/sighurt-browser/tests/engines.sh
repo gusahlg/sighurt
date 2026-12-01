@@ -1802,7 +1802,7 @@ CONF
     answer "$([[ $b -gt $a ]]; echo $?)" "$a then $b bytes"
   }
   # What the folder holds at the end, sorted as ls sorts it.
-  finished=$(printf '%s\n' archive.zip echo.txt framed.txt made.txt named.txt page.html pic.png \
+  finished=$(printf '%s\n' archive.zip echo.txt framed.txt made.txt named.txt notes.txt page.html pic.png \
     private.html "private (1).html" secret.bin "secret (1).bin" "secret (2).bin" | LC_ALL=C sort | tr '\n' '|')
   # back_on_page ENGINE URL: the tab shows the page of links again (Servo goes back to it).
   back_on_page() { sess 10 "url(1)=='$2' and seg(1)['engine']=='$1', (seg(1)['engine'], url(1))"; }
@@ -1838,6 +1838,10 @@ CONF
     step "$engine: a file the page's script makes"
     row 5
     check "$engine: the script's blob, under the name it gave" "$(has made.txt "made by the page")"
+    step "$engine: a text file sent as an attachment"
+    row 8
+    check "$engine: an attachment of a type the engine shows is saved, not shown" "$(has notes.txt "notes sent as an attachment")"
+    check "$engine: and the tab keeps its page with it" "$(back_on_page "$engine" "$url")"
     step "$engine: page.save of a page behind the cookie (ctrl-s)"
     open ":page.open $2/dl/private.html"
     check "$engine: the private page opens" "$(back_on_page "$engine" "$2/dl/private.html")"

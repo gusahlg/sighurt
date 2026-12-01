@@ -1342,7 +1342,7 @@ impl ParserContext {
         cx: &mut JSContext,
         meta_result: Result<FetchMetadata, NetworkError>,
     ) {
-        let (metadata, mut error) = match meta_result {
+        let (mut metadata, mut error) = match meta_result {
             Ok(meta) => (
                 Some(match meta {
                     FetchMetadata::Unfiltered(m) => m,
@@ -1366,6 +1366,14 @@ impl ParserContext {
                 Some(error),
             ),
         };
+        // SIGHURT-PATCH (downloads): a top-level response sent as an attachment is not shown.
+        // It is given the type nothing shows, so Servo commits its "Unknown content type"
+        // document, which the embedder turns into a download (SIGHURT-PATCH.md).
+        if self.parent_info.is_none() {
+            if let Some(meta) = metadata.as_mut().filter(|meta| is_attachment(meta)) {
+                meta.set_content_type(Some(&mime::APPLICATION_OCTET_STREAM));
+            }
+        }
         let content_type: Option<Mime> = metadata
             .clone()
             .and_then(|meta| meta.content_type)
@@ -2434,4 +2442,16 @@ impl Document {
         // Step 5. Return a new DOMStringList object whose associated list is output.
         DOMStringList::new(cx, &self.global(), output)
     }
+}
+
+/// SIGHURT-PATCH (downloads): whether the response's `Content-Disposition` is `attachment`
+/// (RFC 6266: the disposition type, case-insensitive, before any parameter).
+fn is_attachment(metadata: &Metadata) -> bool {
+    metadata
+        .headers
+        .as_ref()
+        .and_then(|headers| headers.get("Content-Disposition"))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"))
 }
