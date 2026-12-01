@@ -20,7 +20,7 @@ use crate::geometry::Metrics;
 use crate::ids::{DocumentGeneration, NavigationId, RequestId, ViewId};
 use crate::input::InputEvent;
 use crate::semantic::SemanticAction;
-use crate::services::ServiceResult;
+use crate::services::{CookieJar, ServiceResult};
 
 /// One engine kind's runtime, serving any number of views.
 ///
@@ -80,6 +80,22 @@ pub trait EngineRuntime {
     /// [`EngineEvent::SiteDataDone`], carrying the request's id. The default refuses.
     fn site_data(&mut self, _request: SiteDataRequest) -> Result<(), EngineError> {
         Err(EngineError::Unsupported("site data"))
+    }
+
+    /// Stops the transfer this runtime carries out for the download `download`
+    /// ([`DownloadSource::Engine`](crate::services::DownloadSource::Engine)), whose view may
+    /// be gone: it removes what it wrote, and [`EngineEvent::DownloadEnded`] follows from
+    /// [`pump`](Self::pump). Stopping one that has ended does nothing. The default refuses: an
+    /// engine that starts no such transfer has none to stop.
+    fn cancel_download(&mut self, _download: RequestId) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported("downloads"))
+    }
+
+    /// The cookies of this runtime's pages, for the browser's own fetch of a download one of
+    /// them asked for ([`DownloadSource::Url`](crate::services::DownloadSource::Url)). The
+    /// default has none: such a fetch sends no cookie.
+    fn cookie_jar(&self) -> Option<Arc<dyn CookieJar>> {
+        None
     }
 
     /// Does a bounded slice of the work that is due and appends what happened to `events`.

@@ -55,6 +55,20 @@
 //! one extraction is in flight per view. Action scripts are not logged: `SetValue` carries
 //! plaintext. The snapshot is page data and is never logged beyond a short head on failure.
 //!
+//! Downloads (`crate::download`; Servo 0.7 has none): a top-level document that is Servo's
+//! synthesized "Unknown content type" page (checked at `HeadParsed`, at `Complete` and at a
+//! commit, acted on once per document) becomes `Service::Download` of its address, and, once the
+//! browser accepts, the tab goes back to the page before it. A user script installed with the
+//! view's user content sees `a[download]` clicks and script-made saves (detached anchors,
+//! `dispatchEvent`) and queues them in the page; its `console.debug` hint makes the runtime take
+//! the queue and ask `Service::Download` for each item (an address of the document's origin, or
+//! the bytes of a blob or data URL). The browser's own fetch asks [`EngineRuntime::cookie_jar`],
+//! which sends each request to the owner thread (answered by `pump` with Servo's cookies for
+//! that address, `HttpOnly` ones included). What remains: a displayable
+//! `Content-Disposition: attachment` is shown, not downloaded; unknown content in a frame
+//! other than the top-level document is not noticed; the browser fetches an unknown-content
+//! address a second time.
+//!
 //! Servo keeps its profile (cookies, local storage, HSTS) in the directory the executable
 //! passes. HTTP authentication stays in memory and is never written. This runtime holds
 //! `{profile}/lock` from before Servo is built until Servo has shut down: the profile writer
@@ -102,6 +116,8 @@ use std::mem::Discriminant;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use servo::{
@@ -118,14 +134,15 @@ use sighurt_api::events::{
 };
 use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, ViewId};
 use sighurt_api::services::{
-    ClipboardData, Pasted, Permission, PickMode, Selection, Service, ServiceReply, ServiceRequest,
-    ServiceResult, MAX_PASTE,
+    ClipboardData, CookieJar, DownloadSource, Pasted, Permission, PickMode, Selection, Service,
+    ServiceReply, ServiceRequest, ServiceResult, MAX_PASTE,
 };
 use sighurt_semantic::paste::Expect;
 use sighurt_wayland::TargetLease;
 use url::Url;
 
-use crate::delegate::{contained, Coalescing, Delegate, Note};
+use crate::delegate::{contained, Coalescing, Delegate, Note, Scripted};
+use crate::download::{self, CookieRequest, Item, ServoCookieJar};
 use crate::input::text_input_state;
 use crate::navigation::{Navigator, Request};
 use crate::presentation::{physical, Egl, GlInfo, OffscreenAdapter, PageSurface, Readbacks};
@@ -371,6 +388,10 @@ pub struct ServoRuntime<T: ServoTarget = TargetLease> {
     user_content: Option<Rc<UserContentManager>>,
     /// The threads that appeared while Servo was built: shutdown waits for its TLS prewarm.
     started: Started,
+    /// The cookie jar the browser's downloads ask, and the requests it sends. The queue is
+    /// dropped at shutdown, which answers every later request `None`.
+    cookie_jar: Arc<ServoCookieJar>,
+    cookie_requests: Option<Receiver<CookieRequest>>,
 }
 
 impl<T: ServoTarget> ServoRuntime<T> {
@@ -411,6 +432,11 @@ impl<T: ServoTarget> ServoRuntime<T> {
             DIALOG_USER_CSS.to_owned(),
             Url::parse("sighurt://user/dialog.css").expect("dialog user stylesheet url"),
         )));
+        user_content.add_script(Rc::new(servo::UserScript::new(
+            download::hook_script().to_owned(),
+            None,
+        )));
+        let (cookie_jar, cookie_requests) = ServoCookieJar::new(waker.clone());
         Self {
             servo: Some(servo),
             delegate,
@@ -436,6 +462,8 @@ impl<T: ServoTarget> ServoRuntime<T> {
             leaked: false,
             user_content: Some(user_content),
             started,
+            cookie_jar: Arc::new(cookie_jar),
+            cookie_requests: Some(cookie_requests),
         }
     }
 
@@ -474,6 +502,27 @@ impl<T: ServoTarget> ServoRuntime<T> {
     }
 
     /// Spins Servo once and takes in what its delegates queued.
+    /// Answers the browser's downloads' requests for cookies: Servo's own for that address.
+    /// The callbacks run in a later spin; a request that can't be asked is dropped, which
+    /// answers `None`.
+    fn serve_cookies(&mut self) {
+        let Some(requests) = &self.cookie_requests else {
+            return;
+        };
+        while let Ok(CookieRequest { url, strict, reply }) = requests.try_recv() {
+            let Some(servo) = self.servo.as_ref().filter(|_| self.failed.is_none()) else {
+                continue;
+            };
+            servo.site_data_manager().cookies_for_url_async(
+                url,
+                servo::CookieSource::HTTP,
+                move |cookies| {
+                    let _ = reply.send(download::cookie_header(&cookies, strict));
+                },
+            );
+        }
+    }
+
     fn spin(&mut self) {
         if let Some(servo) = &self.servo {
             servo.spin_event_loop();
@@ -846,6 +895,11 @@ impl<T: ServoTarget> ServoRuntime<T> {
                     view.navigator.load_completed();
                     begin_extract(view, &delegate);
                 }
+                // The synthesized "unknown content" document exists once the head is parsed,
+                // before a slow body ends; whichever comes first is acted on, once.
+                if matches!(status, LoadStatus::HeadParsed | LoadStatus::Complete) {
+                    begin_unknown_check(view, &delegate);
+                }
                 if let (true, Some(load)) = (started, &mut view.load) {
                     // Its document is on its way: the commit follows.
                     load.since = Instant::now();
@@ -892,6 +946,8 @@ impl<T: ServoTarget> ServoRuntime<T> {
                         // cancels its requests itself, and its navigations are denied.
                         view.requests.clear();
                         view.paste = None;
+                        view.downloads.taking = false;
+                        view.downloads.again = false;
                         view.asked.clear();
                         view.reloading = false;
                         // A scroll in flight was the old document's.
@@ -918,6 +974,7 @@ impl<T: ServoTarget> ServoRuntime<T> {
                             }
                         }
                         begin_extract(view, &delegate);
+                        begin_unknown_check(view, &delegate);
                     }
                 }
                 push(
@@ -1156,6 +1213,55 @@ impl<T: ServoTarget> ServoRuntime<T> {
                     },
                     Pending::ClipboardWrite,
                 );
+            }
+            Note::DownloadHint => {
+                if view.downloads.taking {
+                    view.downloads.again = true;
+                } else {
+                    begin_take(view, &delegate);
+                }
+            }
+            Note::Download(Scripted::Take, document, result) => {
+                view.downloads.taking = false;
+                if view.document() == Some(document) && !view.crashed {
+                    if let Ok(value) = result {
+                        for item in download::parse_items(value) {
+                            let (source, name) = match item {
+                                Item::Url { url, name } => (DownloadSource::Url(url), name),
+                                Item::Data { bytes, name } => (DownloadSource::Data(bytes), name),
+                                Item::Failed => {
+                                    log::info!("servo: a page's download could not be read");
+                                    continue;
+                                }
+                            };
+                            let service = Service::Download {
+                                source,
+                                suggested_name: name,
+                            };
+                            ask(view, events, service, Pending::Download { leave: false });
+                        }
+                    }
+                }
+                if std::mem::take(&mut view.downloads.again) {
+                    begin_take(view, &delegate);
+                }
+            }
+            Note::Download(Scripted::Unknown, document, result) => {
+                let address = result.ok().and_then(|v| download::unknown_address(&v));
+                if let (Some(url), true, true) = (
+                    address,
+                    view.document() == Some(document) && !view.crashed,
+                    view.downloads.handled != Some(document),
+                ) {
+                    // Servo showed nothing of it: the browser fetches the address itself.
+                    let service = Service::Download {
+                        source: DownloadSource::Url(url),
+                        suggested_name: None,
+                    };
+                    if ask(view, events, service, Pending::Download { leave: true }).is_some() {
+                        view.downloads.handled = Some(document);
+                    }
+                }
             }
             Note::Stopped => {
                 if view.loading {
@@ -1645,6 +1751,12 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                         (_, Pending::Paste) => {
                             pasted(view, &mut self.events, &delegate, request, result)
                         }
+                        // The unknown-content page was handed over: back to the page before.
+                        (_, Pending::Download { leave }) => {
+                            if leave && result.is_ok() {
+                                view.leave_document();
+                            }
+                        }
                         (_, pending) => resolve(pending, result),
                     }
                 }
@@ -1725,6 +1837,7 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
         let now = Instant::now();
         // A console window that closed while the loop slept: the summary has no page text.
         self.delegate.flush_console_logs(now);
+        self.serve_cookies();
         if self.servo.is_some() && self.failed.is_none() {
             // With a backlog, what Servo has next waits in its own channels.
             if self.events.len() < MAX_EVENTS_PER_PUMP {
@@ -1900,7 +2013,13 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
         }
     }
 
+    fn cookie_jar(&self) -> Option<Arc<dyn CookieJar>> {
+        Some(Arc::clone(&self.cookie_jar) as Arc<dyn CookieJar>)
+    }
+
     fn shutdown(&mut self) {
+        // Every later request of the browser's fetch answers `None` at once.
+        self.cookie_requests = None;
         if self.servo.is_some() {
             // The manager holds a Servo clone. Drop it while this runtime still holds one,
             // so it is never the last clone: the crash path below forgets that clone rather
@@ -2027,6 +2146,43 @@ fn begin_extract<T: ServoTarget>(view: &mut View<T>, delegate: &Rc<Delegate>) {
             js_outcome(result),
         );
     });
+}
+
+/// Asks whether the document is Servo's "unknown content" page (`download::UNKNOWN_CHECK`).
+/// Stamped with the document at the start; a result for another is dropped.
+fn begin_unknown_check<T: ServoTarget>(view: &mut View<T>, delegate: &Rc<Delegate>) {
+    let (Some(webview), Some(document)) = (view.webview.clone(), view.document()) else {
+        return;
+    };
+    if view.crashed || view.downloads.handled == Some(document) {
+        return;
+    }
+    let delegate = Rc::clone(delegate);
+    let webview_id = webview.id();
+    webview.evaluate_javascript(download::UNKNOWN_CHECK, move |result| {
+        delegate.download_finished(webview_id, Scripted::Unknown, document, js_value(result));
+    });
+}
+
+/// Takes what the download script queued in the document (`download::TAKE`).
+fn begin_take<T: ServoTarget>(view: &mut View<T>, delegate: &Rc<Delegate>) {
+    let (Some(webview), Some(document)) = (view.webview.clone(), view.document()) else {
+        return;
+    };
+    if view.crashed {
+        return;
+    }
+    view.downloads.taking = true;
+    let delegate = Rc::clone(delegate);
+    let webview_id = webview.id();
+    webview.evaluate_javascript(download::TAKE, move |result| {
+        delegate.download_finished(webview_id, Scripted::Take, document, js_value(result));
+    });
+}
+
+/// The script's value, or a short error with no page text.
+fn js_value(result: Result<JSValue, JavaScriptEvaluationError>) -> Result<JSValue, String> {
+    result.map_err(|error| format!("{error:?}").chars().take(160).collect())
 }
 
 /// Reads and clears the document's dirty flag. At most one check is in flight. The token is

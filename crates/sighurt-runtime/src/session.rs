@@ -451,16 +451,34 @@ impl<F: Frontend> Session<F> {
                     .push_back(BrowserEvent::ServiceDone { request, result });
             }
             Effect::Service {
-                request, service, ..
+                request,
+                service,
+                view,
+                ..
             } => {
                 let downloads = self
                     .core
                     .config()
                     .downloads()
                     .map(std::path::Path::to_owned);
-                let performed =
-                    self.services()
-                        .perform(frontend, request, service, downloads.as_deref());
+                let (engine, cookies) = match self.views.get(&view).map(|e| e.engine.clone()) {
+                    Some(engine) => {
+                        let cookies = self.registry.running(&engine).and_then(|r| r.cookie_jar());
+                        (engine, cookies)
+                    }
+                    None => (String::new(), None),
+                };
+                let origin = crate::services::Origin {
+                    engine: &engine,
+                    cookies,
+                };
+                let performed = self.services().perform_from(
+                    frontend,
+                    request,
+                    service,
+                    downloads.as_deref(),
+                    origin,
+                );
                 if let Some(result) = performed {
                     self.queue
                         .push_back(BrowserEvent::ServiceDone { request, result });
@@ -586,6 +604,26 @@ impl<F: Frontend> Session<F> {
                         .push_back(BrowserEvent::VisitsForgotten { request, outcome }),
                     None => self.diag.counters.history_saves += 1,
                 }
+            }
+            Effect::CancelDownloads => {
+                let (count, transfers) = self.services().cancel_all();
+                for (engine, request) in transfers {
+                    let refused = match self.registry.running(&engine) {
+                        Some(runtime) => runtime
+                            .cancel_download(request)
+                            .err()
+                            .map(|e| e.to_string()),
+                        None => Some("its engine is gone".to_owned()),
+                    };
+                    if let Some(why) = refused {
+                        self.services().abandon_transfer(request, &why);
+                    }
+                }
+                frontend.notice(match count {
+                    0 => "No download is in progress.".to_owned(),
+                    1 => "Cancelled 1 download.".to_owned(),
+                    n => format!("Cancelled {n} downloads."),
+                });
             }
             Effect::Quit => {
                 // `shutdown` writes the session, once and whole; a save due now is that one.
@@ -845,6 +883,30 @@ impl<F: Frontend> Session<F> {
     }
 
     fn engine_event(
+        &mut self,
+        frontend: &mut F,
+        engine: &'static str,
+        event: EngineEvent,
+        at: Instant,
+    ) {
+        // Downloads an engine carries out itself are the runtime's, not the core's.
+        match event {
+            EngineEvent::DownloadProgress {
+                download,
+                received,
+                total,
+            } => {
+                self.services()
+                    .transfer_progress(engine, download, received, total);
+            }
+            EngineEvent::DownloadEnded { download, result } => {
+                self.services().transfer_ended(engine, download, result);
+            }
+            event => self.engine_event_checked(frontend, engine, event, at),
+        }
+    }
+
+    fn engine_event_checked(
         &mut self,
         frontend: &mut F,
         engine: &'static str,
@@ -1189,6 +1251,12 @@ impl<F: Frontend> Session<F> {
         // Terminals' programs end first, whatever the engines' shutdown does after.
         self.ptys.shutdown();
         self.services().cancel_downloads();
+        // The engines stop their transfers while they still run.
+        for (engine, request) in self.services().transfers() {
+            if let Some(runtime) = self.registry.running(&engine) {
+                let _ = runtime.cancel_download(request);
+            }
+        }
         self.save_session();
         if let Some(writer) = self.session.take() {
             writer.finish();
@@ -1523,6 +1591,8 @@ mod tests {
     static RELOADS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     /// The searches the scripted engine named "finds" was given.
     static FINDS: Mutex<Vec<FindCommand>> = Mutex::new(Vec::new());
+    /// The transfers the scripted engine named "finds" was asked to stop.
+    static CANCELLED: Mutex<Vec<RequestId>> = Mutex::new(Vec::new());
 
     struct Scripted {
         name: &'static str,
@@ -1588,6 +1658,16 @@ mod tests {
                     Ok(())
                 }
                 false => Err(EngineError::Unsupported("site data")),
+            }
+        }
+
+        fn cancel_download(&mut self, download: RequestId) -> Result<(), EngineError> {
+            match self.name {
+                "finds" => {
+                    CANCELLED.lock().unwrap().push(download);
+                    Ok(())
+                }
+                _ => Err(EngineError::Unsupported("downloads")),
             }
         }
 
@@ -1768,6 +1848,44 @@ mod tests {
             matches!(&finds[..], [FindCommand::Search { .. }]),
             "{finds:?}"
         );
+    }
+
+    #[test]
+    fn download_cancel_asks_the_engine_to_stop_its_transfer() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = || BrowserEvent::Command("download.cancel".parse::<Command>().unwrap());
+        let caps = EngineCapabilities {
+            find_in_page: true,
+            ..site_caps(false)
+        };
+        let engine = Engine::new("finds", caps, "cpu", &[], start_finds);
+        let mut frontend = Recording::default();
+        let mut session = one_page("finds", engine, &mut frontend);
+        session.queue_mut().push_back(cancel());
+        session.run_core(&mut frontend);
+        assert_eq!(frontend.notices, ["No download is in progress."]);
+        frontend.notices.clear();
+
+        CANCELLED.lock().unwrap().clear();
+        let request = RequestId::next();
+        let reply =
+            session
+                .services()
+                .transfer("finds", request, "https://a.test/f.bin", None, dir.path());
+        assert!(reply.is_ok());
+        session.queue_mut().push_back(cancel());
+        session.run_core(&mut frontend);
+        assert_eq!(frontend.notices, ["Cancelled 1 download."]);
+        assert_eq!(*CANCELLED.lock().unwrap(), [request]);
+        // The engine's report ends it, and never reaches the core.
+        let ended = EngineEvent::DownloadEnded {
+            download: request,
+            result: Err("cancelled".into()),
+        };
+        session.engine_event(&mut frontend, "finds", ended, std::time::Instant::now());
+        session.service_completions(&mut frontend);
+        assert_eq!(frontend.notices[1], "Download of f.bin cancelled");
+        assert!(!dir.path().join("f.bin").exists());
     }
 
     #[test]

@@ -644,6 +644,9 @@ pub enum Effect {
         /// all of them.
         host: Option<String>,
     },
+    /// Stop every download in progress, the browser's own and the engines' transfers, and
+    /// remove what they wrote (`download.cancel`); the executable says how many it stopped.
+    CancelDownloads,
     /// Quit: save the session now, shut every runtime down, then the host.
     Quit,
 }
@@ -2716,7 +2719,9 @@ impl BrowserState {
             EngineEvent::ViewFailed { message, .. } => self.view_failed(id, clamp(message), fx),
             EngineEvent::RuntimeFailed { .. }
             | EngineEvent::SitesListed { .. }
-            | EngineEvent::SiteDataDone { .. } => {
+            | EngineEvent::SiteDataDone { .. }
+            | EngineEvent::DownloadProgress { .. }
+            | EngineEvent::DownloadEnded { .. } => {
                 unreachable!("handled above: no view")
             }
         }
@@ -2741,6 +2746,8 @@ impl BrowserState {
                 };
                 self.site_answered(engine, request, result, fx);
             }
+            // The runtime's: it follows the downloads it made a file for.
+            EngineEvent::DownloadProgress { .. } | EngineEvent::DownloadEnded { .. } => {}
             _ => unreachable!("view() is None only for runtime-level events"),
         }
     }

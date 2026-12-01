@@ -24,6 +24,7 @@
 //! as events, asks for privileged services, and presents only with the host's permits.
 
 pub mod clipboard;
+pub mod download;
 pub mod ffi;
 pub mod glib_loop;
 pub mod ime;

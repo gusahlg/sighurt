@@ -67,6 +67,10 @@ can show is marked as not measured.
 
 ## What broke, or stayed missing
 
+- **No downloads.** Unknown content commits a synthesized document (`Unknown content type
+  (<mime>).`, opaque origin) and tells the embedder nothing; `Content-Disposition: attachment`
+  is ignored; `<a download>` just follows the link. The adapter works around the first and the
+  last with scripts (`src/download.rs`); the second needs a Servo patch.
 - `WebView::set_throttled`, `focus` and `blur` are gone. Call sites are `hide` / `show` and
   `set_focused`. `MouseButton::Left` / `Middle` / `Right` are `Primary` / `Auxiliary` /
   `Secondary` (`None` is a hidden extra variant). `keyboard-types` is still 0.8.

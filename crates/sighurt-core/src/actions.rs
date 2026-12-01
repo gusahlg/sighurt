@@ -14,6 +14,13 @@
 //!   runtime sizes a wheel event from the page area and sends it at the pointer's last position
 //!   in the page, or its centre (the core keeps no surface metrics). On a page the chrome draws
 //!   (`sig://home`) it is the arrow and page keys.
+//! - `page.save` is a download of the shown document's committed address, the user's own: an
+//!   http or https address is [`DownloadSource::Url`] (the browser fetches it with the engine's
+//!   cookies), a `data:` address [`DownloadSource::Data`], its bytes decoded here. It needs no
+//!   click in the page and is not the page throttle's, so it takes the executable's own limits
+//!   (downloads at once, names, the folder). A `file:`, `sig:`, `about:` or `blob:` page, a
+//!   page that has not committed or has failed, and a page the chrome draws are a notice that
+//!   there is nothing to save.
 //! - `page.reload hard` reloads past the cache in an engine that declares
 //!   `reload_bypass_cache`; any other reloads normally and the user is told.
 //! - Ctrl and the wheel over the page run `[input.buttons] ctrl-wheel-up` and
@@ -36,7 +43,7 @@
 //! Must not own: surface metrics, the clipboard, the scrolling itself (the engines and the
 //! frontends), or any key.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 use std::time::Instant;
 
@@ -44,7 +51,7 @@ use sighurt_api::commands::{Command, Scroll, ScrollAmount, ScrollDirection, Sent
 use sighurt_api::engine::EngineCommand;
 use sighurt_api::ids::{DocumentGeneration, RequestId, TabId, ViewId};
 use sighurt_api::input::{InputEvent, InputKind, PointerEvent, ScrollDelta};
-use sighurt_api::services::{Service, ServiceReply, ServiceResult};
+use sighurt_api::services::{DownloadSource, Service, ServiceReply, ServiceResult};
 use url::Url;
 
 use crate::permissions;
@@ -58,6 +65,9 @@ pub const MAX_OPEN_TEXT: usize = 8 * 1024;
 /// The most links handed to the desktop whose outcome is still to come.
 const MAX_EXTERNAL: usize = 16;
 
+/// The most `page.save` requests whose answer is still to come.
+const MAX_SAVES: usize = 8;
+
 /// What the actions keep between events.
 #[derive(Debug, Default)]
 pub(crate) struct Actions {
@@ -68,6 +78,8 @@ pub(crate) struct Actions {
     wheel: f64,
     /// Links handed to the desktop, until it says how that went.
     external: BTreeMap<RequestId, String>,
+    /// Pages handed to the download path by `page.save`, until the executable has taken them.
+    saves: BTreeSet<RequestId>,
 }
 
 impl BrowserState {
@@ -85,6 +97,36 @@ impl BrowserState {
         fx.push(Effect::Engine {
             view: id,
             command: EngineCommand::Copy,
+        });
+    }
+
+    /// `page.save`: the shown document's committed address, downloaded as the user's own
+    /// request. See the module documentation.
+    pub(crate) fn page_save(&mut self, fx: &mut Fx) {
+        let nothing = "There is nothing to save here.";
+        let Some(id) = self.shown_view() else {
+            return self.action_notice(nothing, fx);
+        };
+        let v = &self.views[&id];
+        let url = v
+            .url
+            .as_deref()
+            .filter(|_| v.document.is_some() && v.failure.is_none() && v.page.is_none());
+        let Some((source, suggested_name)) = url.and_then(save_source) else {
+            return self.action_notice(nothing, fx);
+        };
+        if self.actions.saves.len() >= MAX_SAVES {
+            return self.action_notice("Too many saves are starting; try again.", fx);
+        }
+        let request = RequestId::next();
+        self.actions.saves.insert(request);
+        fx.push(Effect::Service {
+            request,
+            view: id,
+            service: Service::Download {
+                source,
+                suggested_name,
+            },
         });
     }
 
@@ -201,6 +243,12 @@ impl BrowserState {
         result: &ServiceResult,
         fx: &mut Fx,
     ) -> bool {
+        if self.actions.saves.remove(&request) {
+            if let Err(error) = result {
+                self.action_notice(&clamp(format!("Couldn't save the page: {error}")), fx);
+            }
+            return true;
+        }
         if let Some(url) = self.actions.external.remove(&request) {
             if let Err(error) = result {
                 let message = clamp(format!("Couldn't open {url} in another program: {error}"));
@@ -377,6 +425,119 @@ pub fn scroll_delta(
             y: sign * pixels,
         },
     }
+}
+
+/// What `page.save` downloads for a committed address, and the name it proposes (`None`: the
+/// response names it): an http or https address with a host is fetched, a `data:` address is its
+/// decoded bytes; any other (`file:`, `sig:`, `about:`, `blob:`, ...) is not saved.
+fn save_source(address: &str) -> Option<(DownloadSource, Option<String>)> {
+    let url = Url::parse(address).ok()?;
+    match url.scheme() {
+        "http" | "https" if url.host_str().is_some() => {
+            Some((DownloadSource::Url(url.to_string()), None))
+        }
+        "data" => {
+            let (mime, bytes) = decode_data(url.as_str())?;
+            let name = match mime.as_str() {
+                "text/html" | "application/xhtml+xml" => "page.html",
+                "text/plain" => "page.txt",
+                "image/png" => "image.png",
+                "image/jpeg" => "image.jpg",
+                "image/gif" => "image.gif",
+                "image/webp" => "image.webp",
+                "image/svg+xml" => "image.svg",
+                "application/pdf" => "document.pdf",
+                _ => "download",
+            };
+            Some((DownloadSource::Data(bytes), Some(name.to_owned())))
+        }
+        _ => None,
+    }
+}
+
+/// The media type (lower case; `text/plain` when none is given) and bytes of a `data:` URL
+/// (RFC 2397): base64 with the `;base64` flag, percent-escapes otherwise. `None` for bad base64.
+fn decode_data(url: &str) -> Option<(String, Vec<u8>)> {
+    let rest = url.strip_prefix("data:")?;
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let (meta, data) = rest.split_once(',')?;
+    let base64 = meta
+        .rsplit_once(';')
+        .is_some_and(|(_, flag)| flag.trim().eq_ignore_ascii_case("base64"));
+    let mime = meta
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let mime = if mime.is_empty() {
+        "text/plain".into()
+    } else {
+        mime
+    };
+    let bytes = if base64 {
+        let unescaped = percent_decode(data);
+        base64_decode(&unescaped)?
+    } else {
+        percent_decode(data)
+    };
+    Some((mime, bytes))
+}
+
+/// `%XX` escapes decoded; anything else is kept as it is.
+fn percent_decode(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let hex = |b: u8| char::from(b).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let escaped = (bytes[i] == b'%')
+            .then(|| Some(hex(*bytes.get(i + 1)?)? << 4 | hex(*bytes.get(i + 2)?)?))
+            .flatten();
+        match escaped {
+            Some(byte) => {
+                out.push(byte);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Standard base64, whitespace ignored, padding optional; `None` for anything else.
+fn base64_decode(text: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut acc, mut bits, mut padding) = (0u32, 0u32, 0usize);
+    for &c in text.iter().filter(|c| !c.is_ascii_whitespace()) {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => {
+                padding += 1;
+                continue;
+            }
+            _ => return None,
+        };
+        if padding > 0 {
+            return None;
+        }
+        acc = acc << 6 | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    // A lone leftover sextet is no byte; padding may only complete a group.
+    (bits < 6 && padding <= 2).then_some(out)
 }
 
 #[cfg(test)]

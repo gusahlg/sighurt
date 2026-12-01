@@ -1161,6 +1161,14 @@ fn find_says_what_it_cannot_do() {
 }
 
 #[test]
+fn download_cancel_asks_the_executable_to_stop_the_downloads() {
+    let mut b = Harness::start("", &["https://a.test/"]);
+    let effects = b.apply(command("download.cancel"));
+    assert!(effects.contains(&Effect::CancelDownloads));
+    assert!(notices(&effects).is_empty());
+}
+
+#[test]
 fn history_and_fullscreen_say_what_is_missing() {
     let mut b = Harness::start("", &["https://a.test/"]);
     // history.clear asks the executable to forget, which answers (tests/history.rs).

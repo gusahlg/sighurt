@@ -53,6 +53,8 @@
 //!   typed in the find field.
 //! - `history.clear` forgets every visited page (`Effect::ForgetVisits`), with `[history]
 //!   remember` on or off; the executable's answer is a notice.
+//! - `download.cancel` stops every download in progress (`Effect::CancelDownloads`); the
+//!   executable carries it out and says how many it stopped.
 //! - `browser.fullscreen` asks for the window's fullscreen, or leaves it; `page.exit-fullscreen`
 //!   leaves the fullscreen of an element of the page shown, or says there is none
 //!   ([`crate::fullscreen`]). In the terminal `browser.fullscreen` is a notice.
@@ -64,7 +66,7 @@
 //!   held as the view's pending choice, `crate::state`) with the path, which the executable
 //!   checks ([`Effect::ChooseFiles`]); with none open it is a notice. Any other command
 //!   dismisses a chooser whose line was left (Enter and Escape both leave it).
-//! - `page.reload hard`, `page.copy`, `page.scroll`, `page.open-clipboard` and
+//! - `page.reload hard`, `page.copy`, `page.save`, `page.scroll`, `page.open-clipboard` and
 //!   `tab.open-clipboard` are [`crate::actions`]'.
 //! - `chrome.<action>` is the chrome's own: the core hands it on (`Effect::ChromeCommand`).
 //! - A command of `[commands]` (`Command::Custom`, such as `help`) runs the built-in commands
@@ -272,6 +274,14 @@ impl BrowserState {
             }
             Command::HistoryClear => {
                 self.forget_visits(None, fx);
+                None
+            }
+            Command::DownloadCancel => {
+                fx.push(Effect::CancelDownloads);
+                None
+            }
+            Command::PageSave => {
+                self.page_save(fx);
                 None
             }
             Command::PageExitFullscreen => {

@@ -131,6 +131,11 @@ pub enum Command {
     PageExitFullscreen,
     /// `history.clear`: forget every page visited.
     HistoryClear,
+    /// `download.cancel`: stop every download in progress and remove what they wrote.
+    DownloadCancel,
+    /// `page.save`: save the document the page shown has committed, as the server gives it for
+    /// its address now, as a download.
+    PageSave,
     /// `browser.fullscreen`: put the window in fullscreen, or take it out.
     BrowserFullscreen,
     /// `browser.home`: open the home page in the selected tab.
@@ -165,7 +170,7 @@ pub enum Command {
 
 impl Command {
     /// Every command name. The chrome's commands, `chrome.<action>`, depend on the chrome.
-    pub const NAMES: [&'static str; 39] = [
+    pub const NAMES: [&'static str; 41] = [
         "tab.new",
         "tab.duplicate",
         "tab.move",
@@ -199,6 +204,8 @@ impl Command {
         "location.focus",
         "input.mode",
         "history.clear",
+        "download.cancel",
+        "page.save",
         "browser.home",
         "browser.fullscreen",
         "browser.quit",
@@ -244,6 +251,8 @@ impl Command {
             Self::LocationFocus(_) => "location.focus",
             Self::InputMode(_) => "input.mode",
             Self::HistoryClear => "history.clear",
+            Self::DownloadCancel => "download.cancel",
+            Self::PageSave => "page.save",
             Self::BrowserHome => "browser.home",
             Self::BrowserFullscreen => "browser.fullscreen",
             Self::BrowserQuit => "browser.quit",
@@ -258,12 +267,13 @@ impl Command {
 
 /// The areas of the built-in commands (`tab.new` is in `tab`). None of them is a name of
 /// `[commands]`, so `chrome` alone stays the unknown command it always was.
-pub const AREAS: [&str; 10] = [
+pub const AREAS: [&str; 11] = [
     "tab",
     "page",
     "location",
     "input",
     "history",
+    "download",
     "browser",
     "site",
     "clipboard",
@@ -298,7 +308,7 @@ const fn doc(name: &'static str, argument: &'static str, description: &'static s
 }
 
 /// Every built-in command, in [`Command::NAMES`] order, with what it does.
-pub const DOCS: [CommandDoc; 39] = [
+pub const DOCS: [CommandDoc; 41] = [
     doc(
         "tab.new",
         "[address]",
@@ -396,6 +406,12 @@ pub const DOCS: [CommandDoc; 39] = [
         "Switch the keys to the mode named (normal, insert, ...)",
     ),
     doc("history.clear", "", "Forget every page visited"),
+    doc(
+        "download.cancel",
+        "",
+        "Stop every download in progress and remove what it wrote",
+    ),
+    doc("page.save", "", "Save the page shown into the download folder"),
     doc("browser.home", "", "Open the home page in this tab"),
     doc(
         "browser.fullscreen",
@@ -537,6 +553,8 @@ impl FromStr for Command {
             "page.find-stop" => Self::PageFindStop,
             "page.exit-fullscreen" => Self::PageExitFullscreen,
             "history.clear" => Self::HistoryClear,
+            "download.cancel" => Self::DownloadCancel,
+            "page.save" => Self::PageSave,
             "browser.home" => Self::BrowserHome,
             "browser.fullscreen" => Self::BrowserFullscreen,
             "browser.quit" => Self::BrowserQuit,
@@ -1250,6 +1268,8 @@ mod tests {
             "page.find-previous",
             "page.find-stop",
             "history.clear",
+            "download.cancel",
+            "page.save",
             "browser.fullscreen",
             "browser.quit",
             "site.forget",
@@ -1278,6 +1298,10 @@ mod tests {
         assert_eq!(
             parse("history.clear all"),
             Err(UnexpectedArgument("history.clear"))
+        );
+        assert_eq!(
+            parse("download.cancel 1"),
+            Err(UnexpectedArgument("download.cancel"))
         );
         assert_eq!(
             parse("page.switch-engine wpe"),

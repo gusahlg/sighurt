@@ -130,7 +130,7 @@ pub(crate) fn requirement(service: &Service) -> Requirement {
         }
         Service::OpenExternal { .. } => Requirement::Refused,
         Service::Download {
-            source: DownloadSource::Url(url),
+            source: DownloadSource::Url(url) | DownloadSource::Engine(url),
             ..
         } if url.len() > MAX_URL || url::Url::parse(url).is_err() => Requirement::Refused,
         Service::Download { .. } => Requirement::Throttle,
@@ -478,6 +478,20 @@ mod tests {
         );
         let long = format!("https://a.test/{}", "x".repeat(MAX_URL));
         assert_eq!(requirement(&download(long)), Requirement::Refused);
+        let engine = |url: String| Service::Download {
+            source: DownloadSource::Engine(url),
+            suggested_name: None,
+        };
+        assert_eq!(
+            requirement(&engine("https://a.test/x.zip".into())),
+            Requirement::Throttle
+        );
+        assert_eq!(
+            requirement(&engine("not a url".into())),
+            Requirement::Refused
+        );
+        let long = format!("https://a.test/{}", "x".repeat(MAX_URL));
+        assert_eq!(requirement(&engine(long)), Requirement::Refused);
         assert_eq!(
             requirement(&Service::Permission(Permission::Camera)),
             Requirement::Prompt(Permission::Camera)

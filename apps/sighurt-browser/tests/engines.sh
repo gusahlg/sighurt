@@ -73,6 +73,13 @@
 #           text; WPE's Shift+Insert pastes too, and a page whose listener cancels every paste at
 #           once still gets the files; a page's own clipboard read (readText after a key) gets
 #           no file
+#   downloads  downloads in Servo and in WPE, from a page that set an HttpOnly cookie
+#           (serve.py's /dl/): an attachment the server gives only with that cookie, a redirect
+#           to it (a second file beside the first), a redirect to another site (which gets no
+#           cookie), a zip with no name, a text file a `download` link names, a file the page's
+#           script makes (a detached link to a blob, revoked at once), the tab keeping its page;
+#           page.save (ctrl-s) of an HTML page behind the cookie and of a data: page, and a
+#           notice with no file for sig://help; then download.cancel on a slow download, which leaves no file behind
 #   choose  choosing files for a page's file field, in Servo and in WPE: a click on the field
 #           opens the address line holding :file.choose, the path typed there (a name with a
 #           space and a percent sign; in WPE one named a%2fb.txt next to a/b.txt, which WebKit
@@ -115,7 +122,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: engines.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo crash wasm cross settings links wpe showcase labels switch find fullscreen paste choose actions)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo crash wasm cross settings links wpe showcase labels switch find fullscreen paste choose actions downloads)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (the demo engine's tests build it with other
   # features); this link keeps the binary these runs use. It is made under the same hold of the
@@ -1736,6 +1743,104 @@ CONF
   }
   actions_checks servo "$base"
   actions_checks wpe "$lh"
+  ;;
+
+downloads)
+  lh=http://localhost:$(cat "$out/port")
+  cat >> "$out/config/sighurt/config.toml" <<CONF
+[routing.wpe]
+hosts = ["localhost"]
+CONF
+  # The other site of /dl/away: the same server on 127.0.0.2, the same port.
+  SERVE_BIND=127.0.0.2 SERVE_PORT=$(cat "$out/port") python3 apps/sighurt-browser/tests/serve.py \
+    apps/sighurt-browser/tests/pages "$out/guests" "$out/port2" "$out/server2.log" &
+  away_pid=$!
+  # row N: the middle of the page's row N (pages/downloads.html).
+  row() { click 400 $((chrome_h + 35 + 60 * $1)); sleep 1.3; }
+  # has NAME CONTENT: whether the download folder holds NAME with exactly CONTENT, within 10 s.
+  has() {
+    local i
+    for ((i = 0; i < 40; i++)); do
+      [[ -f "$dir/$1" && $(cat "$dir/$1") == "$2" ]] && break
+      sleep 0.25
+    done
+    answer "$([[ -f "$dir/$1" && $(cat "$dir/$1") == "$2" ]]; echo $?)" "$(ls -A "$dir" | tr '\n' '|')"
+  }
+  # back_on_page ENGINE URL: the tab shows the page of links again (Servo goes back to it).
+  back_on_page() { sess 10 "url(1)=='$2' and seg(1)['engine']=='$1', (seg(1)['engine'], url(1))"; }
+  downloads_checks() {
+    local engine=$1 url=$2/dl/start.html
+    dir=$out/downloads/$engine
+    mkdir -p "$dir"
+    sed -i "s|^directory = .*|directory = \"$dir\"|" "$out/config/sighurt/config.toml"
+    step "$engine: the page of links, which sets the cookie"
+    start_sig "$url"
+    check "$engine: the page opens in $engine" "$(back_on_page "$engine" "$url")"
+    sleep 1
+    step "$engine: an attachment the server gives only with the page's cookie"
+    row 0
+    check "$engine: the attachment arrives with the cookie, whole" "$(has secret.bin "secret bytes for a logged-in user")"
+    check "$engine: and the tab keeps its page" "$(back_on_page "$engine" "$url")"
+    step "$engine: a redirect to it: a second file beside the first"
+    row 1
+    check "$engine: through a redirect too, under a new name" "$(has "secret (1).bin" "secret bytes for a logged-in user")"
+    back_on_page "$engine" "$url" > /dev/null
+    step "$engine: a redirect to another site"
+    row 2
+    check "$engine: the other site gets no cookie" "$(has echo.txt none)"
+    back_on_page "$engine" "$url" > /dev/null
+    step "$engine: a zip with no name"
+    row 3
+    check "$engine: a zip named after its address" "$(answer "$(for _ in $(seq 40); do cmp -s "$dir/archive.zip" <(printf 'PK\x05\x06'; head -c 18 /dev/zero) && break; sleep 0.25; done; cmp -s "$dir/archive.zip" <(printf 'PK\x05\x06'; head -c 18 /dev/zero); echo $?)" "$(ls -A "$dir" | tr '\n' '|')")"
+    back_on_page "$engine" "$url" > /dev/null
+    step "$engine: a text file a download link names"
+    row 4
+    check "$engine: the download link's name and the file's text" "$(has named.txt "plain text the page names")"
+    check "$engine: the page was not left for the text" "$(back_on_page "$engine" "$url")"
+    step "$engine: a file the page's script makes"
+    row 5
+    check "$engine: the script's blob, under the name it gave" "$(has made.txt "made by the page")"
+    step "$engine: page.save of a page behind the cookie (ctrl-s)"
+    open ":page.open $2/dl/private.html"
+    check "$engine: the private page opens" "$(back_on_page "$engine" "$2/dl/private.html")"
+    sleep 1
+    key -M ctrl s -m ctrl
+    check "$engine: ctrl-s saves the document the server gives with the cookie, as private.html" "$(has private.html "<p>private page for a logged-in user</p>")"
+    step "$engine: page.save of a data: page"
+    open ":page.open data:text/html,%3Cp%3Efrom%20data%3C/p%3E"
+    sleep 2
+    open ":page.save"
+    check "$engine: the data page's bytes, as page.html" "$(has page.html "<p>from data</p>")"
+    step "$engine: page.save of an internal page is a notice and no file"
+    local before
+    before=$(ls -A "$dir" | wc -l)
+    open ":page.open sig://help"
+    sleep 2
+    open ":page.save"
+    check "$engine: sig://help has nothing to save: a notice" "$(dg 5 "d['status']=='notice', d['status']")"
+    check "$engine: and no file was made" "$(answer "$([[ $(ls -A "$dir" | wc -l) == "$before" ]]; echo $?)" "$(ls -A "$dir" | tr '\n' '|')")"
+    open ":page.open $2/dl/start.html"
+    back_on_page "$engine" "$url" > /dev/null
+    step "$engine: a slow download, then download.cancel"
+    row 6
+    for _ in $(seq 40); do [[ -e "$dir/slow.bin" ]] && break; sleep 0.25; done
+    sleep 1
+    info "$engine: while slow.bin downloads: $(ls -A "$dir" | tr '\n' '|')"
+    open ":download.cancel"
+    for _ in $(seq 40); do ls -A "$dir" | grep -q '^slow' || break; sleep 0.25; done
+    check "$engine: download.cancel stops it and leaves nothing of it" \
+      "$(answer "$(ls -A "$dir" | grep -q '^slow'; [[ $? == 1 ]]; echo $?)" "$(ls -A "$dir" | tr '\n' '|')")"
+    check "$engine: no partial file anywhere" "$(answer "$(ls -A "$dir" | grep -q 'wkdownload\|part'; [[ $? == 1 ]]; echo $?)" "$(ls -A "$dir" | tr '\n' '|')")"
+    shot "$engine-downloads" 0
+    key -M ctrl q -m ctrl
+    wait_sig; code=$?
+    check "$engine: ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
+    rm -f "$session"
+  }
+  downloads_checks servo "$base"
+  downloads_checks wpe "$lh"
+  check "the other site was asked twice" "$(answer "$([[ $(grep -c ' GET /dl/echo$' "$out/server2.log") -ge 2 ]]; echo $?)" "$(grep -c ' GET /dl/echo$' "$out/server2.log") request(s)")"
+  kill "$away_pid" 2>/dev/null
   ;;
 
 switch)
