@@ -553,6 +553,8 @@ command, typed into the address line) all run them.
 | `input.mode <name>` | switch the key [mode](#keys) at once (`normal`, `insert`, or a mode of your own); it moves no focus |
 | `clipboard.copy <text>` | put the text on the clipboard |
 | `file.choose <path>` | answer the file chooser a page opened with the file (or folder) at `path`; `~` is your home directory; see [Choosing files](#choosing-files). With no chooser open it is a notice |
+| `tab.pick` | choose a tab from a list of the tabs (title and address); typing filters it, Enter shows the tab; see [Questions](#questions-a-page-asks) |
+| `prompt.accept`, `prompt.cancel`, `prompt.next`, `prompt.previous` | answer the open question: its selected answer (with what was typed), its dismissing answer, or select the next or previous answer; Enter, Escape and the arrows do these while a question is open |
 | `browser.home` | open the home page in the active tab |
 | `browser.quit` | quit, saving the tabs |
 | `site.forget [host]` | forget that site's cookies and stored data in every engine that keeps them, and its visited pages (no argument: the page shown); no wildcards |
@@ -855,6 +857,35 @@ the path is what the line does). With no chooser open it is a notice. Known limi
   named as the page's site.
 - `sig` checks the path with a `stat` on its main thread: a path on a mount that does not
   answer blocks `sig` while it is checked, as it would a shell.
+
+### Questions a page asks
+
+When a page asks you something (`alert`, `confirm`, `prompt`, "leave this page?", the options of
+a `<select>` you opened, a sign-in the site asks for, or the camera, the microphone, your location
+or your screen), `sig` shows it as one question over the page: in the window on a panel at the
+top of the page, in the terminal on rows above the command line. The first line names who asks,
+in `sig`'s own words (`example.com asks`); the page's own text is shown only below it. The
+question has the keyboard: Enter takes the selected answer (with what you typed, if it has a
+line), Escape dismisses it, Up and Down (or Tab and Shift+Tab) move between the answers, and a
+click on an answer takes it. A long list (a `<select>` with more than ten options, `tab.pick`)
+filters as you type. These keys run `prompt.accept`, `prompt.cancel`, `prompt.previous` and
+`prompt.next`, which you can bind in `[keys.location]` (it applies while a question has the
+keyboard).
+
+- Only the page in front, with the keyboard, in a window that has it, can ask. A page in another
+  tab, or one asking while you type in the address line, is answered "cancel" at once and a
+  notice says so.
+- Anything else you do ends the question with its cancelling answer: another command or key
+  binding, a click in the page, another tab, the page navigating. The window losing the keyboard
+  does not: the question waits for you.
+- A page that asks three times within ten seconds (an `alert` loop) gets no more questions until
+  it loads another page, with a notice.
+- A permission question starts on Refuse, so an Enter you meant for the page refuses. Allow and
+  Refuse are remembered as before: a refusal for the site in that tab, a grant for that page.
+- A sign-in asks the user name, then the password, which is never shown (one `•` per character),
+  never logged and kept only until it is handed to the engine.
+- `tab.pick` (`b` in the default keys) asks which tab to show the same way.
+- Dismissing "leave this page?" by any way but Escape leaves the page, as before.
 
 ### The terminal page
 
