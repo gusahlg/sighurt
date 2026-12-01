@@ -342,8 +342,18 @@ crash)
     # A fresh session: a sig that crashed left its tabs to restore.
     rm -f "$session"
     start_sig "$base/$page.html"
-    check "$page: the page finishes in Servo" \
-      "$(sess 90 "url(1)=='$base/$page.html' and seg(1)['engine']=='servo' and (seg(1).get('title') or '').startswith('$want'), (url(1), seg(1).get('title'))")"
+    case $page in
+    timers-gc | interval-gc)
+      # A title alone rewrites no session file, so these two tell the server when they are done.
+      for _ in $(seq 360); do [[ $(served "/done/$page-ok") -ge 1 ]] && break; sleep 0.25; done
+      check "$page: the page finishes in Servo" \
+        "$(answer "$([[ $(served "/done/$page-ok") -ge 1 ]]; echo $?)" "$(grep -o ' GET /done/[a-z-]*' "$out/server.log" | tail -1)")"
+      ;;
+    *)
+      check "$page: the page finishes in Servo" \
+        "$(sess 90 "url(1)=='$base/$page.html' and seg(1)['engine']=='servo' and (seg(1).get('title') or '').startswith('$want'), (url(1), seg(1).get('title'))")"
+      ;;
+    esac
     check "$page: sig is still running" "$(answer "$(kill -0 "$sig_pid" 2>/dev/null; echo $?)" "pid $sig_pid")"
     key -M ctrl q -m ctrl
     wait_sig
