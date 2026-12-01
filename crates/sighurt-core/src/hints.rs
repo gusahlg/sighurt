@@ -25,7 +25,7 @@
 use std::time::Instant;
 
 use sighurt_api::commands::HintAction;
-use sighurt_api::hints::{HintKind, HintTarget, HintTargets};
+use sighurt_api::hints::{HintKind, HintTarget, HintTargets, MAX_HINT_PICTURES};
 use sighurt_api::ids::{DocumentGeneration, RequestId, TabId, ViewId};
 use sighurt_api::input::{
     ButtonState, FocusEvent, InputEvent, InputKind, Key, KeyEvent, KeyboardFocus,
@@ -439,11 +439,16 @@ impl BrowserState {
                 message: message.to_owned(),
             });
         }
-        if truncated {
-            fx.push(Effect::Notice {
-                tab,
-                message: format!("Hints for the first {count} things you can click only."),
-            });
+        let cut = match hints.action {
+            // A finder leaves pictures out without saying so, past the most it reports.
+            HintAction::Image => (truncated || count >= MAX_HINT_PICTURES)
+                .then(|| format!("Hints for the first {count} pictures only.")),
+            _ => {
+                truncated.then(|| format!("Hints for the first {count} things you can click only."))
+            }
+        };
+        if let Some(message) = cut {
+            fx.push(Effect::Notice { tab, message });
         }
         if let (Some(label), Some(at)) = (picked, hints.typed_at) {
             self.hint_picked(label, at, fx);

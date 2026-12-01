@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use sighurt_api::geometry::{LogicalSize, SurfaceRect};
-use sighurt_api::hints::{HintKind, HintTarget, HintTargets, MAX_HINT_TARGETS};
+use sighurt_api::hints::{HintKind, HintTarget, HintTargets, MAX_HINT_PICTURES, MAX_HINT_TARGETS};
 use sighurt_api::semantic::{NodeId, MAX_NODES, MAX_STRING_BYTES};
 
 use crate::extract::TIME_BUDGET_MS;
@@ -38,6 +38,10 @@ fn build(budget_ms: u64) -> String {
         ("__SIGHURT_MAX_NODES__", MAX_NODES.to_string()),
         ("__SIGHURT_MAX_STRING_BYTES__", MAX_STRING_BYTES.to_string()),
         ("__SIGHURT_MAX_HINT_TARGETS__", MAX_HINT_TARGETS.to_string()),
+        (
+            "__SIGHURT_MAX_HINT_PICTURES__",
+            MAX_HINT_PICTURES.to_string(),
+        ),
         ("__SIGHURT_TIME_BUDGET_MS__", budget_ms.to_string()),
         ("__SIGHURT_STATE_KEY__", state_key_literal()),
     ];

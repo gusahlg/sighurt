@@ -25,7 +25,8 @@
  * an absolute http:, https: or data: address within MAX_STRING_BYTES is a target of kind "image"
  * whose "href" is that address, even when the <img> is also a candidate or inside a link (one
  * node may then be two targets, of different kinds). At most 100 are collected, apart from the
- * others, and they come after them, in document order, in what room is left.
+ * others, and they come after them, in document order, in what room is left; pictures left out
+ * do not make the answer truncated.
  *
  * Records are null-prototype objects and the JSON is assembled by hand with the
  * JSON.stringify captured at the start, so a page that pollutes prototypes cannot change it.
@@ -45,7 +46,7 @@
   var HINT_REV_CAP = REV_CAP + MAX_HINT_TARGETS;
   var MAX_FRAME_DEPTH = 8;
   // Pictures are collected apart and come last, so they never take a link's place.
-  var MAX_IMAGES = 100;
+  var MAX_IMAGES = __SIGHURT_MAX_HINT_PICTURES__;
   var MIN_IMAGE_SIDE = 8;
 
   var create = Object.create;
@@ -321,7 +322,6 @@
 
   var targets = [];
   var pics = [];
-  var picsCut = false;
   var truncated = false;
   var stop = false;
 
@@ -372,7 +372,7 @@
     var list = targets;
     if (kind === "image") {
       list = pics;
-      if (pics.length >= MAX_IMAGES) { picsCut = true; return; }
+      if (pics.length >= MAX_IMAGES) return;
     } else if (targets.length >= MAX_HINT_TARGETS) { truncated = true; stop = true; return; }
     var id = idFor(el);
     if (id < 0) { truncated = true; if (kind !== "image") stop = true; return; }
@@ -488,9 +488,10 @@
   } else {
     vw = 0; vh = 0;
   }
-  // Pictures fill what room the other targets leave; what does not fit is a cut answer.
+  // Pictures fill what room the other targets leave. Leaving some out does not make the answer
+  // truncated: that is about what one can click, and the core says by itself that it labelled
+  // only the first pictures when it got as many as it can get.
   var room = MAX_HINT_TARGETS - targets.length;
-  if (picsCut || pics.length > room) truncated = true;
   if (pics.length > room) pics.length = room;
   for (var pi = 0; pi < pics.length; pi++) targets[targets.length] = pics[pi];
   return '{"viewport":[' + num(vw) + "," + num(vh) + '],"truncated":' + (truncated ? "true" : "false") +

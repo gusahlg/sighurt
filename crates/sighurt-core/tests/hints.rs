@@ -1998,6 +1998,31 @@ fn without_pictures_it_is_a_notice() {
     assert!(notice_with(&effects, "No pictures"), "{effects:?}");
 }
 
+/// A finder leaves pictures out without calling its answer truncated: the core says that it
+/// labelled the first ones when it got as many as a finder gives, and `follow` on the same
+/// page says nothing of a cut.
+#[test]
+fn as_many_pictures_as_a_finder_gives_are_said_to_be_the_first() {
+    use sighurt_api::hints::MAX_HINT_PICTURES;
+    let mut many = pictures(MAX_HINT_PICTURES as u64);
+    many.push(target(1000, HintKind::Link, Some("https://l.test/")));
+    let mut h = Harness::start(&["https://a.test/"]);
+    let (_, request) = h.hint("page.hint image");
+    let effects = h.answer_with(request.unwrap(), many.clone());
+    assert!(
+        notice_with(&effects, "first 100 pictures only"),
+        "{effects:?}"
+    );
+    let mut h = Harness::start(&["https://a.test/"]);
+    let (_, request) = h.hint("page.hint");
+    let effects = h.answer_with(request.unwrap(), many);
+    assert!(!notice_with(&effects, "only"), "{effects:?}");
+    let mut h = Harness::start(&["https://a.test/"]);
+    let (_, request) = h.hint("page.hint image");
+    let effects = h.answer_with(request.unwrap(), pictures(3));
+    assert!(!notice_with(&effects, "only"), "{effects:?}");
+}
+
 #[test]
 fn text_mode_says_it_shows_no_pictures() {
     let mut h = Harness::start(&["https://a.test/"]);

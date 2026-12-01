@@ -27,6 +27,11 @@ use crate::semantic::{NodeId, MAX_STRING_BYTES};
 /// order, and the answer says it was [`truncated`](HintTargets::truncated).
 pub const MAX_HINT_TARGETS: usize = 500;
 
+/// Most pictures ([`HintKind::Image`]) a finder puts in one answer, after its other targets and
+/// in what room they leave. Pictures it leaves out do not make the answer `truncated`, which is
+/// about what one can click: an answer with this many pictures may have left some out.
+pub const MAX_HINT_PICTURES: usize = 100;
+
 /// What a target is, which decides what following it does and whether `tab`, `copy` and `image`
 /// take it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
