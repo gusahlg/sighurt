@@ -357,7 +357,21 @@ mod unix {
         }
     }
 
-    /// A pipe, both ends close-on-exec; the write end non-blocking.
+    /// A pipe, both ends close-on-exec and non-blocking. Linux makes them so in the call that
+    /// creates them, so that a program another thread starts meanwhile cannot inherit them.
+    #[cfg(target_os = "linux")]
+    fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+        let mut fds = [0; 2];
+        // SAFETY: `fds` holds two ints, as `pipe2` writes.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: both descriptors are new and nothing else owns them.
+        Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+    }
+
+    /// A pipe, both ends close-on-exec and non-blocking.
+    #[cfg(not(target_os = "linux"))]
     fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
         let mut fds = [0; 2];
         // SAFETY: `fds` holds two ints, as `pipe` writes.
@@ -471,17 +485,16 @@ mod unix {
         }
         (shared.wake)();
         let left = deadline.saturating_duration_since(Instant::now());
+        // The owner's taking it (the state going from 0 to 1) is the answer; the channel only
+        // says so sooner. So a request taken at the deadline is `ok` at once, whether or not
+        // the owner has got as far as saying so.
         match acked.recv_timeout(left) {
             Ok(()) => "ok\n".into(),
             Err(mpsc::RecvTimeoutError::Disconnected) => "no shutting down\n".into(),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // Give up unless the owner took it this instant.
                 match state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire) {
                     Ok(_) => "no busy\n".into(),
-                    Err(_) => match acked.recv_timeout(SERVE_TIME) {
-                        Ok(()) => "ok\n".into(),
-                        Err(_) => "no shutting down\n".into(),
-                    },
+                    Err(_) => "ok\n".into(),
                 }
             }
         }

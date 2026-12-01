@@ -4,12 +4,15 @@
 //! address) and its content type, if it had one, and gives a [`Picture`]. Every picture is
 //! decoded with the `image` crate, under limits: its header must state at most [`MAX_SIDE`]
 //! pixels a side and [`MAX_PIXELS`] in all before anything is decoded, and the decoded picture
-//! may take [`MAX_ALLOC`]. A PNG that decodes passes through unchanged, byte for byte; JPEG,
-//! GIF (its first frame) and WebP are encoded as a PNG, which is abandoned as soon as it would
-//! pass [`MAX_PASTE`](sighurt_api::services::MAX_PASTE) bytes, the bound of every clipboard
-//! picture. Anything else (SVG, AVIF, an HTML error page) fails with a reason that names its
-//! content type. The kind of picture is read from its bytes, never from what the server said
-//! it was.
+//! may take [`MAX_ALLOC`]. A WebP is a container: each picture inside it states a size of its
+//! own, which its decoder allocates for before it compares it with the container's, so each
+//! must be within the container's ([`webp_frames_within`]). A PNG that decodes passes through
+//! unchanged, byte for byte; JPEG, GIF (its first frame) and WebP are encoded as a PNG, which is
+//! refused when it would pass [`MAX_PASTE`](sighurt_api::services::MAX_PASTE) bytes, the bound
+//! of every clipboard picture (the encoder compresses in memory before it writes, so that
+//! bounds what is kept, not the work, which the pixel bound does). Anything else (SVG, AVIF, an
+//! HTML error page) fails with a reason that names its content type. The kind of picture is
+//! read from its bytes, never from what the server said it was.
 //!
 //! The decoders are third-party code fed a page's bytes. A panic of theirs is caught
 //! ([`sighurt_core::guard`]) and is a failure of that picture. Their own working memory is not
@@ -85,6 +88,9 @@ fn convert(body: &[u8], format: ImageFormat) -> Result<(Option<Vec<u8>>, u32, u3
     if width > MAX_SIDE || height > MAX_SIDE || pixels > MAX_PIXELS {
         return Err(format!("too large: {width}×{height} pixels"));
     }
+    if format == ImageFormat::WebP && !webp_frames_within(body, width, height) {
+        return Err("the picture could not be read (a frame larger than the picture)".into());
+    }
     let decoded = reader().decode().map_err(unread)?;
     let (width, height) = (decoded.width(), decoded.height());
     if format == ImageFormat::Png && is_png(body) && body.len() <= MAX_PASTE {
@@ -100,6 +106,46 @@ fn convert(body: &[u8], format: ImageFormat) -> Result<(Option<Vec<u8>>, u32, u3
     }
     written.map_err(|e| format!("the picture could not be made a PNG ({e})"))?;
     Ok((Some(png.bytes), width, height))
+}
+
+/// Whether every picture inside the WebP `body` states a size within `width` by `height`, the
+/// container's own, which is already within the limits. The container is RIFF: chunks of a
+/// four-letter name, a length and that many bytes, padded to an even length; `VP8 ` and `VP8L`
+/// chunks are the pictures (lossy and lossless), and an animation's `ANMF` chunks hold chunks
+/// of their own after 16 bytes. The lossy decoder allocates for the size in its own header
+/// before that is compared with the container's, so a container of 1 × 1 around a header of
+/// 16383 × 16383 would cost 400 MiB. A chunk too short to state a size is left to the decoder,
+/// which fails on it.
+fn webp_frames_within(body: &[u8], width: u32, height: u32) -> bool {
+    fn chunks(mut data: &[u8], width: u32, height: u32) -> bool {
+        while data.len() >= 8 {
+            let length = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
+            let payload = &data[8..data.len().min(8usize.saturating_add(length))];
+            let within = match &data[..4] {
+                // A key frame: 3 bytes of tag, the start code 9D 01 2A, then 14 bits each.
+                b"VP8 " if payload.len() >= 10 => {
+                    let w = u16::from_le_bytes([payload[6], payload[7]]) & 0x3fff;
+                    let h = u16::from_le_bytes([payload[8], payload[9]]) & 0x3fff;
+                    u32::from(w) <= width && u32::from(h) <= height
+                }
+                // The signature 2F, then the width and the height less one, 14 bits each.
+                b"VP8L" if payload.len() >= 5 => {
+                    let bits = u32::from_le_bytes([payload[1], payload[2], payload[3], payload[4]]);
+                    (bits & 0x3fff) < width && ((bits >> 14) & 0x3fff) < height
+                }
+                b"ANMF" if payload.len() > 16 => chunks(&payload[16..], width, height),
+                _ => true,
+            };
+            if !within {
+                return false;
+            }
+            let next = 8usize.saturating_add(length).saturating_add(length & 1);
+            data = &data[data.len().min(next)..];
+        }
+        true
+    }
+    // "RIFF", the file's length, "WEBP", then the chunks.
+    body.len() < 12 || chunks(&body[12..], width, height)
 }
 
 /// A PNG being written, refused as soon as it would pass [`MAX_PASTE`].
@@ -219,6 +265,103 @@ mod tests {
         wide[sof + 7..sof + 9].copy_from_slice(&8000u16.to_be_bytes());
         let error = to_png(wide, Some("image/jpeg")).unwrap_err();
         assert_eq!(error, "too large: 8000×8000 pixels");
+    }
+
+    /// A chunk: its name, its length, its bytes, padded to an even length.
+    fn chunk(name: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut bytes = name.to_vec();
+        bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            bytes.push(0);
+        }
+        bytes
+    }
+
+    /// A WebP container of `chunks`.
+    fn webp(chunks: &[Vec<u8>]) -> Vec<u8> {
+        let body: Vec<u8> = chunks.concat();
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend_from_slice(&(body.len() as u32 + 4).to_le_bytes());
+        bytes.extend_from_slice(b"WEBP");
+        bytes.extend_from_slice(&body);
+        bytes
+    }
+
+    /// The header of a lossy picture of `width` by `height`: a key frame's tag, the start code
+    /// and the size.
+    fn lossy(width: u16, height: u16) -> Vec<u8> {
+        let mut bytes = vec![0x10, 0x02, 0x00, 0x9d, 0x01, 0x2a];
+        bytes.extend_from_slice(&width.to_le_bytes());
+        bytes.extend_from_slice(&height.to_le_bytes());
+        bytes
+    }
+
+    /// The header of a lossless picture of `width` by `height`.
+    fn lossless(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = vec![0x2f];
+        bytes.extend_from_slice(&((width - 1) | (height - 1) << 14).to_le_bytes());
+        bytes
+    }
+
+    /// The extended container's first chunk: a canvas of `width` by `height`.
+    fn canvas(width: u32, height: u32) -> Vec<u8> {
+        let mut payload = vec![0, 0, 0, 0];
+        payload.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+        payload.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+        chunk(b"VP8X", &payload)
+    }
+
+    #[test]
+    fn a_webp_whose_inner_picture_is_larger_than_it_says_is_refused() {
+        // A canvas of 4 × 4 around a lossy picture that says 16383 × 16383: its decoder would
+        // allocate for the latter before comparing them.
+        let huge = webp(&[canvas(4, 4), chunk(b"VP8 ", &lossy(16383, 16383))]);
+        assert!(!webp_frames_within(&huge, 4, 4));
+        assert_eq!(
+            to_png(huge, Some("image/webp")),
+            Err("the picture could not be read (a frame larger than the picture)".into())
+        );
+        // In an animation's frame too, lossy or lossless, and after a chunk of odd length.
+        let mut frame = vec![0; 16];
+        frame.extend_from_slice(&chunk(b"ALPH", &[0; 3]));
+        frame.extend_from_slice(&chunk(b"VP8 ", &lossy(5, 4)));
+        assert!(!webp_frames_within(
+            &webp(&[canvas(4, 4), chunk(b"ANMF", &frame)]),
+            4,
+            4
+        ));
+        let odd = chunk(b"ICCP", &[0; 7]);
+        assert!(!webp_frames_within(
+            &webp(&[canvas(4, 4), odd, chunk(b"VP8L", &lossless(4, 5))]),
+            4,
+            4
+        ));
+        // What fits passes, and so does what is too short to say (the decoder's to fail on).
+        let mut frame = vec![0; 16];
+        frame.extend_from_slice(&chunk(b"VP8 ", &lossy(4, 4)));
+        assert!(webp_frames_within(
+            &webp(&[
+                canvas(4, 4),
+                chunk(b"ANMF", &frame),
+                chunk(b"VP8L", &lossless(4, 4))
+            ]),
+            4,
+            4
+        ));
+        assert!(webp_frames_within(
+            &webp(&[canvas(4, 4), chunk(b"VP8 ", &[0; 4])]),
+            4,
+            4
+        ));
+        // A length that runs past the end, or would overflow, ends the walk.
+        let mut cut = webp(&[canvas(4, 4)]);
+        cut.extend_from_slice(b"VP8 \xff\xff\xff\xff");
+        assert!(webp_frames_within(&cut, 4, 4));
+        // The encoder's own WebP (lossless) is within its size.
+        let real = encoded(ImageFormat::WebP, 17, 9);
+        assert!(webp_frames_within(&real, 17, 9));
+        assert!(!webp_frames_within(&real, 16, 9));
     }
 
     #[test]

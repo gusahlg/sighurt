@@ -91,3 +91,75 @@ Ranked by severity. “Certain” means established from the code; these are not
 | 14, the cookie callback's allocation when WebKit never answers | Open: a `Box` per unanswered request, none seen unanswered. |
 
 The review found the timer rooting itself sound (the fix of the user's crash, decision 166).
+
+## Second pass: the fixes (1 December 2026)
+
+Astra then read the fixes themselves (`git diff 83cce03 583a3dc` of the supervisor, the picture
+copy, the socket and the attachment patch), again without running anything. As it wrote it:
+
+Certain findings, ranked by severity:
+
+1. **P2 — A WebP can bypass the new pixel precheck.** `crates/sighurt-runtime/src/picture.rs:83`, decoding at line 88.
+
+   An extended WebP can declare a small `VP8X` canvas while its embedded `VP8` header declares 16383×16383 pixels. `into_dimensions()` returns the canvas dimensions, so the precheck passes. In the locked `image-webp` 0.2.4, `read_image()` decodes VP8 before comparing dimensions (`image-webp-0.2.4/src/decoder.rs:699`). The VP8 header reader (`image-webp-0.2.4/src/vp8.rs:1200`) first allocates approximately **384 MiB** of pixel planes, even if subsequent compressed data is invalid.
+
+   This is a certain bypass of the pixel-based protection, not an unlimited allocation. Allocation failure can still abort the browser; `guard` cannot catch allocator aborts.
+
+   **Smallest fix:** validate the embedded VP8 dimensions against the canvas and limits before invoking its decoder, including VP8 inside animation frames, or patch the dependency to perform that comparison before allocation.
+
+2. **P2 — The acknowledgement timeout can report failure for an already-claimed request.** `crates/sighurt-runtime/src/remote.rs:307`, `crates/sighurt-runtime/src/remote.rs:481`.
+
+   Concrete interleaving: near the two-second deadline, `take()` changes state from `0` to `1`, then the owner thread is descheduled before `ack.send()`. The connection times out, sees state `1`, and waits another two seconds. The built-in client reaches its three-second deadline and starts another browser. If the owner remains paused, the server also eventually answers `no shutting down`, despite having committed to taking the request. When the owner resumes, it returns and opens that request too.
+
+   **Smallest fix:** make the successful state transition the acknowledgement: when the timeout CAS observes state `1`, answer `ok` immediately. Eliminate the second timed acknowledgement wait. This removes this avoidable duplication race, though transport failure after acceptance remains inherently ambiguous.
+
+3. **P2 — An alarm delivered before entering `waitid` can be ignored for the entire run.** `apps/sighurt-browser/src/supervise.rs:459`, flag consumption at line 473.
+
+   The flag is examined only after `waitid` returns `EINTR`. Suppose the supervisor is descheduled or stopped after arming the timer but before entering `waitid`. At ten seconds, SIGALRM becomes pending; upon resumption its handler sets `ALARM`, then the supervisor enters `waitid`. The browser is still alive and subsequently runs for minutes. When it eventually crashes, `waitid` succeeds, bypassing the flag check, and `outlived` remains false.
+
+   That long run is classified as quick. Repeating this across three runs separated by more than sixty seconds incorrectly triggers the consecutive-quick give-up rule.
+
+   **Smallest correct fix:** make checking notifications and sleeping atomic—for example, blocked SIGALRM/SIGCHLD with synchronous signal waiting and nonblocking child-status checks. Merely adding a flag check immediately before blocking leaves another check-to-sleep race.
+
+4. **P2 — `Capped` does not stop PNG encoding or its output allocation at 16 MiB.** `crates/sighurt-runtime/src/picture.rs:97`.
+
+   `image::PngEncoder` calls `png::Writer::write_image_data()`. In the locked png 0.18.1, that method compresses the entire image into an internal `Vec` (`png-0.18.1/src/encoder.rs:821`) before writing IDAT to `Capped`.
+
+   A permitted JPEG whose resulting PNG exceeds 16 MiB therefore incurs the complete encoding work and oversized compressed allocation before rejection. The returned buffer is capped correctly; the allocation is still bounded indirectly by image dimensions, but the intended early abandonment is absent.
+
+   **Smallest fix:** use the PNG crate’s streaming writer with bounded chunks over `Capped`, preserving the necessary colour-depth and byte-order handling.
+
+5. **P3 — The between-crashes shutdown check races the next fork.** `apps/sighurt-browser/src/supervise.rs:162`, `apps/sighurt-browser/src/supervise.rs:278`.
+
+   After a crash, the loop reads `ASKED_TO_END == false`. SIGTERM then runs before `fork_browser` blocks forwarded signals, setting both `ASKED_TO_END` and `PENDING`. `fork_browser` does not recheck the flag and creates another browser anyway. The child can execute before the parent forwards the pending signal. Usually that signal promptly ends it, but the promised suppression of the new child has already failed.
+
+   **Smallest fix:** move the restart authorization check into the blocked-signal region immediately before the fork, accounting for already-pending ending signals as well.
+
+No certain defect found in fix 4’s attachment change.
+
+Suspicions worth a targeted test:
+
+- **SUSPICION — Pipe descriptor inheritance:** `crates/sighurt-runtime/src/remote.rs:364` creates descriptors before setting `FD_CLOEXEC`. A concurrent fork/exec could inherit them. I have not established an actual competing spawn during listener initialization. Check that startup ordering; Linux `pipe2(O_CLOEXEC | O_NONBLOCK)` removes the gap.
+- **SUSPICION — PNG pass-through validates less than the whole file:** `crates/sighurt-runtime/src/picture.rs:90` returns the original bytes after `image` decodes one PNG frame. Test a valid first APNG frame followed by malformed later frames or trailing chunks against actual clipboard consumers. The single-frame decode does not establish whole-file validity; downstream impact remains unproven.
+
+**Fix 1(a): partially achieves its purpose.** With timely alarm handling, it avoids counting core-dump writing time as browser runtime. The lost-notification race above remains, and a stopped supervisor cannot retrospectively establish the child’s state at the ten-second boundary; its documented conservative fallback can classify a later crash as quick. A stopped child itself counts as alive, appropriately. `running(pid)` executes before reaping, so PID reuse is not a problem. `waitpid` retries EINTR. An alarm arriving after reaping only sets a flag subsequently cleared; it does not inspect a reused PID. Forked children inherit neither the alarm timer nor pending signals, and restore the original SIGALRM disposition.
+
+**Fix 1(b): achieves the normal crash-after-shutdown-request case, with the restart-boundary race above.** The flag persists across crashes and correctly prevents restarting after a received ending signal. A browser that handles that signal by exiting normally still propagates its exit code: `Ended::Exited` wins before the flag is considered. No erroneous restart follows that normal exit. The added handler operations are signal-safe on the stated platforms. The child-name restoration also looks correct.
+
+**Fix 2: substantially improves validation, but incompletely bounds the work.** Unsupported guessed formats are rejected; ordinary decoder unwinds are caught; PNG pass-through requires successful decoding; and the final PNG buffer is capped. The dimension multiplication is safe in `u64`, and `Capped`’s addition cannot overflow from valid slices under these Linux bounds. The WebP inner-dimension bypass and encoder’s internal buffering prevent the stronger resource guarantees.
+
+**Fix 3: fixes path-dependent shutdown and client-side protocol injection, but the acknowledgement deadline remains flawed.** The wake pipe survives socket-path removal or replacement; poll retries EINTR and treats wake-pipe HUP as termination. Silent clients have bounded reads, connection concurrency is capped, and clearing queued requests disconnects their acknowledgements promptly. Clients that never read do not block the accept thread or shutdown join. Address/token validation prevents embedded protocol lines. The claimed two-second acknowledgement bound and reliable failure-versus-acceptance distinction fail in finding 2.
+
+**Fix 4: achieves its stated navigation scope.** The attachment override now applies independently of `parent_info`, before both document creation and the saved content-type read. The current Servo MIME classifier preserves explicit `application/octet-stream` in browsing context, so HTML attachment bodies are not sniffed back into executable HTML in frames.
+
+### Rulings on the second pass (the lead, 1 December 2026)
+
+| Finding | Ruling |
+|---|---|
+| 1, a WebP's inner picture bypasses the pixel check | Fixed: every `VP8 ` and `VP8L` picture inside the container, in animation frames too, must state a size within the container's before anything is decoded (`picture::webp_frames_within`, with a test of the review's case: a canvas of 4 × 4 around a header of 16383 × 16383). |
+| 2, the acknowledgement's deadline can say `no` for a request already taken | Fixed: the owner's taking a request (its state going from 0 to 1) is the answer; a connection that times out and finds it taken answers `ok` at once. |
+| 3, an alarm delivered before `waitid` is entered is not looked at | Narrowed, not closed. A supervisor stopped for ten seconds between two adjacent system calls is what it takes. When the alarm rang without interrupting the wait, the browser now counts as having outlived the 10 s only if it is reaped more than 70 s after its fork (10 s and an allowance of 60 s for a core dump; the longest seen took 11 s), so a browser that then ran for minutes is no longer quick; one that ended sooner still is, which errs towards loading no page. Blocking the signals and waiting for them synchronously, the review's fix, needs `sigtimedwait`, which macOS lacks. |
+| 4, the PNG's bound does not stop the encoder early | Not changed. The encoder compresses the picture in memory before it writes, so the bound is on what is kept; the work and that memory are bounded by the 32 megapixels. The module's documentation now says so. |
+| 5, a wish to end can slip in between the check and the next fork | Fixed: the check is made behind the signal block that the fork is made behind, and counts a signal waiting there (`asked_to_end`, `sigpending`). |
+| Suspicion: the wake pipe's descriptors could be inherited | Fixed on Linux: `pipe2` with `O_CLOEXEC` and `O_NONBLOCK`. Elsewhere the two calls stay. |
+| Suspicion: a PNG that passes through is decoded only as far as its first frame | Open: an animated PNG's later frames are not read; what a clipboard's reader makes of them is its own. |

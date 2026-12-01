@@ -59,6 +59,10 @@ pub const LOOP_WINDOW: Duration = Duration::from_secs(60);
 const LOOP_CRASHES: usize = 3;
 /// A browser that crashed sooner than this after it started was quick: the next loads no page.
 pub const QUICK: Duration = Duration::from_secs(10);
+/// Longer than any core dump of `sig` is known to take (the longest seen took 11 s): when the
+/// alarm rang but was not looked at in time, only a browser reaped later than [`QUICK`] and this
+/// after its fork is known to have outlived [`QUICK`].
+const DUMP_ALLOWANCE: Duration = Duration::from_secs(60);
 /// The signals that ask `sig` to end: a browser that crashes after one is not started again.
 const ENDING: [i32; 4] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
 /// `crashes.log` keeps at most this many records...
@@ -158,14 +162,13 @@ pub fn start(frontend: &'static str, terminal: bool) -> Option<AfterCrash> {
     let mut after: Option<AfterCrash> = None;
     let mut last_signal = libc::SIGSEGV;
     loop {
-        // Asked to end between a crash and now: no new browser.
-        if after.is_some() && ASKED_TO_END.load(Ordering::SeqCst) {
-            die(last_signal);
-        }
         let started = clock.elapsed();
-        let browser = match fork_browser(supervisor, &name, &originals, &alarm) {
+        let forked = Instant::now();
+        let browser = match fork_browser(supervisor, &name, &originals, &alarm, after.is_some()) {
             Fork::Browser => return after,
             Fork::Supervisor(pid) => pid,
+            // Asked to end between a crash and now: no new browser.
+            Fork::AskedToEnd => die(last_signal),
             Fork::Failed(error) if after.is_none() => {
                 restore_dispositions(&originals);
                 eprintln!("sig: running without a crash supervisor: fork failed: {error}");
@@ -180,7 +183,7 @@ pub fn start(frontend: &'static str, terminal: bool) -> Option<AfterCrash> {
         ALARM.store(false, Ordering::SeqCst);
         // SAFETY: plain alarm(2); the handler only sets a flag.
         unsafe { libc::alarm(QUICK.as_secs() as libc::c_uint) };
-        let (ended, outlived) = wait(browser);
+        let (ended, outlived) = wait(browser, forked);
         // SAFETY: as above; cancels an alarm that has not rung.
         unsafe { libc::alarm(0) };
         let now = clock.elapsed();
@@ -252,6 +255,8 @@ pub fn start(frontend: &'static str, terminal: bool) -> Option<AfterCrash> {
 enum Fork {
     Browser,
     Supervisor(libc::pid_t),
+    /// Not forked: this would be a browser after a crash, and `sig` was asked to end.
+    AskedToEnd,
     Failed(io::Error),
 }
 
@@ -259,12 +264,15 @@ enum Fork {
 /// with and its mask, takes back (Linux) the name `sig` was started with, which a browser forked
 /// after a crash would otherwise inherit from the renamed supervisor, asks (Linux) for SIGTERM
 /// when the supervisor dies, and is the browser; the parent publishes the child's pid, gives it
-/// a signal that came while none ran, and unblocks.
+/// a signal that came while none ran, and unblocks. After a crash (`restart`) nothing is forked
+/// when `sig` was asked to end: that is looked at here, behind the block, so that no such signal
+/// slips in between the look and the fork.
 fn fork_browser(
     supervisor: libc::pid_t,
     name: &Name,
     originals: &[libc::sigaction],
     alarm: &libc::sigaction,
+    restart: bool,
 ) -> Fork {
     // SAFETY: plain sigset and sigprocmask calls on local sets, before any thread exists; fork in
     // a single-threaded process.
@@ -276,6 +284,10 @@ fn fork_browser(
             libc::sigaddset(&mut block, signal);
         }
         libc::sigprocmask(libc::SIG_BLOCK, &block, &mut old);
+        if restart && asked_to_end() {
+            libc::sigprocmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+            return Fork::AskedToEnd;
+        }
         match libc::fork() {
             -1 => {
                 let error = io::Error::last_os_error();
@@ -311,6 +323,22 @@ fn fork_browser(
                 Fork::Supervisor(pid)
             }
         }
+    }
+}
+
+/// Whether a signal of [`ENDING`] has come, or is waiting while they are blocked.
+fn asked_to_end() -> bool {
+    if ASKED_TO_END.load(Ordering::SeqCst) {
+        return true;
+    }
+    // SAFETY: plain sigset calls on a local set.
+    unsafe {
+        let mut waiting: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut waiting);
+        libc::sigpending(&mut waiting) == 0
+            && ENDING
+                .iter()
+                .any(|&signal| libc::sigismember(&waiting, signal) == 1)
     }
 }
 
@@ -445,13 +473,17 @@ fn running(browser: libc::pid_t) -> bool {
     true
 }
 
-/// Waits for the browser to end; says also whether it outlived [`QUICK`]: whether it was still
-/// running when the alarm set at its fork rang (`false` when it had ended, or was dying, and
-/// when the alarm could not be looked at in time, which errs towards loading no page). It is
+/// Waits for the browser, forked at `forked`, to end; says also whether it outlived [`QUICK`]:
+/// whether it was still running when the alarm set at its fork rang (`false` when it had ended,
+/// or was dying). The alarm is looked at when it interrupts the wait. One that rang between two
+/// calls (the supervisor was stopped just then) interrupts nothing: the browser is then known to
+/// have outlived [`QUICK`] only when it is reaped later than [`QUICK`] and [`DUMP_ALLOWANCE`]
+/// after its fork, and otherwise counts as quick, which errs towards loading no page. It is
 /// first waited for without being reaped, so its pid stays taken until the handlers have
 /// stopped forwarding to it.
-fn wait(browser: libc::pid_t) -> (Ended, bool) {
+fn wait(browser: libc::pid_t, forked: Instant) -> (Ended, bool) {
     let mut outlived = false;
+    let mut looked = false;
     loop {
         // SAFETY: a zeroed siginfo_t is a valid out value.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -470,9 +502,13 @@ fn wait(browser: libc::pid_t) -> (Ended, bool) {
         if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             break;
         }
-        if ALARM.swap(false, Ordering::SeqCst) {
+        if ALARM.swap(false, Ordering::SeqCst) && !looked {
             outlived = running(browser);
+            looked = true;
         }
+    }
+    if !looked && ALARM.swap(false, Ordering::SeqCst) {
+        outlived = forked.elapsed() >= QUICK + DUMP_ALLOWANCE;
     }
     BROWSER.store(0, Ordering::SeqCst);
     loop {
