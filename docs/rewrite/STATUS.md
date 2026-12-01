@@ -5345,7 +5345,7 @@ Newest last. Each entry says what was decided and why.
     `tests/tui.rs` `supervised_*` on louise-pc, 6 of 6 after commit 56110af (the first run
     failed 2 of 6; that commit moves the supervisor's termios to rustix, as the terminal
     frontend does, because the C library's round trip changed the pty's speeds, and makes the
-    loop test wait for the session's first save). on the tree before the fix `headless.sh`
+    loop test wait for the session's first save). On the tree before the fix `headless.sh`
     passed 420 checks and failed 7, all seven in the supervisor scenario (the verification of 1
     December), and the scenario has been bounded since; its run on the finished tree is part of
     the final verification, not cited here. *Left for later*: Windows has no supervisor, and on
