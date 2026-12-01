@@ -427,33 +427,6 @@ pub fn scroll_delta(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scroll_deltas() {
-        let lines = |n| ScrollAmount::Lines(NonZeroU16::new(n).unwrap());
-        let area = (800, 600);
-        assert_eq!(
-            scroll_delta(ScrollDirection::Down, lines(3), area),
-            ScrollDelta::Wheel { x: 0, y: 120 }
-        );
-        assert_eq!(
-            scroll_delta(ScrollDirection::Left, lines(1), area),
-            ScrollDelta::Wheel { x: -40, y: 0 }
-        );
-        assert_eq!(
-            scroll_delta(ScrollDirection::Up, ScrollAmount::Half, area),
-            ScrollDelta::Pixels { x: 0.0, y: -300.0 }
-        );
-        assert_eq!(
-            scroll_delta(ScrollDirection::Right, ScrollAmount::Page, area),
-            ScrollDelta::Pixels { x: 800.0, y: 0.0 }
-        );
-    }
-}
-
 /// What `page.save` downloads for a committed address, and the name it proposes (`None`: the
 /// response names it): an http or https address with a host is fetched, a `data:` address is its
 /// decoded bytes; any other (`file:`, `sig:`, `about:`, `blob:`, ...) is not saved.
@@ -565,4 +538,31 @@ fn base64_decode(text: &[u8]) -> Option<Vec<u8>> {
     }
     // A lone leftover sextet is no byte; padding may only complete a group.
     (bits < 6 && padding <= 2).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scroll_deltas() {
+        let lines = |n| ScrollAmount::Lines(NonZeroU16::new(n).unwrap());
+        let area = (800, 600);
+        assert_eq!(
+            scroll_delta(ScrollDirection::Down, lines(3), area),
+            ScrollDelta::Wheel { x: 0, y: 120 }
+        );
+        assert_eq!(
+            scroll_delta(ScrollDirection::Left, lines(1), area),
+            ScrollDelta::Wheel { x: -40, y: 0 }
+        );
+        assert_eq!(
+            scroll_delta(ScrollDirection::Up, ScrollAmount::Half, area),
+            ScrollDelta::Pixels { x: 0.0, y: -300.0 }
+        );
+        assert_eq!(
+            scroll_delta(ScrollDirection::Right, ScrollAmount::Page, area),
+            ScrollDelta::Pixels { x: 800.0, y: 0.0 }
+        );
+    }
 }

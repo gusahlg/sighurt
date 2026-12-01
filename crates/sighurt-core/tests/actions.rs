@@ -67,7 +67,7 @@ impl Harness {
         };
         let env = Environment {
             engines: [
-                ("web".into(), web.clone()),
+                ("web".into(), web),
                 ("servo".into(), web),
                 ("plain".into(), plain),
             ]
