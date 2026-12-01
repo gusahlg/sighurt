@@ -183,8 +183,12 @@ if [[ ${1:-} != --inside ]]; then
     # wgpu presents through Vulkan swapchains, which only a GPU compositor composites.
     sway=()
     [[ $scenario == renderers || $scenario == labels ]] && sway=(--renderer gles2)
-    tools/heavy tools/headless-sway "${sway[@]}" -- "$0" --inside "$out/$scenario" "$scenario"
-    failed=$((failed + $?))
+    # A scenario still running after 30 minutes is stuck (the keyboard it types with lasts an
+    # hour): it is ended, so that it does not hold the machine's lock.
+    tools/heavy tools/headless-sway "${sway[@]}" -- timeout -k 10 1800 "$0" --inside "$out/$scenario" "$scenario"
+    code=$?
+    [[ $code == 124 || $code == 137 ]] && echo "FAIL $scenario: still running after 30 minutes, ended"
+    failed=$((failed + code))
   done
   echo "headless.sh: $failed failed check(s); screenshots and logs in $out"
   exit $failed
