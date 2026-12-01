@@ -13,7 +13,7 @@ use std::time::Duration;
 use sighurt_api::geometry::{BufferPoint, Metrics, SurfacePoint};
 use sighurt_api::present::Frame;
 
-use crate::{many_rect, Page, HINTS_PAGE, MANY_COUNT};
+use crate::{many_rect, Page, HINTS_PAGE, MANY_COUNT, PICTURE_LINK_RECT, PICTURE_RECT};
 
 /// What one frame shows.
 pub(crate) struct Scene {
@@ -103,6 +103,7 @@ pub(crate) fn paint(frame: Frame<'_>, scene: &Scene, metrics: Metrics) {
         (Page::Slow, false) => bands(&mut canvas, &SLOW),
         (Page::Hints, false) => hints(&mut canvas),
         (Page::HintsMany, false) => hints_many(&mut canvas),
+        (Page::Picture, false) => picture(&mut canvas),
         (Page::Crash | Page::OpenSig | Page::CopyImage, false) => {
             stripes(&mut canvas, rgb(0x1c1917), rgb(0x292524))
         }
@@ -241,6 +242,14 @@ fn hints_many(canvas: &mut Canvas<'_>) {
         };
         fill(canvas, many_rect(n), colour);
     }
+}
+
+/// `demo:picture`: a picture and a link on a dark ground.
+fn picture(canvas: &mut Canvas<'_>) {
+    let ground = rgb(0x18181b).repeat(canvas.width);
+    canvas.rows(0, canvas.height, &ground);
+    fill(canvas, PICTURE_RECT, rgb(0xdc2850));
+    fill(canvas, PICTURE_LINK_RECT, rgb(0x3b82f6));
 }
 
 /// Fills `r`, in logical pixels from the top-left of the page, with `color`.

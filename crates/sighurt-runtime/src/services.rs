@@ -46,6 +46,15 @@
 //! (the session does that, and at quit too); the empty file a transfer's engine left is removed
 //! when it ends, and by [`Services::shutdown`], never a file with content.
 //!
+//! A picture copy (`page.hint image`, [`Services::copy_picture`]) is a fetch whose destination
+//! is the clipboard: the same fetch as a download ([`fetch`]: redirects by hand, the engine's
+//! cookies asked per hop, no `Referer`), read into memory instead of a file, at most
+//! [`MAX_PASTE`] bytes; a `data:` address is decoded locally. [`crate::picture::to_png`] makes
+//! a PNG of it on the same thread. The owner loop takes it back ([`Services::pictures_done`]),
+//! writes the clipboard where the frontend is ([`Services::write_picture`]; a terminal hands
+//! the PNG to `wl-copy` on another thread) and says what became of it. At most
+//! [`MAX_PICTURES`] run at once. Nothing logs the address, a cookie or the bytes.
+//!
 //! Work that takes time runs off the owner thread (downloads on threads of their own, at most
 //! [`MAX_DOWNLOADS`] at once, past which a download fails with a notice; clipboard reads however
 //! the frontend carries them out) and reports back with its `RequestId` through a channel that
@@ -80,6 +89,7 @@ use sighurt_api::services::{
 };
 
 use crate::paste;
+use crate::picture::{self, Picture};
 
 /// The clipboard, as the frontend's platform provides it.
 ///
@@ -132,6 +142,34 @@ const MAX_REDIRECTS: usize = 10;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long quitting waits for cancelled downloads to delete their files.
 const CANCEL_GRACE: Duration = Duration::from_millis(500);
+
+/// Most picture copies under way at once.
+pub const MAX_PICTURES: usize = 2;
+
+/// What a picture copy's thread reports.
+#[derive(Debug)]
+pub enum PictureEvent {
+    /// The PNG is made; the clipboard has not been written.
+    Ready(Picture),
+    /// The clipboard has the picture (the terminal's `wl-copy` finished).
+    Copied {
+        /// Its width in pixels.
+        width: u32,
+        /// Its height in pixels.
+        height: u32,
+    },
+    /// It failed; says why, in a few words.
+    Failed(String),
+}
+
+/// What a picture copy's thread reports, with the request it is for.
+type PictureReport = (RequestId, PictureEvent);
+
+/// A picture copy under way.
+struct PictureJob {
+    cancel: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
 
 /// Something a service thread finished or reports.
 pub enum Completion {
@@ -243,6 +281,10 @@ pub struct Services {
     stopping: Vec<JoinHandle<()>>,
     /// The clipboard program a paste asks when the frontend can't tell what is offered.
     pub(crate) program: Box<dyn Fn() -> Option<PathBuf>>,
+    /// The picture copies under way, by request.
+    pictures: HashMap<RequestId, PictureJob>,
+    /// What picture copies reported.
+    picture_events: (Sender<PictureReport>, Receiver<PictureReport>),
     /// The program that puts a picture on the system clipboard for a frontend that writes text
     /// only (`wl-copy`).
     pub(crate) copy_program: Box<dyn Fn() -> Option<PathBuf>>,
@@ -266,6 +308,8 @@ impl Services {
             jobs: HashMap::new(),
             found: mpsc::channel(),
             stopping: Vec::new(),
+            pictures: HashMap::new(),
+            picture_events: mpsc::channel(),
             program: Box::new(|| paste::program(&std::env::vars_os().collect::<Vec<_>>())),
             copy_program: Box::new(|| {
                 paste::copy_program(&std::env::vars_os().collect::<Vec<_>>())
@@ -374,6 +418,97 @@ impl Services {
                 "a file chooser is answered with file.choose".into(),
             ))),
             Service::Permission(_) | Service::Page(_) => Some(Err(ServiceError::Unsupported)),
+        }
+    }
+
+    /// Starts copying the picture at `url` (`http:`, `https:` or `data:`) for `request`, with
+    /// `cookies` (the engine's), on a thread of its own. `Err` says why not (too many under
+    /// way, no thread); the outcome is [`PictureEvent::Ready`] or [`PictureEvent::Failed`] from
+    /// [`Services::pictures_done`].
+    pub fn copy_picture(
+        &mut self,
+        request: RequestId,
+        url: String,
+        cookies: Option<Arc<dyn CookieJar>>,
+    ) -> Result<(), String> {
+        if self.pictures.len() >= MAX_PICTURES {
+            return Err("a picture is being copied already".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancel);
+        let (events, report) = (self.picture_events.0.clone(), self.reporter());
+        let thread = std::thread::Builder::new()
+            .name("sighurt-picture".into())
+            .spawn(move || {
+                let event = match read_picture(&url, &stop, cookies.as_deref(), &report) {
+                    Ok(picture) => PictureEvent::Ready(picture),
+                    Err(why) => PictureEvent::Failed(why),
+                };
+                if events.send((request, event)).is_ok() {
+                    (report.wake)();
+                }
+            })
+            .map_err(|e| format!("no thread to fetch it ({e})"))?;
+        self.pictures.insert(request, PictureJob { cancel, thread });
+        Ok(())
+    }
+
+    /// What picture copies reported since the last call, at most `max`.
+    pub fn pictures_done(&mut self, max: usize) -> Vec<(RequestId, PictureEvent)> {
+        self.picture_events.1.try_iter().take(max).collect()
+    }
+
+    /// Puts `picture` on the clipboard for `request`, which `pictures_done` reported ready.
+    /// `Some` is the outcome now (a frontend that can tell what is offered, the window, writes
+    /// at once); `None` means the outcome comes later as [`PictureEvent::Copied`] or
+    /// [`PictureEvent::Failed`] (a terminal gives the PNG to `wl-copy` on a thread). Either way
+    /// the copy is over once the outcome is known: call [`Services::picture_ended`].
+    pub fn write_picture(
+        &mut self,
+        clipboard: &mut impl Clipboard,
+        request: RequestId,
+        picture: Picture,
+    ) -> Option<PictureEvent> {
+        let Picture { png, width, height } = picture;
+        if clipboard.offered(Selection::Clipboard).is_some() {
+            let item = ClipboardData {
+                mime_type: "image/png".into(),
+                data: png,
+            };
+            return Some(match clipboard.write(Selection::Clipboard, vec![item]) {
+                Ok(()) => PictureEvent::Copied { width, height },
+                Err(e) => PictureEvent::Failed(format!("the clipboard refused it ({e})")),
+            });
+        }
+        let Some(program) = (self.copy_program)() else {
+            return Some(PictureEvent::Failed(
+                "no clipboard for pictures here: a terminal needs a Wayland session with wl-copy"
+                    .into(),
+            ));
+        };
+        let (events, wake) = (self.picture_events.0.clone(), Arc::clone(&self.wake));
+        let spawned = std::thread::Builder::new()
+            .name("sighurt-picture-copy".into())
+            .spawn(move || {
+                let event = match paste::program_copy(&program, Selection::Clipboard, &png) {
+                    Ok(()) => PictureEvent::Copied { width, height },
+                    Err(why) => PictureEvent::Failed(why),
+                };
+                if events.send((request, event)).is_ok() {
+                    wake();
+                }
+            });
+        match spawned {
+            Ok(_) => None,
+            Err(e) => Some(PictureEvent::Failed(format!("no thread to copy it ({e})"))),
+        }
+    }
+
+    /// The copy for `request` is over: its fetch thread is joined. Does nothing for one that
+    /// is not under way.
+    pub fn picture_ended(&mut self, request: RequestId) {
+        if let Some(job) = self.pictures.remove(&request) {
+            let _ = job.thread.join();
         }
     }
 
@@ -991,6 +1126,10 @@ impl Services {
     pub fn shutdown(mut self) {
         self.cancel_downloads();
         let mut threads = std::mem::take(&mut self.stopping);
+        for (_, job) in self.pictures.drain() {
+            job.cancel.store(true, Ordering::Relaxed);
+            threads.push(job.thread);
+        }
         for (_, paste) in self.pastes.drain() {
             if let Phase::Thread { cancel, thread, .. } = paste.phase {
                 cancel.store(true, Ordering::Relaxed);
@@ -1313,6 +1452,65 @@ fn save(source: DownloadSource, dir: &Path, control: &Control<'_>) -> Result<Pat
             Err(e.to_string())
         }
     }
+}
+
+/// The picture at `url` as a PNG, fetched like a download but into memory: at most [`MAX_PASTE`]
+/// bytes of body. `cancel` stops it between reads and hops.
+fn read_picture(
+    url: &str,
+    cancel: &AtomicBool,
+    cookies: Option<&dyn CookieJar>,
+    report: &Reporter,
+) -> Result<Picture, String> {
+    if url
+        .get(..5)
+        .is_some_and(|h| h.eq_ignore_ascii_case("data:"))
+    {
+        let (mime, bytes) =
+            sighurt_core::actions::decode_data(url).ok_or("its data: address is not valid")?;
+        return picture::to_png(bytes, Some(&mime));
+    }
+    let name = Mutex::new(String::new());
+    let partial = Mutex::new(None);
+    let control = Control {
+        cancel,
+        partial: &partial,
+        report,
+        cookies,
+        name: &name,
+        fixed: true,
+    };
+    let (response, _) = fetch(url, &control)?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status().as_u16()));
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .map(|value| header_text(value.as_bytes()));
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_PASTE as u64)
+    {
+        return Err("too large: over 16 MiB".into());
+    }
+    let mut body = Vec::new();
+    let mut reader = response.take(MAX_PASTE as u64 + 1);
+    let mut buf = vec![0; 64 * 1024];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&buf[..n]);
+    }
+    if body.len() > MAX_PASTE {
+        return Err("too large: over 16 MiB".into());
+    }
+    picture::to_png(body, content_type.as_deref())
 }
 
 /// Fetches `url` with the cookies of `control`'s jar, following redirects by hand: at most
@@ -2226,6 +2424,161 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
+    /// Serves `handler`'s whole responses (bytes) forever on a local port.
+    fn serve_bytes(
+        handler: impl Fn(&str) -> Vec<u8> + Send + 'static,
+    ) -> (String, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let (requests, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut head = String::new();
+                let mut reader = io::BufReader::new(&stream);
+                while reader.read_line(&mut head).unwrap_or(0) > 2 {}
+                let response = handler(&head);
+                let _ = requests.send(head);
+                let _ = stream.write_all(&response);
+            }
+        });
+        (address, received)
+    }
+
+    fn with_body(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn picture_of(url: &str, cookies: Option<&dyn CookieJar>) -> Result<Picture, String> {
+        let (sender, _receiver) = mpsc::channel();
+        let report = Reporter {
+            sender,
+            wake: Arc::new(|| {}),
+            progress: Arc::default(),
+        };
+        read_picture(url, &AtomicBool::new(false), cookies, &report)
+    }
+
+    fn tiny(format: image::ImageFormat) -> Vec<u8> {
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(6, 4, |x, y| {
+            image::Rgb([x as u8 * 30, y as u8 * 40, 99])
+        }));
+        let mut out = Vec::new();
+        image
+            .write_to(&mut io::Cursor::new(&mut out), format)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_picture_is_fetched_with_the_cookie_through_a_redirect_and_a_png_passes_through() {
+        let png = tiny(image::ImageFormat::Png);
+        let body = png.clone();
+        let (address, requests) = serve_bytes(move |head| match head.split(' ').nth(1).unwrap() {
+            "/start" => redirect("302 Found", "/p.png").into_bytes(),
+            _ if head.to_ascii_lowercase().contains("cookie: sid=1") => {
+                with_body("200 OK", "image/png", &body)
+            }
+            _ => with_body("403 Forbidden", "text/plain", b"no"),
+        });
+        let jar = Jar::new(&address);
+        let picture = picture_of(&format!("{address}/start"), Some(&*jar)).unwrap();
+        assert_eq!(picture.png, png);
+        assert_eq!((picture.width, picture.height), (6, 4));
+        let head = requests.recv().unwrap().to_ascii_lowercase();
+        assert!(!head.contains("referer"));
+        assert_eq!(
+            *jar.asked.lock().unwrap(),
+            [
+                (format!("{address}/start"), true),
+                (format!("{address}/p.png"), true)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_jpeg_over_http_becomes_a_png() {
+        let jpeg = tiny(image::ImageFormat::Jpeg);
+        let (address, _requests) = serve_bytes(move |_| with_body("200 OK", "image/jpeg", &jpeg));
+        let picture = picture_of(&format!("{address}/p.jpg"), None).unwrap();
+        assert!(sighurt_core::permissions::is_png(&picture.png));
+        assert_eq!((picture.width, picture.height), (6, 4));
+    }
+
+    #[test]
+    fn a_picture_that_is_refused_too_large_or_not_a_picture_fails_with_its_reason() {
+        let (address, _requests) = serve_bytes(|head| match head.split(' ').nth(1).unwrap() {
+            "/403" => with_body("403 Forbidden", "text/html", b"<p>no</p>"),
+            "/svg" => with_body("200 OK", "image/svg+xml", b"<svg xmlns='x'/>"),
+            "/big" => with_body("200 OK", "image/png", &vec![0; MAX_PASTE + 1]),
+            _ => with_body("404 Not Found", "text/plain", b""),
+        });
+        assert_eq!(
+            picture_of(&format!("{address}/403"), None).unwrap_err(),
+            "HTTP 403"
+        );
+        assert_eq!(
+            picture_of(&format!("{address}/svg"), None).unwrap_err(),
+            "not a picture sig can copy (image/svg+xml)"
+        );
+        assert!(picture_of(&format!("{address}/big"), None)
+            .unwrap_err()
+            .starts_with("too large"));
+    }
+
+    #[test]
+    fn a_body_without_a_length_is_cut_at_the_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut head = String::new();
+                let mut reader = io::BufReader::new(&stream);
+                while reader.read_line(&mut head).unwrap_or(0) > 2 {}
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                let chunk = vec![0u8; 1 << 20];
+                for _ in 0..(MAX_PASTE >> 20) + 2 {
+                    if stream.write_all(&chunk).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        let error = picture_of(&format!("{address}/endless"), None).unwrap_err();
+        assert!(error.starts_with("too large"), "{error}");
+    }
+
+    #[test]
+    fn a_data_address_is_decoded_locally() {
+        let png = tiny(image::ImageFormat::Png);
+        let mut url = String::from("data:image/png;base64,");
+        let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for chunk in png.chunks(3) {
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    url.push(table[(n >> (18 - 6 * i) & 63) as usize] as char);
+                } else {
+                    url.push('=');
+                }
+            }
+        }
+        let picture = picture_of(&url, None).unwrap();
+        assert_eq!(picture.png, png);
+        assert!(picture_of("data:text/plain,hello", None)
+            .unwrap_err()
+            .contains("text/plain"));
+    }
+
     #[test]
     fn a_header_sent_raw_is_read_as_utf8_or_latin1() {
         let name = |value: &[u8]| content_disposition_name(&header_text(value));
@@ -2796,6 +3149,114 @@ mod paste_tests {
             std::fs::read_to_string(&args).unwrap().trim(),
             "--type image/png"
         );
+    }
+
+    /// A server that accepts and never answers.
+    fn serve_hold() -> (String, std::sync::mpsc::Sender<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            while let Ok((stream, _)) = listener.accept() {
+                open.push(stream);
+                if held.try_recv().is_ok() {
+                    return;
+                }
+            }
+        });
+        (address, release)
+    }
+
+    fn a_picture() -> Picture {
+        Picture {
+            png: b"\x89PNG fake".to_vec(),
+            width: 7,
+            height: 5,
+        }
+    }
+
+    #[test]
+    fn a_copied_picture_is_one_png_item_in_a_window() {
+        let mut services = services(None);
+        services.copy_program = Box::new(|| panic!("a window needs no program"));
+        let mut clipboard = window(&[]);
+        let outcome = services.write_picture(&mut clipboard, RequestId::next(), a_picture());
+        assert!(matches!(
+            outcome,
+            Some(PictureEvent::Copied {
+                width: 7,
+                height: 5
+            })
+        ));
+        let [(Selection::Clipboard, items)] = &clipboard.written[..] else {
+            panic!("{:?}", clipboard.written)
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].mime_type, "image/png");
+        assert_eq!(items[0].data, b"\x89PNG fake");
+    }
+
+    #[test]
+    fn a_terminal_copies_the_picture_through_wl_copy_and_reports_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let copy = program(dir.path(), &format!("cat > {}", out.display()));
+        let mut services = services(None);
+        services.copy_program = Box::new(move || Some(copy.clone()));
+        let mut clipboard = Fake::default();
+        let request = RequestId::next();
+        assert!(services
+            .write_picture(&mut clipboard, request, a_picture())
+            .is_none());
+        let until = Instant::now() + Duration::from_secs(5);
+        let done = loop {
+            let done = services.pictures_done(8);
+            if !done.is_empty() || Instant::now() >= until {
+                break done;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let [(
+            got,
+            PictureEvent::Copied {
+                width: 7,
+                height: 5,
+            },
+        )] = &done[..]
+        else {
+            panic!("{done:?}")
+        };
+        assert_eq!(*got, request);
+        assert!(clipboard.written.is_empty());
+        assert_eq!(std::fs::read(&out).unwrap(), b"\x89PNG fake");
+    }
+
+    #[test]
+    fn a_terminal_without_wl_copy_says_pictures_have_no_clipboard() {
+        let mut services = services(None);
+        services.copy_program = Box::new(|| None);
+        let mut clipboard = Fake::default();
+        let outcome = services.write_picture(&mut clipboard, RequestId::next(), a_picture());
+        let Some(PictureEvent::Failed(why)) = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert!(why.contains("no clipboard for pictures"), "{why}");
+        assert!(clipboard.written.is_empty());
+    }
+
+    #[test]
+    fn at_most_two_picture_copies_run() {
+        let (address, _requests) = serve_hold();
+        let mut services = services(None);
+        for _ in 0..MAX_PICTURES {
+            services
+                .copy_picture(RequestId::next(), format!("{address}/slow"), None)
+                .unwrap();
+        }
+        let refused = services.copy_picture(RequestId::next(), format!("{address}/slow"), None);
+        assert!(refused.is_err());
+        services.shutdown();
     }
 
     #[test]

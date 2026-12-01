@@ -71,7 +71,8 @@ fn type_err(path: &str, expected: &'static str) -> ParseError {
 /// The script's rectangles are CSS pixels of the top-level viewport it reports; each is scaled
 /// by `view / viewport` (so page zoom and the display scale need not be known), rounded outward
 /// to whole logical pixels and cut to `0..view.width` by `0..view.height`. A target with
-/// nothing left, a repeated id (the first stays), an unknown kind, a bad id or a bad rectangle
+/// nothing left, a repeated id (the first stays; a picture and another kind of target of one
+/// node are both kept), a picture without an address, an unknown kind, a bad id or a bad rectangle
 /// is dropped; an `href` that is not a string or is over [`MAX_STRING_BYTES`] leaves the
 /// target without one. It stops at [`MAX_HINT_TARGETS`] and says `truncated`. A viewport that
 /// is not positive and finite, input over [`max_hints_input_bytes`], or JSON of the wrong shape
@@ -120,7 +121,8 @@ pub fn parse_hints(json: &str, view: LogicalSize) -> Result<HintTargets, ParseEr
             truncated = true;
             break;
         }
-        if seen.insert(target.node) {
+        // A node may be a picture and something else; the actions take each kind apart.
+        if seen.insert((target.node, target.kind == HintKind::Image)) {
             out.push(target);
         }
     }
@@ -142,6 +144,7 @@ fn one_target(item: &serde_json::Value, sx: f64, sy: f64, view: LogicalSize) -> 
         "button" => HintKind::Button,
         "field" => HintKind::Field,
         "other" => HintKind::Other,
+        "image" => HintKind::Image,
         _ => return None,
     };
     let rect = obj.get("rect")?.as_array().filter(|a| a.len() == 4)?;
@@ -163,6 +166,10 @@ fn one_target(item: &serde_json::Value, sx: f64, sy: f64, view: LogicalSize) -> 
         .and_then(|v| v.as_str())
         .filter(|s| s.len() <= MAX_STRING_BYTES)
         .map(str::to_owned);
+    // A picture is its address.
+    if kind == HintKind::Image && href.is_none() {
+        return None;
+    }
     Some(HintTarget {
         node: NodeId(id),
         rect: SurfaceRect {

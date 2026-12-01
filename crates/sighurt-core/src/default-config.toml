@@ -309,7 +309,7 @@ ctrl-wheel-down = "page.zoom-out"
 # page.zoom-reset, page.send-key <key>, page.copy, page.paste, page.scroll up|down|left|right [n|half|page],
 # page.scroll top|bottom, page.open-clipboard,
 # page.find [text], page.find-next, page.find-previous, page.find-stop,
-# page.hint [follow|tab|copy], page.exit-fullscreen, clipboard.copy <text>, file.choose <path>, location.focus [text],
+# page.hint [follow|tab|copy|image], page.exit-fullscreen, clipboard.copy <text>, file.choose <path>, location.focus [text],
 # input.mode <name>, history.clear, download.cancel, page.save,
 # browser.home, browser.fullscreen, browser.quit, site.forget [host], the chrome's own,
 # chrome.<action>, and the ones [commands] below defines, such as help. Tabs count from 1.

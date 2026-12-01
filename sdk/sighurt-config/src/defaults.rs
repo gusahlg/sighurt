@@ -151,7 +151,8 @@ pub fn experience() -> Experience {
     keys.normal()
         .bind("f", "page.hint")
         .bind("F", "page.hint tab")
-        .bind("y l", "page.hint copy");
+        .bind("y l", "page.hint copy")
+        .bind("y i", "page.hint image");
 
     keys.mode("insert").bind(
         "escape",

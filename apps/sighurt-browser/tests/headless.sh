@@ -107,7 +107,8 @@
 #               the clipboard (wl-paste); f and the field's label (h) leaves the mode NORMAL; a
 #               click, the wheel, alt-2 (which still selects the tab) and a resize each end it;
 #               a page with nothing to click, and demo://hints-many
-#               (cut at 500), each give a notice; with hints off no `hints` target exists and an
+#               (cut at 500), each give a notice; y i and a on demo://picture put its picture on
+#               the clipboard as image/png, byte for byte (wl-paste), with a notice; with hints off no `hints` target exists and an
 #               animating page repaints no chrome
 #   supervisor  sig with its crash supervisor (SIG_NO_RESTART unset, core dumps off): two
 #               processes, named sig-supervisor and as sig was started; SIGUSR1 to the
@@ -1192,6 +1193,37 @@ PY
     check "[$chrome] f on 2000 links shows labels and a notice for the cut answer" \
       "$(until_diag 8 "$hints_up and d['status']=='notice'")" "$(diag "d['status'], $hints_up")"
     shot ${p}08-many 0.5
+    key -k Escape
+    check "[$chrome] Escape ends it" "$(until_diag 5 "not ($hints_up)")" "$(diag "[x['role'] for x in t]")"
+
+    step "demo://picture: y, i and a put the picture on the clipboard as a PNG"
+    key ':'
+    key 'page.open demo://picture'
+    key -k Return
+    sleep 1.5
+    quiet >/dev/null
+    python3 - "$out/$chrome-picture.png" <<'PY'
+import base64, sys
+url = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAAGUlEQVR42mO4o6GhEXAHk2TAKgokGeigAwCVlTwBTYDvkQAAAABJRU5ErkJggg=="
+open(sys.argv[1], "wb").write(base64.b64decode(url))
+PY
+    wl-copy sentinel
+    sleep 0.3
+    key y
+    key i
+    check "[$chrome] y i shows the labels of the pictures" "$(until_diag 5 "$hints_up")" "hints target"
+    key a
+    check "[$chrome] the pick ended hint mode and said what became of the copy" \
+      "$(until_diag 8 "d['status']=='notice' and not ($hints_up)")" "$(diag "d['status'], $hints_up")"
+    sleep 0.5
+    types=$(timeout 3 wl-paste --list-types 2>&1)
+    check "[$chrome] the clipboard offers image/png" "$([[ $types == *image/png* ]]; echo $?)" "types: $types"
+    timeout 3 wl-paste --type image/png > "$out/$chrome-clip.png" 2>/dev/null
+    check "[$chrome] and it is the page's PNG, byte for byte" "$(cmp -s "$out/$chrome-picture.png" "$out/$chrome-clip.png"; echo $?)" "$(wc -c < "$out/$chrome-clip.png") bytes"
+    step "demo://picture: f labels its link (the picture is not clickable), Escape ends it"
+    quiet >/dev/null
+    key f
+    check "[$chrome] f on the picture page shows labels" "$(until_diag 5 "$hints_up")" "hints target"
     key -k Escape
     check "[$chrome] Escape ends it" "$(until_diag 5 "not ($hints_up)")" "$(diag "[x['role'] for x in t]")"
 

@@ -18,6 +18,7 @@ pub mod home;
 pub mod page_info;
 pub mod paste;
 pub mod persistence;
+pub mod picture;
 /// The programs of `sig://terminal` and `sig://config`. Linux and macOS: elsewhere a module of the
 /// same shape refuses to start them (`pty_unsupported.rs`, docs/rewrite/PORTING.md).
 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -111,6 +111,12 @@ Engines report what pages do as events, and the browser core decides. Everything
   there: a page's clipboard write keeps only text and HTML and at most one `image/png` (a site's
   "copy image": checked to be a PNG, at most 16 MiB, under the click-or-key rule of any write),
   so no page can plant the name of a local file for a later paste to read.
+- The user's own picture copy (`page.hint image`) fetches the address the page names for the picture
+  (`http:`, `https:` or `data:`; redirects by hand, to the web only), with that engine's cookies for
+  each hop, no `Referer`, at most 16 MiB, and puts only a PNG that `sig` checked or made itself (a
+  decoded JPEG, GIF or WebP, under size limits) on the clipboard. The page chooses the address, so
+  the user's pick can make `sig` request a host the page names, loopback and private addresses
+  included, as a download of a link does; nothing but the PNG is kept.
 - The diagnostics and the logs hold no clipboard contents, credentials or page data.
 
 ### `sig://terminal` and `sig://config` run programs with your full rights

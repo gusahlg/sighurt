@@ -31,7 +31,9 @@
 //!   below the first 400 logical pixels), painted in flat colours whatever the view's size.
 //!   Activating the button counts in the title, the checkbox toggles; one link asks to open
 //!   `sig://help`, which the browser refuses. `demo:hints-many` is [`MANY_COUNT`] small links
-//!   in a grid, more than one answer to [`EngineCommand::Hints`] may hold.
+//!   in a grid, more than one answer to [`EngineCommand::Hints`] may hold. `demo:picture` is a
+//!   picture target ([`PICTURE_PNG`] as the `data:` address [`PICTURE_URL`]) and a link, for
+//!   `page.hint image`.
 //!
 //! - `demo:copy-image`: a click asks for a `ClipboardWrite` of one `image/png` item, [`DEMO_PNG`],
 //!   as a site's "copy image" button does.
@@ -190,6 +192,9 @@ pub enum Page {
     Hints,
     /// [`MANY_COUNT`] small links in a grid.
     HintsMany,
+    /// A picture ([`PICTURE_PNG`], as the `data:` address [`PICTURE_URL`]) and a link, for
+    /// `page.hint image`.
+    Picture,
 }
 
 /// What a [`HINTS_PAGE`] item is painted and reported as, in the page's own coordinates.
@@ -312,6 +317,34 @@ pub const HINTS_PAGE: &[HintItem] = &[
     ),
 ];
 
+/// The PNG `demo:picture` shows: 8 by 6 pixels.
+pub const PICTURE_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 6, 8, 2, 0,
+    0, 0, 113, 103, 72, 172, 0, 0, 0, 25, 73, 68, 65, 84, 120, 218, 99, 184, 163, 161, 161, 17,
+    112, 7, 147, 100, 192, 42, 10, 36, 25, 232, 160, 3, 0, 149, 149, 60, 1, 77, 128, 239, 145, 0,
+    0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+/// [`PICTURE_PNG`] as a `data:` address: what `demo:picture`'s picture target reports.
+pub const PICTURE_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAAGUlEQVR42mO4o6GhEXAHk2TAKgokGeigAwCVlTwBTYDvkQAAAABJRU5ErkJggg==";
+/// Node of `demo:picture`'s picture.
+pub const NODE_PICTURE: u64 = 301;
+/// Node of `demo:picture`'s link.
+pub const NODE_PICTURE_LINK: u64 = 302;
+/// Where `demo:picture` paints its picture and its link, in the page's own logical pixels.
+pub const PICTURE_RECT: SurfaceRect = SurfaceRect {
+    x: 40,
+    y: 40,
+    width: 160,
+    height: 120,
+};
+/// Where `demo:picture` paints its link.
+pub const PICTURE_LINK_RECT: SurfaceRect = SurfaceRect {
+    x: 40,
+    y: 180,
+    width: 160,
+    height: 32,
+};
+
 /// How many links `demo:hints-many` has.
 pub const MANY_COUNT: u64 = 2000;
 /// The node of `demo:hints-many`'s first link; the others follow.
@@ -350,6 +383,20 @@ fn page_targets(page: Page) -> Vec<HintTarget> {
                 href: Some(format!("demo:pattern#{n}")),
             })
             .collect(),
+        Page::Picture => vec![
+            HintTarget {
+                node: NodeId(NODE_PICTURE),
+                rect: PICTURE_RECT,
+                kind: HintKind::Image,
+                href: Some(PICTURE_URL.into()),
+            },
+            HintTarget {
+                node: NodeId(NODE_PICTURE_LINK),
+                rect: PICTURE_LINK_RECT,
+                kind: HintKind::Link,
+                href: Some("demo:pattern".into()),
+            },
+        ],
         _ => Vec::new(),
     }
 }
@@ -392,6 +439,7 @@ fn link_href(page: Page, node: u64) -> Option<String> {
         Page::HintsMany => (MANY_FIRST_NODE..MANY_FIRST_NODE + MANY_COUNT)
             .contains(&node)
             .then(|| format!("demo:pattern#{}", node - MANY_FIRST_NODE)),
+        Page::Picture => (node == NODE_PICTURE_LINK).then(|| "demo:pattern".to_owned()),
         _ => None,
     }
 }
@@ -407,6 +455,7 @@ fn has_node(page: Page, node: u64) -> bool {
         Page::HintsMany => {
             matches!(node, 1 | 2) || (MANY_FIRST_NODE..MANY_FIRST_NODE + MANY_COUNT).contains(&node)
         }
+        Page::Picture => matches!(node, 1 | 2 | NODE_PICTURE | NODE_PICTURE_LINK),
         _ => matches!(node, 1..=10 | 20..=25),
     }
 }
@@ -434,6 +483,7 @@ impl Page {
             "copy-image" => Ok(Self::CopyImage),
             "hints" => Ok(Self::Hints),
             "hints-many" => Ok(Self::HintsMany),
+            "picture" => Ok(Self::Picture),
             "error" => Err(NavigationError::Load(
                 "demo:error fails to load on purpose; the previous page stays".into(),
             )),
@@ -456,6 +506,7 @@ impl Page {
             Self::CopyImage => "Demo: click to copy an image",
             Self::Hints => "Hints",
             Self::HintsMany => "Demo: many hints",
+            Self::Picture => "Demo: a picture",
         }
     }
 }
@@ -1157,6 +1208,7 @@ fn hints_snapshot(
             HintKind::Button => node(item.node, NodeKind::Button),
             HintKind::Field => node(item.node, NodeKind::TextField),
             HintKind::Other => node(item.node, NodeKind::Checkbox),
+            HintKind::Image => node(item.node, NodeKind::Image),
         };
         match control.kind {
             NodeKind::TextField => {

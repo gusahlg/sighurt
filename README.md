@@ -651,7 +651,7 @@ the keys marked "from the address line too" run their commands.
 | `:` | `location.focus :`: the command line, where a command typed after `:` runs (`:tab.move left`, `:tab.duplicate`, `:tab.new <address>`) |
 | `/` | `page.find`: the [find field](#find-in-page) |
 | `n`, `N` | `page.find-next`, `page.find-previous`: the next and previous match of the search |
-| `f`, `F`, `y l` | `page.hint`, `page.hint tab`, `page.hint copy`: [link hints](#link-hints) |
+| `f`, `F`, `y l`, `y i` | `page.hint`, `page.hint tab`, `page.hint copy`, `page.hint image`: [link hints](#link-hints) |
 | `t`, `x` or `d`, `u` | `tab.new`, `tab.close`, `tab.reopen` |
 | `?`, `f1` | `help`: `sig://help` in a new tab (`f1` from the address line too) |
 | `J`, `K` | `tab.next`, `tab.previous` |
@@ -775,7 +775,8 @@ text and graphics ends the search.
 links, buttons, text fields, checkboxes, selects, and elements a page made clickable. Type a label
 and it is clicked, as the mouse would (a text field is focused instead); `F` (`page.hint tab`)
 labels the links only and opens the one you type in a new tab; `y l` (`page.hint copy`) copies its
-address. Labels are made of the home row (`[hints] alphabet`), as short as the number of things
+address; `y i` (`page.hint image`) labels the pictures only and copies the one you type to the
+clipboard as a PNG (see "Copy and paste"). Labels are made of the home row (`[hints] alphabet`), as short as the number of things
 allows, and none starts another, so a label is done the moment it is typed. Typing narrows the
 labels shown, `Backspace` takes a letter back, a letter no label continues with is ignored, and
 `Escape` ends it. So does any other key (which then does what it does), a click, scrolling, the
@@ -831,6 +832,7 @@ Copying and pasting are commands, so they work in every mode:
 | A site's "copy image" button (`navigator.clipboard.write` of an `image/png`) | the click works as in any mode | same | WPE WebKit only: one PNG, kept only if the bytes are a PNG, at most 16 MiB, and only after a click or key press in the page; Servo 0.7 has no `navigator.clipboard.write` at all, so there it is text only (`writeText`) |
 | The address line | Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V | | while the line has the keyboard |
 | Open the clipboard's text as an address or a search | `p` (`page.open-clipboard`), `P` (`tab.open-clipboard`) | | not a paste into the page |
+| Copy a picture on the page | `y i` (`page.hint image`): type the label of the picture | | fetches the picture's address as a download would (the engine's cookies, no `Referer`, at most 16 MiB; `blob:` pictures, CSS backgrounds, canvases and inline SVG are not labelled), and puts it on the clipboard as a PNG (a JPEG, GIF or WebP is converted; SVG is refused); Servo, WPE WebKit and the demo engine; in the terminal in graphics mode, through `wl-copy` (text mode shows no pictures) |
 | Copy text from a binding or the command line | `clipboard.copy <text>` | | `y y`, `y t`, `y f` are bindings of it |
 | The terminal | `page.paste` is not bound (the terminal pastes by itself) | | copies go through OSC 52; a copied picture goes through `wl-copy` when a Wayland session is present, else the text is kept and a notice says the picture was not copied; in text mode the page gets no key, so a paste is text |
 

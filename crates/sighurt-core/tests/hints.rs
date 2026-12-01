@@ -1897,3 +1897,123 @@ fn a_page_that_was_in_the_background_when_hint_mode_began_is_not_hinted_when_sho
     );
     assert!(!h.on());
 }
+
+/// `n` pictures at `https://p.test/<i>.png`, nodes 1 to `n`.
+fn pictures(n: u64) -> Vec<HintTarget> {
+    (1..=n)
+        .map(|i| target(i, HintKind::Image, Some(&format!("https://p.test/{i}.png"))))
+        .collect()
+}
+
+fn copied(effects: &[Effect]) -> Vec<(ViewId, String)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::CopyPicture { view, url, .. } => Some((*view, url.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn image_labels_only_pictures_and_follow_labels_no_picture() {
+    let mut mixed = pictures(2);
+    mixed.extend([
+        target(3, HintKind::Link, Some("https://l.test/")),
+        target(4, HintKind::Button, None),
+    ]);
+    let mut h = Harness::start(&["https://a.test/"]);
+    h.hinting("page.hint image", mixed.clone());
+    assert_eq!(h.state.hints().unwrap().labels().len(), 2);
+    let mut h = Harness::start(&["https://a.test/"]);
+    h.hinting("page.hint", mixed.clone());
+    assert_eq!(
+        h.state.hints().unwrap().labels().len(),
+        2,
+        "link and button"
+    );
+    let mut h = Harness::start(&["https://a.test/"]);
+    h.hinting("page.hint tab", mixed);
+    assert_eq!(h.state.hints().unwrap().labels().len(), 1);
+}
+
+#[test]
+fn picking_a_picture_asks_for_its_copy_and_ends_hint_mode() {
+    let mut h = Harness::start(&["https://a.test/"]);
+    let view = h.shown();
+    h.hinting("page.hint image", pictures(3));
+    let effects = h.type_str("d");
+    assert_eq!(
+        copied(&effects),
+        [(view, "https://p.test/3.png".to_owned())],
+        "{effects:?}"
+    );
+    assert!(semantics(&effects).is_empty());
+    assert!(!h.on());
+    assert_eq!(h.tab_count(), 1);
+}
+
+#[test]
+fn a_data_address_is_copied_too() {
+    let mut h = Harness::start(&["https://a.test/"]);
+    h.hinting(
+        "page.hint image",
+        vec![target(
+            1,
+            HintKind::Image,
+            Some("data:image/png;base64,AAAA"),
+        )],
+    );
+    let effects = h.type_str("a");
+    assert_eq!(copied(&effects).len(), 1, "{effects:?}");
+}
+
+#[test]
+fn a_picture_at_another_scheme_is_a_notice_and_no_effect() {
+    for url in [
+        "blob:https://a.test/x",
+        "file:///etc/passwd",
+        "ftp://a.test/p.png",
+    ] {
+        let mut h = Harness::start(&["https://a.test/"]);
+        h.hinting(
+            "page.hint image",
+            vec![target(1, HintKind::Image, Some(url))],
+        );
+        let effects = h.type_str("a");
+        assert!(copied(&effects).is_empty(), "{url}: {effects:?}");
+        assert!(
+            notice_with(&effects, "could not be copied"),
+            "{url}: {effects:?}"
+        );
+    }
+}
+
+#[test]
+fn without_pictures_it_is_a_notice() {
+    let mut h = Harness::start(&["https://a.test/"]);
+    let (_, request) = h.hint("page.hint image");
+    let effects = h.answer_with(request.unwrap(), links(3));
+    assert!(!h.on());
+    assert!(notice_with(&effects, "No pictures"), "{effects:?}");
+}
+
+#[test]
+fn text_mode_says_it_shows_no_pictures() {
+    let mut h = Harness::start(&["https://a.test/"]);
+    let (_, request) = h.hint("page.hint image");
+    let view = h.shown();
+    let effects = h.apply(BrowserEvent::HintTargets {
+        view,
+        request: request.unwrap(),
+        targets: Some(HintTargets {
+            targets: links(3),
+            truncated: false,
+        }),
+    });
+    assert!(!h.on());
+    assert!(
+        notice_with(&effects, "Text mode shows no pictures"),
+        "{effects:?}"
+    );
+}

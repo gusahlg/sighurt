@@ -605,6 +605,19 @@ pub enum Effect {
         /// What to do.
         request: SiteDataRequest,
     },
+    /// Copy the picture at `url` (`page.hint image`, [`crate::hints`]) to the clipboard as a
+    /// PNG: the runtime fetches it with `view`'s engine's cookies, makes a PNG of it, writes the
+    /// clipboard and says what became of it, unless `document` is no longer the view's by the
+    /// time the fetch ends (then nothing is written and nothing said). The user's own act: no
+    /// activation is used. `url` is `http:`, `https:` or `data:` and within the URL bound.
+    CopyPicture {
+        /// The view whose page named the picture.
+        view: ViewId,
+        /// The document that named it.
+        document: DocumentGeneration,
+        /// The picture's address.
+        url: String,
+    },
     /// Put `text` on the clipboard (`clipboard.copy`). The runtime carries it out and
     /// refuses text over its own limit.
     ClipboardWrite(String),

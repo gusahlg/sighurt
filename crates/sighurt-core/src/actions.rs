@@ -498,7 +498,7 @@ fn save_source(address: &str) -> Option<(DownloadSource, Option<String>)> {
 
 /// The media type (lower case; `text/plain` when none is given) and bytes of a `data:` URL
 /// (RFC 2397): base64 with the `;base64` flag, percent-escapes otherwise. `None` for bad base64.
-fn decode_data(url: &str) -> Option<(String, Vec<u8>)> {
+pub fn decode_data(url: &str) -> Option<(String, Vec<u8>)> {
     let rest = url.strip_prefix("data:")?;
     let rest = rest.split('#').next().unwrap_or(rest);
     let (meta, data) = rest.split_once(',')?;

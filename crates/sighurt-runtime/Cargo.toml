@@ -59,6 +59,8 @@ log = "0.4"
 env_logger = "0.11"
 # Downloads, with the features the Wasm engine uses, so both share one build of it.
 reqwest = { version = "0.12", features = ["rustls-tls", "blocking", "stream"], default-features = false }
+# A copied picture as a PNG (`picture`), with the features the Wasm engine uses.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # The directory of what `storage = "ephemeral"` keeps while the process runs.
 tempfile = "3"
 
