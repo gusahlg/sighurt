@@ -1255,11 +1255,14 @@ fn save(source: DownloadSource, dir: &Path, control: &Control<'_>) -> Result<Pat
                     response
                         .headers()
                         .get(name)
-                        .and_then(|value| value.to_str().ok())
+                        .map(|value| header_text(value.as_bytes()))
                 };
-                let named =
-                    header(reqwest::header::CONTENT_DISPOSITION).and_then(content_disposition_name);
-                let html = header(reqwest::header::CONTENT_TYPE).is_some_and(is_html);
+                let named = header(reqwest::header::CONTENT_DISPOSITION)
+                    .as_deref()
+                    .and_then(content_disposition_name);
+                let html = header(reqwest::header::CONTENT_TYPE)
+                    .as_deref()
+                    .is_some_and(is_html);
                 let name = response_name(named, last.as_str(), html);
                 *control.name.lock().unwrap_or_else(PoisonError::into_inner) = name;
             }
@@ -1368,6 +1371,15 @@ fn fetch(
         }
     }
     unreachable!("the last hop returns")
+}
+
+/// A response header's value as text: UTF-8 when it is that, else ISO-8859-1, which every byte
+/// string is. Servers send file names raw in either, whatever RFC 6266 says.
+fn header_text(value: &[u8]) -> String {
+    match std::str::from_utf8(value) {
+        Ok(text) => text.to_owned(),
+        Err(_) => value.iter().map(|&byte| char::from(byte)).collect(),
+    }
 }
 
 /// The file name a `Content-Disposition` header value gives (RFC 6266): `filename*` (RFC 5987,
@@ -2212,6 +2224,16 @@ mod tests {
         assert!(last("/file").ends_with("failed: redirected to a non-web address"));
         assert!(last("/loop").ends_with("failed: more than 10 redirects"));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_header_sent_raw_is_read_as_utf8_or_latin1() {
+        let name = |value: &[u8]| content_disposition_name(&header_text(value));
+        let utf8 = "attachment; filename=\"räkning.txt\"".as_bytes();
+        assert_eq!(name(utf8), Some("räkning.txt".into()));
+        let latin1 = b"attachment; filename=\"r\xe4kning.txt\"";
+        assert_eq!(name(latin1), Some("räkning.txt".into()));
+        assert_eq!(header_text(b"text/html"), "text/html");
     }
 
     #[test]

@@ -2445,13 +2445,13 @@ impl Document {
 }
 
 /// SIGHURT-PATCH (downloads): whether the response's `Content-Disposition` is `attachment`
-/// (RFC 6266: the disposition type, case-insensitive, before any parameter).
+/// (RFC 6266: the disposition type, case-insensitive, before any parameter). Read as bytes: a
+/// file name sent as raw UTF-8 or Latin-1 is no reason to show what was sent to be saved.
 fn is_attachment(metadata: &Metadata) -> bool {
     metadata
         .headers
         .as_ref()
         .and_then(|headers| headers.get("Content-Disposition"))
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"))
+        .and_then(|value| value.as_bytes().split(|byte| *byte == b';').next())
+        .is_some_and(|kind| kind.trim_ascii().eq_ignore_ascii_case(b"attachment"))
 }

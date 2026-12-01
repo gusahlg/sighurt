@@ -81,8 +81,8 @@ saved. The embedder has no way to see a response's headers before Servo commits 
 Servo commits as its synthesized "Unknown content type" document.
 
 - `ParserContext::process_response`: for a top-level navigation (`parent_info` is `None`) whose
-  response has `Content-Disposition: attachment` (the disposition type, case-insensitive,
-  `is_attachment`), the response's content type is set to `application/octet-stream` before
+  response has `Content-Disposition: attachment` (the disposition type, case-insensitive, read
+  as bytes so that a file name outside ASCII does not hide it: `is_attachment`), the response's content type is set to `application/octet-stream` before
   anything reads it. Servo then commits its "Unknown content type (application/octet-stream)."
   document, which the adapter already turns into a download of that address. Frames keep
   showing their attachments.
