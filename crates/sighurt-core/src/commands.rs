@@ -64,6 +64,8 @@
 //!   held as the view's pending choice, `crate::state`) with the path, which the executable
 //!   checks ([`Effect::ChooseFiles`]); with none open it is a notice. Any other command
 //!   dismisses a chooser whose line was left (Enter and Escape both leave it).
+//! - `page.reload hard`, `page.copy`, `page.scroll`, `page.open-clipboard` and
+//!   `tab.open-clipboard` are [`crate::actions`]'.
 //! - `chrome.<action>` is the chrome's own: the core hands it on (`Effect::ChromeCommand`).
 //! - A command of `[commands]` (`Command::Custom`, such as `help`) runs the built-in commands
 //!   the configuration defines for it, in order, as a key that runs several does. One the
@@ -207,8 +209,28 @@ impl BrowserState {
                 self.reload(active, fx);
                 None
             }
+            Command::PageReloadHard => {
+                self.reload_hard(active, fx);
+                None
+            }
             Command::PageStop => {
                 self.stop(active, fx);
+                None
+            }
+            Command::PageCopy => {
+                self.page_copy(fx);
+                None
+            }
+            Command::PageScroll(scroll) => {
+                self.page_scroll(scroll, fx);
+                None
+            }
+            Command::PageOpenClipboard => {
+                self.open_clipboard(Some(active), fx);
+                None
+            }
+            Command::TabOpenClipboard => {
+                self.open_clipboard(None, fx);
                 None
             }
             Command::PageBack | Command::PageForward => {

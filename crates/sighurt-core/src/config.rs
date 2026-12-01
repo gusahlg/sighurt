@@ -303,8 +303,8 @@ pub struct Config {
     /// The keys the engine runs: that starting point with the key tables applied over it.
     pub(crate) keys: Keys,
     scroll_speed: f64,
-    /// `[input.buttons]`: the side buttons bound to commands.
-    buttons: Vec<(PointerButton, Command)>,
+    /// `[input.buttons]`: the side buttons, and Ctrl with the wheel, bound to commands.
+    buttons: Vec<(Bound, Command)>,
     chrome: String,
     renderer: String,
     font: Option<String>,
@@ -509,11 +509,24 @@ struct RawInput {
     buttons: RawButtons,
 }
 
+/// What `[input.buttons]` binds a command to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bound {
+    /// A side button of the mouse.
+    Button(PointerButton),
+    /// A notch of the wheel with Ctrl held, up or down.
+    CtrlWheel { up: bool },
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawButtons {
     back: Option<String>,
     forward: Option<String>,
+    #[serde(rename = "ctrl-wheel-up")]
+    ctrl_wheel_up: Option<String>,
+    #[serde(rename = "ctrl-wheel-down")]
+    ctrl_wheel_down: Option<String>,
 }
 
 thread_local! {
@@ -716,7 +729,16 @@ impl Config {
     pub fn button(&self, button: PointerButton) -> Option<&Command> {
         let mut buttons = self.buttons.iter();
         buttons
-            .find(|(b, _)| *b == button)
+            .find(|(b, _)| *b == Bound::Button(button))
+            .map(|(_, command)| command)
+    }
+
+    /// The command `[input.buttons] ctrl-wheel-up` (`up`) or `ctrl-wheel-down` binds: what one
+    /// notch of the wheel with Ctrl held runs over the page, if anything.
+    pub fn ctrl_wheel(&self, up: bool) -> Option<&Command> {
+        let mut buttons = self.buttons.iter();
+        buttons
+            .find(|(b, _)| *b == Bound::CtrlWheel { up })
             .map(|(_, command)| command)
     }
 
@@ -985,6 +1007,16 @@ fn merge(defaults: Raw, user: Raw) -> Raw {
                     .buttons
                     .forward
                     .or(defaults.input.buttons.forward),
+                ctrl_wheel_up: user
+                    .input
+                    .buttons
+                    .ctrl_wheel_up
+                    .or(defaults.input.buttons.ctrl_wheel_up),
+                ctrl_wheel_down: user
+                    .input
+                    .buttons
+                    .ctrl_wheel_down
+                    .or(defaults.input.buttons.ctrl_wheel_down),
             },
         },
         keys: user.keys,
@@ -1268,10 +1300,28 @@ fn validate(
         ));
     }
     let buttons = [
-        (PointerButton::Back, "back", raw.input.buttons.back),
-        (PointerButton::Forward, "forward", raw.input.buttons.forward),
+        (
+            Bound::Button(PointerButton::Back),
+            "back",
+            raw.input.buttons.back,
+        ),
+        (
+            Bound::Button(PointerButton::Forward),
+            "forward",
+            raw.input.buttons.forward,
+        ),
+        (
+            Bound::CtrlWheel { up: true },
+            "ctrl-wheel-up",
+            raw.input.buttons.ctrl_wheel_up,
+        ),
+        (
+            Bound::CtrlWheel { up: false },
+            "ctrl-wheel-down",
+            raw.input.buttons.ctrl_wheel_down,
+        ),
     ];
-    let buttons: Vec<(PointerButton, &str, Command)> = buttons
+    let buttons: Vec<(Bound, &str, Command)> = buttons
         .into_iter()
         .filter_map(|(button, name, text)| {
             let text = text.filter(|text| !text.trim().is_empty())?;

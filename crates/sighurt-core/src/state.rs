@@ -86,7 +86,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use sighurt_api::commands::{Command, SentKey};
+use sighurt_api::commands::{Command, ScrollAmount, ScrollDirection, SentKey};
 use sighurt_api::engine::{
     EngineCapabilities, EngineCommand, EngineError, FindCommand, SiteDataKinds, SiteDataRequest,
     SiteKey, ViewOptions,
@@ -95,6 +95,7 @@ use sighurt_api::events::{
     Cursor, EngineEvent, HistoryEffect, NavigationError, OpenDisposition, PasteOutcome,
     SiteDataOutcome,
 };
+use sighurt_api::geometry::SurfacePoint;
 use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, SeatId, TabId, ViewId};
 use sighurt_api::input::{
     ButtonState, FocusEvent, InputEvent, InputKind, Key, KeyCode, KeyEvent, KeyboardFocus,
@@ -363,6 +364,17 @@ pub enum BrowserEvent {
         /// When the user acted.
         at: Instant,
     },
+    /// A frontend that shows `view`'s page as text moved its focus onto the link `link` (its
+    /// node's address in `document`'s snapshot), or off links (`None`): the link a keymap reads
+    /// as the one under the pointer ([`crate::actions`]).
+    LinkFocused {
+        /// The view.
+        view: ViewId,
+        /// The document of the snapshot.
+        document: DocumentGeneration,
+        /// The link, if the focus is on one.
+        link: Option<String>,
+    },
     /// What a search ([`Effect::Find`]) found, from whoever searched: a frontend that shows the
     /// page as text and searched it itself ([`Effect::Find`]), or the runtime saying that
     /// nobody can (`supported: false`: the frontend declined and the view's engine lacks
@@ -563,6 +575,31 @@ pub enum Effect {
     /// Put `text` on the clipboard (`clipboard.copy`). The runtime carries it out and
     /// refuses text over its own limit.
     ClipboardWrite(String),
+    /// Read the clipboard's text, at most `limit` bytes, for the user (`page.open-clipboard`,
+    /// [`crate::actions`]), and answer with [`BrowserEvent::ServiceDone`] for `request`: a
+    /// `ServiceReply::Clipboard`, or why there is no text.
+    ReadClipboard {
+        /// The request, to answer with.
+        request: RequestId,
+        /// The most bytes to read.
+        limit: usize,
+    },
+    /// Scroll `view`'s page (`page.scroll`, [`crate::actions`]): offer it to the frontend first
+    /// (one that shows the page as text scrolls that), then send the engine, as input of
+    /// `seat`, a wheel event sized from the page area ([`crate::actions::scroll_delta`]) at
+    /// `at`, the pointer's last position over the view, or the area's centre.
+    Scroll {
+        /// The view.
+        view: ViewId,
+        /// The seat whose input it is.
+        seat: SeatId,
+        /// Which way.
+        direction: ScrollDirection,
+        /// How far.
+        amount: ScrollAmount,
+        /// Where the pointer was over the view, if it is over it.
+        at: Option<SurfacePoint>,
+    },
     /// Tell the user something: a blocked pop-up, a configuration error or notice.
     Notice {
         /// The tab it is about, if any.
@@ -639,7 +676,7 @@ pub(crate) enum By<'a> {
 /// What the core asks a view to load.
 enum Request {
     Navigate(String),
-    Reload,
+    Reload { bypass_cache: bool },
     Traverse(i32),
 }
 
@@ -659,7 +696,7 @@ pub struct BrowserState {
     /// The side buttons `[input.buttons]` took, whose releases the core owes nobody.
     buttons: HashSet<(SeatId, PointerButton)>,
     /// The seat whose keyboard the core heard last: the one `page.send-key` presses keys on.
-    seat: SeatId,
+    pub(crate) seat: SeatId,
     /// What the keymap said about itself after the last update.
     indicator: Option<String>,
     /// The chrome `sig` runs: the configuration's when it started.
@@ -710,6 +747,8 @@ pub struct BrowserState {
     /// only these can need hiding or blurring, so settling does not visit every view of every
     /// background tab.
     engaged: BTreeSet<ViewId>,
+    /// What [`crate::actions`] keeps.
+    pub(crate) actions: crate::actions::Actions,
 }
 
 /// Applies `event` to `state` and returns what the executable should do.
@@ -773,6 +812,11 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
             link,
             at,
         } => state.semantic(view, document, action, link, at, &mut fx),
+        BrowserEvent::LinkFocused {
+            view,
+            document,
+            link,
+        } => state.link_focused(view, document, link, &mut fx),
         BrowserEvent::ChromePagePress if state.chrome_page_shown() => state.release_input(),
         BrowserEvent::ChromePagePress => {}
         BrowserEvent::Focus(focus) => {
@@ -817,6 +861,8 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
         BrowserEvent::ServiceDone { request, result } if state.ptys.get(request).is_some() => {
             state.pty_answered(request, result, &mut fx)
         }
+        BrowserEvent::ServiceDone { request, result }
+            if state.action_answered(request, &result, &mut fx) => {}
         BrowserEvent::ServiceDone { request, result } => {
             if state.choice.as_ref().is_some_and(|c| c.request == request) {
                 state.choice = None;
@@ -1291,6 +1337,7 @@ impl BrowserState {
             ptys: Ptys::default(),
             choice: None,
             engaged: BTreeSet::new(),
+            actions: Default::default(),
         }
     }
 
@@ -1413,6 +1460,7 @@ impl BrowserState {
         TabSummary {
             id: tab.id,
             title: display_title(shown.title, shown.url.or(shown.requested)),
+            page_title: shown.title,
             url: shown.url,
             requested: shown.requested,
             loading: shown.loading,
@@ -1802,10 +1850,13 @@ impl BrowserState {
                 Some(url.clone()),
                 EngineCommand::Navigate { navigation, url },
             ),
-            Request::Reload => (
+            Request::Reload { bypass_cache } => (
                 NavigationKind::Reload,
                 None,
-                EngineCommand::Reload { navigation },
+                EngineCommand::Reload {
+                    navigation,
+                    bypass_cache,
+                },
             ),
             Request::Traverse(delta) => (
                 NavigationKind::Traverse,
@@ -2093,6 +2144,12 @@ impl BrowserState {
 
     /// Tries a failed address again, or reloads what tab `tab` shows.
     pub(crate) fn reload(&mut self, tab: usize, fx: &mut Fx) {
+        self.reload_with(tab, false, fx);
+    }
+
+    /// [`Self::reload`], past the engine's cache if `bypass_cache` (`page.reload hard`, which
+    /// checked that the engine can).
+    pub(crate) fn reload_with(&mut self, tab: usize, bypass_cache: bool, fx: &mut Fx) {
         if let Some(LoadError { url: Some(url), .. }) = self.tabs[tab].error.take() {
             return self.navigate(tab, url, By::User(None), fx);
         }
@@ -2100,7 +2157,7 @@ impl BrowserState {
         match self.tabs[tab].current() {
             Some(Segment::View(view)) => {
                 let view = *view;
-                self.request(view, Request::Reload, fx);
+                self.request(view, Request::Reload { bypass_cache }, fx);
             }
             Some(Segment::Record(_)) => {
                 self.cancel_switch(tab, fx);
@@ -2279,7 +2336,7 @@ impl BrowserState {
                 let message = format!("The {engine} engine doesn't support {what}.");
                 match command {
                     EngineCommand::Navigate { navigation, .. }
-                    | EngineCommand::Reload { navigation }
+                    | EngineCommand::Reload { navigation, .. }
                     | EngineCommand::Traverse { navigation, .. } => {
                         self.navigation_failed(view, navigation, NavigationError::Load(message), fx)
                     }
@@ -2650,6 +2707,7 @@ impl BrowserState {
             view.launch = None;
             view.link = None;
             view.hovered = None;
+            view.copy = false;
             self.end_find(id, fx);
             self.cancel_requests(id, Some(document), fx);
         }
@@ -2836,7 +2894,7 @@ impl BrowserState {
             return;
         };
         let tab_id = Some(self.tabs[tab].id);
-        if self.refused(id, &url, fx) {
+        if self.refused(id, &url, fx) || self.open_elsewhere(id, &url, at, fx) {
             return;
         }
         let by = self.by_page(id);
@@ -3010,6 +3068,14 @@ impl BrowserState {
             Requirement::Refused => false,
             Requirement::Activation { consume: true } => {
                 permissions::take_activation(&mut v.activation, at)
+            }
+            // The write `page.copy` makes is the user's, once; a clear before it (a page's own
+            // copy handler) leaves that.
+            Requirement::Activation { consume: false } if v.copy => {
+                if matches!(&service, Service::ClipboardWrite { items, .. } if !items.is_empty()) {
+                    v.copy = false;
+                }
+                true
             }
             Requirement::Activation { consume: false } => permissions::is_active(v.activation, at),
             Requirement::Throttle => permissions::throttle(&mut self.tabs[tab].last_download, at),
@@ -3428,7 +3494,7 @@ impl BrowserState {
     }
 
     /// The view that has the keyboard, if the page has it.
-    fn focused_view(&self) -> Option<ViewId> {
+    pub(crate) fn focused_view(&self) -> Option<ViewId> {
         self.shown_view()
             .filter(|_| self.focus == KeyboardFocus::Page)
     }
@@ -3668,7 +3734,7 @@ impl BrowserState {
 
     /// Whether the page shown gets no typing: its tab came to the front by itself and the user
     /// has not taken it since.
-    fn input_held(&self) -> bool {
+    pub(crate) fn input_held(&self) -> bool {
         self.held.is_some() && self.held == self.tabs.get(self.active).map(|tab| tab.id)
     }
 
@@ -3867,6 +3933,13 @@ impl BrowserState {
             InputKind::Pointer(PointerEvent::Motion { .. } | PointerEvent::Scroll { .. })
         );
         if moved && self.input_held() && self.runs_program(view) {
+            return;
+        }
+        self.views
+            .get_mut(&view)
+            .expect("shown")
+            .pointer_moved(&event);
+        if self.ctrl_wheel(&event, fx) {
             return;
         }
         match &mut event.kind {

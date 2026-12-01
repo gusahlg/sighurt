@@ -728,6 +728,7 @@ fn run(state: &mut State, event_loop: &mut EventLoop<'static, State>) {
         wpe_view,
         EngineCommand::Reload {
             navigation: NavigationId::next(),
+            bypass_cache: false,
         },
     );
     let ok = until(state, event_loop, Duration::from_secs(15), |s| {

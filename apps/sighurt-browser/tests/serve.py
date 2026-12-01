@@ -11,6 +11,9 @@ and the path), so the tests can count loads. Besides the files in PAGES:
     /count.html        a page whose title is "load N", N counting the requests for it
     /ua.html           a page that puts the User-Agent header of its request and what its script
                        sees as navigator.userAgent in its address: #["header","script"]
+    /cached.html       a page with an ETag and Cache-Control: max-age=0, must-revalidate, which
+                       loads /cached.js, served the same way; a request with If-None-Match is
+                       answered 304 and logged as "GET <path> conditional" (others as "GET <path>")
     /slow.html?s=N     a page that answers after N seconds
     /hold.png          an image held for a minute, or until the client gives up
     /coexist.html      coexist.sh's page: its title, background and link depend on the Host
@@ -55,9 +58,33 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         with lock:
             counts[url.path] = counts.get(url.path, 0) + 1
             count = counts[url.path]
+            cached = url.path in ("/cached.html", "/cached.js")
+            conditional = cached and "If-None-Match" in self.headers
             with open(log_file, "a") as log:
-                log.write(f"{time.monotonic():.6f} GET {url.path}\n")
-        if url.path == "/count.html":
+                log.write(f"{time.monotonic():.6f} GET {url.path}"
+                          f"{' conditional' if conditional else ''}\n")
+        if cached:
+            etag = '"cached-1"'
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "max-age=0, must-revalidate")
+                self.end_headers()
+                return
+            if url.path == "/cached.js":
+                data, kind = b"document.title = 'cached';\n", "text/javascript"
+            else:
+                data = (b"<!DOCTYPE html><meta charset=utf-8><title>cached</title><h1>Cached</h1>"
+                        b"<script src=/cached.js></script>")
+                kind = "text/html; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "max-age=0, must-revalidate")
+            self.end_headers()
+            self.wfile.write(data)
+        elif url.path == "/count.html":
             self.page(f"<!DOCTYPE html><meta charset=utf-8><title>load {count}</title>"
                       f"<h1>Load {count}</h1><p>This page counts its loads.</p>")
         elif url.path == "/ua.html":

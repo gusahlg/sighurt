@@ -113,11 +113,11 @@ use std::time::{Duration, Instant};
 
 use calloop::ping::make_ping;
 use calloop::{EventLoop, LoopHandle, RegistrationToken};
-use sighurt_api::commands::{Command, CommandSet, MAX_FIND};
+use sighurt_api::commands::{Command, CommandSet, ScrollAmount, ScrollDirection, MAX_FIND};
 use sighurt_api::engine::{EngineCommand, EngineWaker, FindCommand, PresentOutcome};
 use sighurt_api::events::Cursor;
-use sighurt_api::geometry::{Metrics, Scale, SurfacePoint, WindowRect};
-use sighurt_api::ids::{LayoutEpoch, RequestId, SeatId, TargetId, ViewId};
+use sighurt_api::geometry::{LogicalSize, Metrics, Scale, SurfacePoint, WindowRect};
+use sighurt_api::ids::{DocumentGeneration, LayoutEpoch, RequestId, SeatId, TargetId, ViewId};
 use sighurt_api::input::{
     ButtonState, FocusEvent, InputEvent, InputKind, Key, KeyEvent, KeyboardFocus, PointerButton,
     PointerEvent, ScrollDelta, TextInputEvent, TextInputState,
@@ -149,6 +149,7 @@ use crate::input::{
     cell_to_page_offset, cell_to_page_pixel, CellPixels, PageCells, PointerCapture, Release,
 };
 use crate::kitty::{self, CellRect};
+use crate::sanitize::sanitize;
 use crate::sixel;
 use crate::target::{TargetHandle, TermPermit, TermTarget};
 use crate::term::tmux::{self, Passthrough};
@@ -576,6 +577,11 @@ struct Tui {
     /// Events for the core from outside an effect: what the find field typed, a search that
     /// found anew in a new snapshot, the stop a mode change makes. [`App::run_core`] sends them.
     find_events: Vec<BrowserEvent>,
+    /// The link each view's text has focused, as the core was last told (`LinkFocused`); a view
+    /// with none has no entry.
+    link_told: HashMap<ViewId, (DocumentGeneration, String)>,
+    /// The terminal's title as last written (`OSC 2`), `None` before the first.
+    title_sent: Option<String>,
     /// The view the core shows, as [`Frontend::show`] last said.
     shown_view: Option<ViewId>,
     /// Bumped when the address line opens or closes. A paste in flight names the line it
@@ -840,6 +846,8 @@ impl App {
             searches: HashMap::new(),
             orphaned: HashSet::new(),
             find_events: Vec::new(),
+            link_told: HashMap::new(),
+            title_sent: None,
             shown_view: None,
             line_gen: 0,
             editing_fresh: false,
@@ -983,6 +991,11 @@ impl App {
             // engine is asked for its text.
             worked |= self.sync_semantics();
             worked |= self.sync_completion();
+            // A focus a click, a new snapshot or a mode change moved.
+            if self.tui.link_changes(self.session.queue_mut()) {
+                self.run_core();
+                worked = true;
+            }
             // A snapshot that found the search anew, a mode change that ended it.
             if !self.tui.find_events.is_empty() {
                 self.run_core();
@@ -1192,6 +1205,8 @@ impl App {
         self.tui.outbound = None;
         self.tui.abort_output();
         self.tui.mouse_on = true;
+        // The leave popped the title, and the enter pushed the terminal's own again.
+        self.tui.title_sent = None;
         let settings = self.tui.settings;
         self.tui.adopt(settings);
         self.tui.redraw_all();
@@ -1623,6 +1638,21 @@ impl App {
     /// Writes what changed: a clipboard sequence on its own, then control bytes, the chrome,
     /// and at most one page frame. Nothing new goes out while bytes are still waiting, except
     /// a clipboard write replacing one that has not started. Returns whether it wrote.
+    /// Appends `OSC 2` to `out` if the shown tab's title changed since the last one written.
+    /// Nothing is redrawn for it. tmux takes the pane title from the same plain sequence.
+    fn write_title(&mut self, out: &mut Vec<u8>) {
+        let core = self.session.core();
+        let shown = core.tabs().nth(core.active());
+        let page = shown.as_ref().and_then(|tab| tab.page_title).unwrap_or("");
+        let title = window_title(page);
+        if self.tui.title_sent.as_deref() != Some(title.as_str()) {
+            out.extend_from_slice(b"\x1b]2;");
+            out.extend_from_slice(title.as_bytes());
+            out.extend_from_slice(b"\x1b\\");
+            self.tui.title_sent = Some(title);
+        }
+    }
+
     fn write(&mut self) -> bool {
         // What the terminal takes now of what was waiting.
         if let Err(error) = self.tui.terminal.write_frame(&[]) {
@@ -1649,6 +1679,7 @@ impl App {
             return wrote;
         }
         let mut out = std::mem::take(&mut self.tui.control);
+        self.write_title(&mut out);
         if std::mem::take(&mut self.tui.clear) {
             out.extend_from_slice(b"\x1b[H\x1b[2J");
             // Also when the images were just turned off.
@@ -2354,6 +2385,41 @@ impl Tui {
     /// The page's own sixel frames are capped at 5 fps. Text mode on a sixel terminal is not.
     fn pace_sixel(&self) -> bool {
         self.graphics && self.protocol == Protocol::Sixel
+    }
+
+    /// Tells the core, as `LinkFocused`, which link each view's text has focused now, for the
+    /// views whose focus changed since it was last told. A view that left text mode (or whose
+    /// focus left its links) is told `None` if it had one. Returns whether it queued any.
+    fn link_changes(&mut self, queue: &mut VecDeque<BrowserEvent>) -> bool {
+        let mut views: Vec<ViewId> = self.link_told.keys().copied().collect();
+        if self.text_mode {
+            views.extend(self.shown_view.filter(|v| !self.link_told.contains_key(v)));
+        }
+        let before = queue.len();
+        for view in views {
+            let now = (self.text_mode && self.semantic_on.contains(&view))
+                .then(|| self.text.focused_link(view))
+                .flatten();
+            let told = self.link_told.get(&view).cloned();
+            let (document, link) = match (now, &told) {
+                (Some((document, link)), _) => (document, link),
+                (None, Some((document, _))) => (*document, None),
+                (None, None) => continue,
+            };
+            if told == link.clone().map(|link| (document, link)) {
+                continue;
+            }
+            match &link {
+                Some(link) => self.link_told.insert(view, (document, link.clone())),
+                None => self.link_told.remove(&view),
+            };
+            queue.push_back(BrowserEvent::LinkFocused {
+                view,
+                document,
+                link,
+            });
+        }
+        queue.len() > before
     }
 
     /// Tells the core whether a focused field takes character keys. Text mode shows the page
@@ -3136,6 +3202,7 @@ impl Frontend for Tui {
             self.orphaned.remove(&view);
             self.shown_view.take_if(|shown| *shown == view);
             self.text.forget(view);
+            self.link_told.remove(&view);
             self.semantic_on.remove(&view);
             self.capture.forget(view);
         }
@@ -3363,6 +3430,37 @@ impl Frontend for Tui {
     /// `page.send-key`, no text or paste, and no pointer motion, press or scroll. A program
     /// already running keeps running and gets input again once graphics show the page. Key and
     /// button releases still go, so nothing stays held in the page.
+    /// `page.scroll`: in text mode the text scrolls here; in graphics the runtime sends the
+    /// engine a wheel event sized from the page's logical size. A page the terminal does not
+    /// draw (a message in its rows, home, an internal page with no graphics) gets none.
+    fn scroll(
+        &mut self,
+        view: ViewId,
+        direction: ScrollDirection,
+        amount: ScrollAmount,
+    ) -> Option<LogicalSize> {
+        if self.text_mode || !self.graphics || self.home_drawn {
+            if self.text_mode && self.semantic_on.contains(&view) {
+                let down = match direction {
+                    ScrollDirection::Down => Some(true),
+                    ScrollDirection::Up => Some(false),
+                    ScrollDirection::Left | ScrollDirection::Right => None,
+                };
+                if let Some(down) = down {
+                    if self.text.scroll(view, down, amount) {
+                        self.input_at = Some(Instant::now());
+                        self.chrome_dirty = true;
+                    }
+                }
+            }
+            return None;
+        }
+        if !self.views.contains_key(&view) {
+            return None;
+        }
+        Some(self.metrics.rect().size())
+    }
+
     fn page_input(
         &mut self,
         view: ViewId,
@@ -3403,6 +3501,7 @@ impl Frontend for Tui {
                 queue.push_back(semantic_event(act, at));
             }
         }
+        self.link_changes(queue);
         true
     }
 
@@ -3424,6 +3523,22 @@ impl Frontend for Tui {
             self.chrome_dirty = true;
         }
     }
+}
+
+/// The most characters of a page's title the terminal's title holds.
+const TITLE_CHARS: usize = 128;
+
+/// The terminal's title for a tab titled `page`: `<page> — Sighurt`, or `Sighurt` when the
+/// tab has no title worth showing. `page` is untrusted: controls and escapes are removed and it
+/// is cut to [`TITLE_CHARS`] characters.
+fn window_title(page: &str) -> String {
+    let page = sanitize(page);
+    let page = page.trim();
+    if page.is_empty() {
+        return "Sighurt".into();
+    }
+    let cut: String = page.chars().take(TITLE_CHARS).collect();
+    format!("{cut} \u{2014} Sighurt")
 }
 
 /// Where a page image goes: all of the page rows.
@@ -4308,6 +4423,8 @@ mod tests {
             searches: HashMap::new(),
             orphaned: HashSet::new(),
             find_events: Vec::new(),
+            link_told: HashMap::new(),
+            title_sent: None,
             shown_view: None,
             line_gen: 0,
             editing_fresh: false,
@@ -5758,5 +5875,186 @@ schemes = [\"demo\"]
             app.run_core();
         }
         assert_eq!(found(app).as_deref(), Some("1 of 3"));
+    }
+
+    /// A snapshot of a paragraph and a link.
+    fn link_snapshot(document: sighurt_api::ids::DocumentGeneration) -> Box<SemanticSnapshot> {
+        use sighurt_api::semantic::{NodeId, NodeKind, SemanticNode};
+        let node = |id, kind| SemanticNode {
+            id: NodeId(id),
+            kind,
+            ..SemanticNode::default()
+        };
+        let mut root = node(1, NodeKind::Document);
+        let mut p = node(2, NodeKind::Paragraph);
+        p.text = Some("hello".into());
+        let mut link = node(3, NodeKind::Link);
+        link.text = Some("go".into());
+        link.href = Some("https://x.test/".into());
+        root.children.extend([p.id, link.id]);
+        Box::new(SemanticSnapshot {
+            document,
+            root: NodeId(1),
+            nodes: vec![root, p, link],
+            focus: None,
+            truncated: false,
+        })
+    }
+
+    fn named_key(tui: &Tui, name: &str, shift: bool) -> InputEvent {
+        InputEvent {
+            seat: tui.seat,
+            kind: InputKind::Key(KeyEvent {
+                code: KeyCode(0),
+                key: sighurt_api::input::Key::Named(name.into()),
+                state: ButtonState::Pressed,
+                repeat: false,
+                modifiers: Modifiers {
+                    shift,
+                    ..Modifiers::default()
+                },
+                consumed: Modifiers::default(),
+                text: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn the_focused_link_is_told_to_the_core_only_when_it_changes() {
+        let (_master, mut tui) = on_pty();
+        let (view, document) = (ViewId::next(), sighurt_api::ids::DocumentGeneration::next());
+        tui.text_mode = true;
+        tui.semantic_on.insert(view);
+        tui.shown_view = Some(view);
+        tui.text.snapshot(view, link_snapshot(document));
+        let mut queue = VecDeque::new();
+        // Nothing focused: nothing to say.
+        assert!(!tui.link_changes(&mut queue));
+        // Tab focuses the link, through the page's input.
+        let tab = named_key(&tui, "Tab", false);
+        assert!(tui.page_input(view, &tab, None, false, false, &mut queue));
+        assert_eq!(
+            queue.pop_front(),
+            Some(BrowserEvent::LinkFocused {
+                view,
+                document,
+                link: Some("https://x.test/".into()),
+            })
+        );
+        assert!(queue.is_empty());
+        // The same focus is not told again.
+        assert!(!tui.link_changes(&mut queue));
+        // Shift-Tab leaves the link for nothing: told `None`, once.
+        let back = named_key(&tui, "Tab", true);
+        tui.page_input(view, &back, None, false, false, &mut queue);
+        tui.page_input(view, &back, None, false, false, &mut queue);
+        let told: Vec<_> = queue.drain(..).collect();
+        assert!(
+            told.iter().all(|e| matches!(
+                e,
+                BrowserEvent::LinkFocused { link, .. } if link.as_deref().is_none_or(|l| l == "https://x.test/")
+            )),
+            "{told:?}"
+        );
+        // Focus the link again, then leave text mode: the core is told `None`.
+        let mut queue = VecDeque::new();
+        tui.page_input(view, &tab, None, false, false, &mut queue);
+        tui.page_input(view, &tab, None, false, false, &mut queue);
+        queue.clear();
+        tui.link_changes(&mut queue);
+        let focused = tui.link_told.contains_key(&view);
+        tui.text_mode = false;
+        assert!(tui.link_changes(&mut queue) || !focused);
+        assert!(!tui.link_told.contains_key(&view));
+        if focused {
+            assert_eq!(
+                queue.pop_back(),
+                Some(BrowserEvent::LinkFocused {
+                    view,
+                    document,
+                    link: None,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn page_scroll_moves_the_text_and_graphics_gets_the_target_size() {
+        use sighurt_api::commands::{ScrollAmount, ScrollDirection};
+        use std::num::NonZeroU16;
+        let (_master, mut tui) = on_pty();
+        let (view, document) = (ViewId::next(), sighurt_api::ids::DocumentGeneration::next());
+        // Text mode: 24 rows of terminal; make the document longer than the page.
+        tui.text_mode = true;
+        tui.semantic_on.insert(view);
+        tui.text.set_area(40, 10);
+        tui.text.snapshot(view, long_snapshot(document));
+        let place = |tui: &Tui| tui.text.place(view).unwrap().0;
+        assert_eq!(place(&tui), 0);
+        let down = ScrollDirection::Down;
+        assert_eq!(tui.scroll(view, down, ScrollAmount::Half), None);
+        assert_eq!(place(&tui), 5);
+        let three = ScrollAmount::Lines(NonZeroU16::new(3).unwrap());
+        assert_eq!(tui.scroll(view, down, three), None);
+        assert_eq!(place(&tui), 8);
+        assert_eq!(tui.scroll(view, ScrollDirection::Up, three), None);
+        assert_eq!(place(&tui), 5);
+        assert_eq!(tui.scroll(view, ScrollDirection::Right, three), None);
+        assert_eq!(place(&tui), 5);
+        // Graphics mode: the target's logical size goes to the runtime.
+        tui.text_mode = false;
+        tui.graphics = true;
+        assert_eq!(
+            tui.scroll(view, down, ScrollAmount::Half),
+            None,
+            "no target"
+        );
+        let (target, handle) = TermTarget::new(tui.metrics);
+        let id = TargetId::next();
+        drop(target);
+        drop(handle);
+        tui.views.insert(view, id);
+        let size = tui.metrics.rect().size();
+        assert_eq!(tui.scroll(view, down, ScrollAmount::Half), Some(size));
+    }
+
+    fn long_snapshot(document: sighurt_api::ids::DocumentGeneration) -> Box<SemanticSnapshot> {
+        use sighurt_api::semantic::{NodeId, NodeKind, SemanticNode};
+        let node = |id, kind| SemanticNode {
+            id: NodeId(id),
+            kind,
+            ..SemanticNode::default()
+        };
+        let mut root = node(1, NodeKind::Document);
+        let mut nodes = vec![];
+        for i in 0..40u64 {
+            let mut p = node(100 + i, NodeKind::Paragraph);
+            p.text = Some(format!("paragraph {i}"));
+            root.children.push(p.id);
+            nodes.push(p);
+        }
+        nodes.insert(0, root);
+        Box::new(SemanticSnapshot {
+            document,
+            root: NodeId(1),
+            nodes,
+            focus: None,
+            truncated: false,
+        })
+    }
+
+    #[test]
+    fn the_terminal_title_is_the_page_title_made_safe() {
+        assert_eq!(window_title("Example"), "Example \u{2014} Sighurt");
+        assert_eq!(window_title(""), "Sighurt");
+        assert_eq!(
+            window_title("a\x1b]0;evil\x07b\u{9b}c\x7f"),
+            "ab \u{2014} Sighurt"
+        );
+        let long = window_title(&"\u{e9}".repeat(500));
+        assert_eq!(
+            long.chars().count(),
+            128 + " \u{2014} Sighurt".chars().count()
+        );
     }
 }

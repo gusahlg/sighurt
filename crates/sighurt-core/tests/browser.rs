@@ -238,7 +238,7 @@ impl Harness {
                 view.current = view.entries.len() - 1;
                 (*navigation, same)
             }
-            EngineCommand::Reload { navigation } => (*navigation, false),
+            EngineCommand::Reload { navigation, .. } => (*navigation, false),
             EngineCommand::Traverse { navigation, delta } => {
                 let Some(target) = view
                     .current

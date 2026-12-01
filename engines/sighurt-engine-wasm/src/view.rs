@@ -353,7 +353,7 @@ impl View {
                 let history = first_entry(&url);
                 self.load(navigation, url, Enter::New, history, jobs, out)
             }
-            EngineCommand::Reload { navigation } => {
+            EngineCommand::Reload { navigation, .. } => {
                 // Restarts the load in progress, or else reloads the document on screen.
                 let plan = match (&self.loading, &self.document) {
                     (Some(loading), _) => Some((loading.url.clone(), loading.enter)),
@@ -441,6 +441,7 @@ impl View {
             }
             EngineCommand::Find(_) => return Err(EngineError::Unsupported("find in page")),
             EngineCommand::ExitFullscreen => return Err(EngineError::Unsupported("fullscreen")),
+            EngineCommand::Copy => return Err(EngineError::Unsupported("copying the selection")),
         }
         Ok(())
     }

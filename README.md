@@ -445,7 +445,7 @@ In the terminal frontend the page needs graphics, like every `sig://` page.
 | `[routing.<engine>] hosts` | hosts it opens: `"docs.example.com"`, an IP address, or `"*.example.com"` (hosts under it, not itself) | none |
 | `[input] keymap` | where the keys start: `example` (the experience compiled into `sig`, in both frontends) or `bindings` (no experience: one mode, `default`, that passes every key and gives the page text); `[keys]` applies to both | `"example"` |
 | `[input] scroll-speed` | how far a wheel notch or a swipe scrolls a page, 0.1 to 10 | `1.0` |
-| `[input.buttons]` | `back`, `forward`: the mouse's side buttons, a command or `""` | `page.back`, `page.forward` |
+| `[input.buttons]` | `back`, `forward`: the mouse's side buttons; `ctrl-wheel-up`, `ctrl-wheel-down`: a notch of the wheel with Ctrl held over the page, which then gets none of it; a command or `""` (the page's) | `page.back`, `page.forward`, `page.zoom-in`, `page.zoom-out` |
 | `[keys]`, `[keys.page]`, `[keys.location]`, `[keys.mode.<name>]`, `[keys.url."<address>"]`, `[keys.mode.<name>.url."<address>"]`, and `[tui.keys]` with the same tables | bind and unbind keys over the experience: in every mode and the address line, in every mode, in the address line, in one mode, on those addresses, in one mode on those addresses; the `[tui.keys]` ones in the terminal only | none |
 | `[ui] chrome` | the chrome that draws the window (at the next start) | `"standard"` |
 | `[ui] renderer` | what renders the chrome (at the next start): `"auto"`, `"cpu"`, `"wgpu"` (the GPU through Vulkan; a surface it can't present on, or a GPU that fails, gives the chrome back to the CPU) or `"vulkan"` (Vulkan directly, in a `sig` built with `render-vulkan`); one this build lacks gives a notice and `"auto"` is used, which is the CPU until wgpu is measured at least as good | `"auto"` |
@@ -543,6 +543,10 @@ command, typed into the address line) all run them.
 | `page.open-in <engine> [url]` | open the address, or the page shown, in the engine named, whatever the routing says |
 | `page.switch-engine` | reopen the page shown in the next enabled web engine (`servo`, `wpe`, `ladybird`, `cef`, `netsurf`, among those this build has) |
 | `page.reload`, `page.stop`, `page.back`, `page.forward` | the page's own |
+| `page.reload hard` | reload the page and what it loads past the engine's cache (WPE WebKit, CEF and the demo engine; Servo 0.7 has no way to, so it reloads normally and says so) |
+| `page.copy` | copy what is selected in the page shown, as the engine's own copy (and the page's `copy` event) does, in any mode; an engine that can't (Wasm, Ladybird, NetSurf) says so |
+| `page.scroll up\|down\|left\|right [n\|half\|page]`, `page.scroll top\|bottom` | scroll the page shown by `n` lines (1 if none; a line is a third of a wheel notch, a row in the terminal's text mode), half a page or a page, at the pointer if it is over the page and else at its centre, or to its top or bottom (Home and End) |
+| `page.open-clipboard`, `tab.open-clipboard` | open the clipboard's text (at most 8 KiB, control characters as spaces, trimmed) as `page.open` and `tab.new <text>` would: an address, or a search; no text is a notice |
 | `page.zoom-in`, `page.zoom-out`, `page.zoom-reset` | page zoom |
 | `page.send-key <key>` | press and release a named key in the page, as if typed: `down`, `pageup`, `end`, `space`, `enter`, `f5`, `shift-space`, … |
 | `page.find [text]`, `page.find-next`, `page.find-previous`, `page.find-stop` | find text (at most 1024 bytes) in the page shown, wrapping around (case-sensitive only when the text has a capital letter), or with no text open the chrome's [find field](#find-in-page); move between the matches; end the search. A page nothing can search says so |
@@ -647,11 +651,19 @@ the keys marked "from the address line too" run their commands.
 | `alt-1` to `alt-9` | `tab.select 1` to `9` (from the address line too) |
 | `H`, `L` | `page.back`, `page.forward` |
 | `r`, `ctrl-r` | `page.reload` (`ctrl-r` from the address line too) |
+| `R` | `page.reload hard`: past the engine's cache (Servo can't: it reloads normally and says so) |
+| `s` | `page.stop` |
 | `f11` | `browser.fullscreen` (from the address line too) |
 | `e` | `page.switch-engine` |
 | `j`, `k` | scroll down, up (`page.send-key down`, `up`) |
-| `ctrl-d`, `ctrl-u` | page down, up |
-| `g`, `G` | top, bottom of the page |
+| `h`, `l` | scroll left, right (`page.scroll left`, `right`) |
+| `ctrl-d`, `ctrl-u` | half a page down, up (`page.scroll down half`, `up half`; before 1.2 a whole page) |
+| `g g`, `G` | top, bottom of the page (`page.scroll top`, `bottom`; before 1.2 `g` alone was the top) |
+| `D` | `tab.duplicate` |
+| `<`, `>` | `tab.move left`, `tab.move right` |
+| `g $` | `tab.last` |
+| `g h` | `browser.home` |
+| `p`, `P` | `page.open-clipboard`, `tab.open-clipboard`: open the clipboard's text (an address, or a search) here, or in a new tab |
 | arrows, `PageUp`, `PageDown`, `Home`, `End` | that key, sent to the page (`page.send-key down`, …): scrolling |
 | `Space`, `shift-space` | `page.send-key space`, `shift-space`: a page down, up (not while a text field is focused) |
 | `Tab`, `shift-tab` | `page.send-key tab`, `shift-tab`: the next, previous link or control |
@@ -660,13 +672,15 @@ the keys marked "from the address line too" run their commands.
 | `Escape` | `page.exit-fullscreen` while the page shown has an element in fullscreen (the mode stays); otherwise INSERT mode: every key but `Escape`, and pastes and input method text, go to the page, and the chrome shows `INSERT MODE`; `Escape` again returns to NORMAL |
 | on `sig://terminal` and `sig://config`, in INSERT: `ctrl-escape`, `f12` | NORMAL mode (`Escape` goes to the program there) |
 | `y y` | copy the address of the tab shown (`clipboard.copy`) |
-| `y f` | copy the link the pointer is over |
+| `y t` | copy its title |
+| `y f` | copy the link the pointer is over (in the terminal's text mode, the link the focus is on) |
+| `y s`, and in the window `ctrl-c` | `page.copy`: copy what is selected in the page |
 | `c o` | close every tab but the one shown |
 | terminal only: `ctrl-c` | `browser.quit` (only while the page has the keyboard) |
 | terminal only: `m` | `chrome.toggle-mode` (text or graphics) |
 | terminal only: `ctrl-l` | `chrome.refresh` (draw the page again; from the address line too) |
 
-`y y`, `y f` and `c o` are sequences, and what they run is computed in Rust from the key engine's read-only view of the
+`y y`, `y t`, `y f` and `c o` are sequences, and what they run is computed in Rust from the key engine's read-only view of the
 tabs. Your `[keys]` tables change the keys above without a rebuild: each binding replaces only the
 key it names, and every other key stays. With `[input] keymap = "bindings"` the experience is not
 used: nothing is bound until you bind it in `[keys]` (and `[tui.keys]`, over it, in the terminal).
@@ -781,12 +795,16 @@ keeps its rows.
 
 ### Copy and paste
 
-Pages copy and paste with their own keys (Ctrl+C and Ctrl+V in the window: nothing binds them, so
-they reach Servo and WPE WebKit, which use the browser's clipboard). The address line has Ctrl+A,
-Ctrl+C, Ctrl+X and Ctrl+V. In the terminal, copies go through OSC 52 to the terminal's clipboard,
-and pastes arrive through the terminal's own paste key (bracketed paste) or, where the terminal
-answers OSC 52 reads, from its clipboard. `clipboard.copy <text>` copies text from a binding or
-the command line.
+In INSERT mode pages copy and paste with their own keys (Ctrl+C and Ctrl+V in the window: INSERT
+gives the page every key, so they reach Servo and WPE WebKit, which use the browser's
+clipboard). In NORMAL the page gets no key: `page.copy` (`y s`, and `ctrl-c` in the window)
+copies what is selected in the page there, through the engine's own copy, and `p` and `P`
+(`page.open-clipboard`, `tab.open-clipboard`) open the clipboard's text as an address or a
+search; pasting into a page's field is INSERT's. The address line has Ctrl+A, Ctrl+C, Ctrl+X
+and Ctrl+V. In the terminal, copies go through OSC 52 to the terminal's clipboard, and pastes
+arrive through the terminal's own paste key (bracketed paste) or, where the terminal answers
+OSC 52 reads, from its clipboard. `clipboard.copy <text>` copies text from a binding or the
+command line.
 kitty asks before it answers such a read (its `clipboard_control` default is `read-clipboard-ask`), so
 in kitty a text paste shows kitty's own prompt until you allow it or set `read-clipboard`; pictures
 and files, which `sig` reads with `wl-paste`, do not ask.

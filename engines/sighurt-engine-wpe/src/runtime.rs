@@ -34,9 +34,8 @@
 //!
 //! A navigation to an address WebKit doesn't load (`mailto:`, `tel:`, a custom scheme) is
 //! refused in WebKit. The browser's own request for it fails; the page's goes to the browser
-//! (`OpenRequested` in the current view) only when the user started it, as WebKit's
-//! user-gesture flag says: WebKit doesn't say which frame navigates, so a frame's or a script's
-//! navigation without one is refused, never handed over. The browser's request that WebKit
+//! (`OpenRequested` in the current view), whose activation rule decides whether it reaches the
+//! desktop (`sighurt_core::actions`) and tells the user when it doesn't. The browser's request that WebKit
 //! never starts ends with `NavigationFailed`: refused, stopped, or gone nowhere (see
 //! [`crate::navigation`]).
 //!
@@ -122,6 +121,8 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     semantics: true,
     site_data: sighurt_api::engine::SiteDataKinds::NONE,
     fullscreen: true,
+    copy: true,
+    reload_bypass_cache: true,
 };
 
 /// The `log` target of the timing lines: `RUST_LOG=sighurt_engine_wpe::timing=debug`.
@@ -621,7 +622,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
                     push(events, EngineEvent::LoadingChanged { view: id, loading });
                 }
             }
-            Note::Elsewhere(url, gesture) => match page.navigator.refused(&url) {
+            Note::Elsewhere(url) => match page.navigator.refused(&url) {
                 // The browser asked for it: the core routed a URL here that WebKit can't load.
                 Some(navigation) => push(
                     events,
@@ -634,11 +635,10 @@ impl<T: WpeTarget> WpeRuntime<T> {
                         )),
                     },
                 ),
-                // A frame's or a script's navigation the user didn't start (an `<iframe>`
-                // pointing at `tel:`, a timer setting `location`): refused, never handed over.
-                None if !gesture => log::debug!(
-                    "wpe: refused a page's navigation to another scheme without a user gesture"
-                ),
+                // The page's: handed to the browser, whose activation rule decides (a link for
+                // another program goes to the desktop only after a click or key press in the
+                // page, and the user is told otherwise), with or without WebKit's user-gesture
+                // flag, as for every engine.
                 None => {
                     if let Some(document) = page.navigator.document() {
                         let disposition = OpenDisposition::CurrentView;
@@ -2189,6 +2189,11 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
 
     fn command(&mut self, view: ViewId, command: EngineCommand) -> Result<(), EngineError> {
         self.alive()?;
+        // The browser's copy is the user's act on this view: WebKit's clipboard write that
+        // follows is this view's, as after a key press in it (`clipboard`).
+        if command == EngineCommand::Copy && self.pages.contains_key(&view) {
+            self.note_input(view);
+        }
         let page = self
             .pages
             .get_mut(&view)
@@ -2208,14 +2213,20 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                 page.navigator.load(navigation, url);
                 unsafe { ffi::webkit_web_view_load_uri(web, address.as_ptr()) };
             }
-            EngineCommand::Reload { navigation } => {
+            EngineCommand::Reload {
+                navigation,
+                bypass_cache,
+            } => {
                 if page.navigator.document().is_none() {
                     // Nothing to reload: WebKit would do nothing.
                     self.push(cancelled(view, navigation));
                     return Ok(());
                 }
                 page.navigator.request(navigation);
-                unsafe { ffi::webkit_web_view_reload(web) };
+                match bypass_cache {
+                    true => unsafe { ffi::webkit_web_view_reload_bypass_cache(web) },
+                    false => unsafe { ffi::webkit_web_view_reload(web) },
+                }
             }
             EngineCommand::Stop => {
                 unsafe { ffi::webkit_web_view_stop_loading(web) };
@@ -2377,6 +2388,11 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                     }
                 }
             }
+            // WebKit's own copy: the page's `copy` event, then the selection through its
+            // clipboard (`ClipboardCall::Written`), a request like any of the page's.
+            EngineCommand::Copy => unsafe {
+                ffi::webkit_web_view_execute_editing_command(web, c"Copy".as_ptr())
+            },
             EngineCommand::ExitFullscreen => {
                 // The toplevel leaving fullscreen asks the page to leave; `leave-fullscreen`
                 // reports it. With nothing fullscreen, nothing to do.

@@ -20,12 +20,14 @@
 //!   that speak the kitty keyboard protocol; a terminal with legacy key encoding (and tmux by
 //!   default) sends it as a plain Escape, so F12, which every terminal sends, is the key there.
 //! - **help**, a command of this experience: `sig://help` in a new tab (`?`, F1, `:help`).
-//! - Three actions computed from the browser: `y y` copies the page's address, `y f` the link
-//!   under the pointer, `c o` closes the other tabs.
+//! - Four actions computed from the browser: `y y` copies the page's address, `y t` its title,
+//!   `y f` the link under the pointer (in the terminal's text mode, the link its focus is on),
+//!   `c o` closes the other tabs. `y s`, and Ctrl+C in the window, copy what is selected in the
+//!   page (`page.copy`).
 //! - **The interface** is the standard one: tabs at the top, the toolbar, the page and the status
 //!   strip in the window; the summary line, the page and the command line in the terminal.
 //!
-//! Must not own: anything but this experience's data and its three functions, which read only
+//! Must not own: anything but this experience's data and its four functions, which read only
 //! the `Browser` they are given.
 
 use crate::prelude::*;
@@ -59,7 +61,16 @@ pub fn experience() -> Experience {
         .bind("K", "tab.previous")
         .bind("H", "page.back")
         .bind("L", "page.forward")
-        .bind("r", "page.reload");
+        .bind("r", "page.reload")
+        .bind("R", "page.reload hard")
+        .bind("s", "page.stop")
+        .bind("D", "tab.duplicate")
+        .bind("<", "tab.move left")
+        .bind(">", "tab.move right")
+        .bind("g $", "tab.last")
+        .bind("g h", "browser.home")
+        .bind("p", "page.open-clipboard")
+        .bind("P", "tab.open-clipboard");
     keys.tables(["normal", "line"])
         .bind("ctrl-r", "page.reload")
         .bind("f11", "browser.fullscreen");
@@ -73,10 +84,12 @@ pub fn experience() -> Experience {
         .bind("e", "page.switch-engine")
         .bind("j", "page.send-key down")
         .bind("k", "page.send-key up")
-        .bind("ctrl-d", "page.send-key pagedown")
-        .bind("ctrl-u", "page.send-key pageup")
-        .bind("g", "page.send-key home")
-        .bind("G", "page.send-key end")
+        .bind("ctrl-d", "page.scroll down half")
+        .bind("ctrl-u", "page.scroll up half")
+        .bind("h", "page.scroll left")
+        .bind("l", "page.scroll right")
+        .bind("g g", "page.scroll top")
+        .bind("G", "page.scroll bottom")
         .bind("+", "page.zoom-in")
         .bind("-", "page.zoom-out")
         .bind("=", "page.zoom-reset")
@@ -101,6 +114,9 @@ pub fn experience() -> Experience {
     for n in 1..=9 {
         both.bind(&format!("alt-{n}"), format!("tab.select {n}"));
     }
+    // Copying what is selected in the page: Ctrl+C in the window; in the terminal Ctrl+C quits.
+    keys.normal().in_window().bind("ctrl-c", "page.copy");
+    keys.normal().bind("y s", "page.copy");
     // Terminal only: its chrome's commands, and Ctrl+C, a terminal's usual way out.
     keys.normal()
         .in_terminal()
@@ -120,6 +136,7 @@ pub fn experience() -> Experience {
     keys.normal()
         .bind("y y", custom("copy the page's address", copy_address))
         .bind("y f", custom("copy the link under the pointer", copy_link))
+        .bind("y t", custom("copy the page's title", copy_title))
         .bind("c o", custom("close the other tabs", close_other_tabs));
 
     keys.mode("insert").bind(
@@ -166,8 +183,19 @@ pub fn copy_address(browser: &dyn Browser) -> Outcome {
     url.map(|url| Command::ClipboardCopy(url.to_owned())).into()
 }
 
-/// `y f`: copy the link the pointer is over in the selected tab. No link: the key is taken and
-/// nothing runs.
+/// `y t`: copy the selected tab's title. No title: the key is taken and nothing runs.
+pub fn copy_title(browser: &dyn Browser) -> Outcome {
+    let title = browser.tab(browser.active_tab()).and_then(|tab| tab.title);
+    Outcome::run(
+        title
+            .map(|title| Command::ClipboardCopy(title.to_owned()))
+            .into_iter()
+            .collect(),
+    )
+}
+
+/// `y f`: copy the link the pointer is over in the selected tab (in the terminal's text mode,
+/// the link its focus is on). No link: the key is taken and nothing runs.
 pub fn copy_link(browser: &dyn Browser) -> Outcome {
     let link = browser.active().and_then(|tab| tab.link);
     link.map(|link| Command::ClipboardCopy(link.to_owned()))

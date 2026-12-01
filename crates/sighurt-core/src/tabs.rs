@@ -241,6 +241,11 @@ pub struct View {
     /// Its engine said an element is fullscreen and has not been told to leave it since
     /// (`ExitFullscreen`), nor said it left.
     pub(crate) fullscreen: bool,
+    /// `page.copy` asked its engine to copy `document`'s selection: the clipboard write the
+    /// document asks for next is the user's ([`crate::actions`]).
+    pub(crate) copy: bool,
+    /// Where the pointer is over its target, if it is (`page.scroll` scrolls there).
+    pub(crate) pointer: Option<sighurt_api::geometry::SurfacePoint>,
 }
 
 impl View {
@@ -275,6 +280,8 @@ impl View {
             find: None,
             visit: None,
             fullscreen: false,
+            copy: false,
+            pointer: None,
         }
     }
 
@@ -387,6 +394,9 @@ pub struct TabSummary<'a> {
     pub id: TabId,
     /// Its title: the page's, or one made from its address.
     pub title: Cow<'a, str>,
+    /// The title the page itself gave, if any, without [`Self::title`]'s fallback to the
+    /// address: page text, cut to 16 KiB but not contained (the window's title uses it).
+    pub page_title: Option<&'a str>,
     /// The committed address of what it shows. A navigation in progress doesn't change it.
     pub url: Option<&'a str>,
     /// Where a navigation in progress goes, if it is known.

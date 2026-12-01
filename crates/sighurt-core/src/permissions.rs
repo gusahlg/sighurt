@@ -175,7 +175,7 @@ const NEVER_EXTERNAL: [&str; 29] = [
 
 /// Whether `url` is one to hand to the desktop (`mailto:`, a custom scheme) rather than one the
 /// browser opens itself, that runs code, or that reaches files or machines ([`NEVER_EXTERNAL`]).
-fn is_external(url: &str) -> bool {
+pub(crate) fn is_external(url: &str) -> bool {
     const OURS: [&str; 10] = [
         "http",
         "https",

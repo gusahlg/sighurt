@@ -522,6 +522,48 @@ impl<F: Frontend> Session<F> {
                     frontend.notice(format!("Copying failed: {error}"));
                 }
             }
+            Effect::ReadClipboard { request, limit } => {
+                let read = sighurt_api::services::Service::ClipboardRead {
+                    selection: Selection::Clipboard,
+                    mime_types: crate::paste::TEXT.map(str::to_owned).to_vec(),
+                    limit,
+                };
+                if let Some(result) = self.services().perform(frontend, request, read, None) {
+                    self.queue
+                        .push_back(BrowserEvent::ServiceDone { request, result });
+                }
+            }
+            Effect::Scroll {
+                view,
+                seat,
+                direction,
+                amount,
+                at,
+            } => {
+                let Some(size) = frontend.scroll(view, direction, amount) else {
+                    return;
+                };
+                let position = at.unwrap_or(sighurt_api::geometry::SurfacePoint {
+                    x: f64::from(size.width) / 2.0,
+                    y: f64::from(size.height) / 2.0,
+                });
+                let delta = sighurt_core::actions::scroll_delta(
+                    direction,
+                    amount,
+                    (size.width, size.height),
+                );
+                let event = sighurt_api::input::InputEvent {
+                    seat,
+                    kind: sighurt_api::input::InputKind::Pointer(
+                        sighurt_api::input::PointerEvent::Scroll {
+                            delta,
+                            position,
+                            modifiers: Default::default(),
+                        },
+                    ),
+                };
+                self.engine_command(view, EngineCommand::Input(event), true);
+            }
             Effect::Notice { message, .. } => frontend.notice(message),
             Effect::WithdrawNotice(message) => frontend.withdraw_notice(&message),
             Effect::SetFullscreen(on) => frontend.fullscreen(on),
@@ -1511,7 +1553,7 @@ mod tests {
                     self.views.insert(view, url.clone());
                     self.commit(view, navigation, url);
                 }
-                EngineCommand::Reload { navigation } => {
+                EngineCommand::Reload { navigation, .. } => {
                     let url = self.views.get(&view).cloned().unwrap_or_default();
                     RELOADS.lock().unwrap().push(url.clone());
                     self.commit(view, navigation, url);
