@@ -1897,3 +1897,117 @@ fn a_page_that_was_in_the_background_when_hint_mode_began_is_not_hinted_when_sho
     );
     assert!(!h.on());
 }
+
+// ── Hint mode, the line and the prompt (docs/rewrite/prompt-2026-11-29.md) ─────────────────
+//
+// Three modal states take the keyboard's keys: the line (the chrome has the keyboard), the
+// prompt (the chrome has it, in prompt mode) and hint mode (the page keeps it, and hint mode
+// takes its keys). At most one of them is on at a time.
+
+/// The shown page asks a confirm; returns the request.
+fn ask_confirm(h: &mut Harness) -> (RequestId, Vec<Effect>) {
+    use sighurt_api::prompt::Question;
+    use sighurt_api::services::{Service, ServiceRequest};
+    let view = h.shown();
+    let id = RequestId::next();
+    let effects = h.engine(EngineEvent::ServiceRequested(ServiceRequest {
+        id,
+        view,
+        document: h.document(view),
+        origin: None,
+        service: Service::Ask(Question::Confirm {
+            message: "Sure?".into(),
+        }),
+    }));
+    (id, effects)
+}
+
+/// The answer `effects` give request `id`, if any.
+fn answer_of(effects: &[Effect], id: RequestId) -> Option<&sighurt_api::services::ServiceResult> {
+    effects.iter().find_map(|e| match e {
+        Effect::Engine {
+            command: EngineCommand::ResolveServiceRequest { request, result },
+            ..
+        } if *request == id => Some(result),
+        _ => None,
+    })
+}
+
+/// At most one of the three has the keyboard's keys.
+fn one_modal(h: &Harness) {
+    let prompt = h.state.prompt().is_some();
+    let hints = h.state.hints().is_some();
+    let line = h.state.focus() == KeyboardFocus::Chrome && !prompt;
+    assert!(
+        [prompt, hints, line].iter().filter(|on| **on).count() <= 1,
+        "prompt {prompt}, hints {hints}, line {line}"
+    );
+}
+
+#[test]
+fn a_question_ends_hint_mode_and_takes_the_keyboard() {
+    let mut h = Harness::start(&["https://a.test/"]);
+    h.hinting("page.hint", links(3));
+    let (id, effects) = ask_confirm(&mut h);
+    assert!(h.state.prompt().is_some(), "{effects:?}");
+    assert!(h.state.hints().is_none(), "the prompt ended hint mode");
+    assert_eq!(h.state.focus(), KeyboardFocus::Chrome);
+    assert_eq!(
+        answer_of(&effects, id),
+        None,
+        "the question waits for the user"
+    );
+    one_modal(&h);
+    // Hint mode's letters are the prompt's input now, not labels.
+    let effects = h.type_str("a");
+    assert!(semantics(&effects).is_empty(), "{effects:?}");
+    assert!(h.state.prompt().is_some());
+    one_modal(&h);
+}
+
+#[test]
+fn page_hint_while_a_prompt_is_open_ends_the_prompt_first() {
+    use sighurt_api::services::ServiceError;
+    let mut h = Harness::start(&["https://a.test/"]);
+    let (id, _) = ask_confirm(&mut h);
+    assert!(h.state.prompt().is_some());
+    let effects = h.command("page.hint");
+    assert_eq!(
+        answer_of(&effects, id),
+        Some(&Err(ServiceError::Cancelled)),
+        "a command is a way out: {effects:?}"
+    );
+    assert!(h.state.prompt().is_none());
+    one_modal(&h);
+}
+
+#[test]
+fn tab_pick_ends_hint_mode_and_page_hint_ends_tab_pick() {
+    let mut h = Harness::start(&["https://a.test/", "https://b.test/"]);
+    h.hinting("page.hint", links(3));
+    h.command("tab.pick");
+    assert!(h.state.prompt().is_some());
+    assert!(h.state.hints().is_none());
+    one_modal(&h);
+    h.command("page.hint");
+    assert!(h.state.prompt().is_none());
+    one_modal(&h);
+}
+
+#[test]
+fn a_question_while_the_line_is_open_is_dismissed() {
+    use sighurt_api::services::ServiceError;
+    let mut h = Harness::start(&["https://a.test/"]);
+    h.command("location.focus");
+    h.apply(BrowserEvent::Focus(KeyboardFocus::Chrome));
+    assert_eq!(h.state.focus(), KeyboardFocus::Chrome);
+    let (id, effects) = ask_confirm(&mut h);
+    assert_eq!(answer_of(&effects, id), Some(&Err(ServiceError::Cancelled)));
+    assert!(h.state.prompt().is_none());
+    one_modal(&h);
+    // Nor does hint mode start while the line has the keyboard.
+    let (effects, request) = h.hint("page.hint");
+    assert_eq!(request, None, "{effects:?}");
+    assert!(h.state.hints().is_none());
+    one_modal(&h);
+}
