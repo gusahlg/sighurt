@@ -98,16 +98,16 @@ use sighurt_api::events::{
 use sighurt_api::ids::{
     DocumentGeneration, NavigationId, PromptId, RequestId, SeatId, TabId, ViewId,
 };
-use sighurt_api::prompt::Secret;
 use sighurt_api::input::{
     ButtonState, FocusEvent, InputEvent, InputKind, Key, KeyCode, KeyEvent, KeyboardFocus,
     PointerButton, PointerEvent, ScrollDelta, TextInputState,
 };
 use sighurt_api::keymap::{Browser, KeyBinding, KeyContext, Keys, TabInfo};
+use sighurt_api::prompt::Secret;
 use sighurt_api::semantic::SemanticAction;
 use sighurt_api::services::{
-    PageGrant, PageRequest, Pasted, PastedFile, PickMode, PtyProgram, Service,
-    ServiceError, ServiceReply, ServiceRequest, ServiceResult,
+    PageGrant, PageRequest, Pasted, PastedFile, PickMode, PtyProgram, Service, ServiceError,
+    ServiceReply, ServiceRequest, ServiceResult,
 };
 use sighurt_api::settings::Table;
 use sighurt_api::ui::Interface;
@@ -116,8 +116,6 @@ use url::Url;
 use crate::config::{Config, ConfigError, EngineSettings, Storage};
 
 mod prompt;
-pub(crate) use prompt::Dialogs;
-pub use prompt::{DIALOG_WINDOW, MAX_DIALOGS, MAX_QUEUED};
 use crate::fullscreen::Fullscreen;
 use crate::keys::{KeyOutcome, KeyState};
 use crate::navigation::{
@@ -132,6 +130,8 @@ use crate::tabs::{
     bounded, clamp, display_title, link, ClosedTab, Content, LoadError, Tab, TabSummary, View,
     MAX_CLOSED, MAX_TEXT, MAX_URL,
 };
+pub(crate) use prompt::Dialogs;
+pub use prompt::{DIALOG_WINDOW, MAX_DIALOGS, MAX_QUEUED};
 
 /// Which frontend is running. The same enum a keymap sees
 /// ([`sighurt_api::keymap::Frontend`]): [`crate::config::Config::parse`] checks
@@ -834,9 +834,7 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
             reason,
         } => state.choice_rejected(request, &path, reason, &mut fx),
         BrowserEvent::PromptText { prompt, text } => state.prompt_text(prompt, text, &mut fx),
-        BrowserEvent::PromptPick { prompt, choice } => {
-            state.prompt_pick(prompt, choice, &mut fx)
-        }
+        BrowserEvent::PromptPick { prompt, choice } => state.prompt_pick(prompt, choice, &mut fx),
         BrowserEvent::ConfigReloaded(Ok(config)) => state.reconfigure(*config, &mut fx),
         BrowserEvent::ConfigReloaded(Err(error)) => fx.push(Effect::Notice {
             tab: None,

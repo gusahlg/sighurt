@@ -78,7 +78,10 @@ impl Question {
     pub fn is_dialog(&self) -> bool {
         matches!(
             self,
-            Self::Alert { .. } | Self::Confirm { .. } | Self::Text { .. } | Self::Credentials { .. }
+            Self::Alert { .. }
+                | Self::Confirm { .. }
+                | Self::Text { .. }
+                | Self::Credentials { .. }
         )
     }
 }

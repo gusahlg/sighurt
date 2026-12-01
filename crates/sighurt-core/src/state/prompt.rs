@@ -315,7 +315,12 @@ impl BrowserState {
             .is_some_and(|open| open == view);
         let keyboard = self.focused_view() == Some(view) || same;
         if !front || !keyboard {
-            let dialogs = self.views.get_mut(&view).expect("asking").dialogs.of(document);
+            let dialogs = self
+                .views
+                .get_mut(&view)
+                .expect("asking")
+                .dialogs
+                .of(document);
             if !dialogs.told {
                 dialogs.told = true;
                 fx.push(Effect::Notice {
@@ -329,7 +334,12 @@ impl BrowserState {
         }
         // The loop guard.
         if matches!(&asked, Asked::Question(q) if q.is_dialog()) {
-            let dialogs = self.views.get_mut(&view).expect("asking").dialogs.of(document);
+            let dialogs = self
+                .views
+                .get_mut(&view)
+                .expect("asking")
+                .dialogs
+                .of(document);
             if dialogs.silenced {
                 return refuse(self, ServiceError::Cancelled, fx);
             }
@@ -420,12 +430,21 @@ impl BrowserState {
                     .iter()
                     .take(MAX_CHOICES)
                     .enumerate()
-                    .map(|(i, SelectOption { label, group, disabled })| Choice {
-                        label: cut(label.clone(), MAX_LABEL),
-                        detail: group.clone().map(|g| cut(g, MAX_LABEL)),
-                        disabled: *disabled,
-                        value: Value::Option(i),
-                    })
+                    .map(
+                        |(
+                            i,
+                            SelectOption {
+                                label,
+                                group,
+                                disabled,
+                            },
+                        )| Choice {
+                            label: cut(label.clone(), MAX_LABEL),
+                            detail: group.clone().map(|g| cut(g, MAX_LABEL)),
+                            disabled: *disabled,
+                            value: Value::Option(i),
+                        },
+                    )
                     .collect();
                 filters = choices.len() > FILTER_FROM;
                 if filters {
@@ -471,7 +490,12 @@ impl BrowserState {
             asker: Asker::Page(host),
             title,
             message,
-            typed: Secret::new(input.as_ref().map(|i| i.initial.clone()).unwrap_or_default()),
+            typed: Secret::new(
+                input
+                    .as_ref()
+                    .map(|i| i.initial.clone())
+                    .unwrap_or_default(),
+            ),
             input,
             choices,
             shown: Vec::new(),
@@ -480,7 +504,11 @@ impl BrowserState {
             tab,
         };
         open.refilter();
-        if open.shown.get(selected).is_some_and(|&i| !open.choices[i].disabled) {
+        if open
+            .shown
+            .get(selected)
+            .is_some_and(|&i| !open.choices[i].disabled)
+        {
             open.selected = Some(selected);
         }
         self.show_prompt(open, fx);
@@ -610,7 +638,10 @@ impl BrowserState {
                             secret: true,
                         });
                         open.typed = Secret::default();
-                        open.choices = vec![choice("Sign in", Value::Accept), choice("Cancel", Value::Refuse)];
+                        open.choices = vec![
+                            choice("Sign in", Value::Accept),
+                            choice("Cancel", Value::Refuse),
+                        ];
                         open.refilter();
                         fx.chrome = true;
                         return;
@@ -693,7 +724,8 @@ impl BrowserState {
             let Some(pending) = self.requests.get(queued.request).cloned() else {
                 continue;
             };
-            let shown = self.shown_view() == Some(queued.view) && self.is_document(queued.view, pending.document);
+            let shown = self.shown_view() == Some(queued.view)
+                && self.is_document(queued.view, pending.document);
             if !shown || self.prompt.is_some() {
                 self.cancel_queued(queued, fx);
                 continue;
@@ -705,7 +737,11 @@ impl BrowserState {
 
     fn cancel_queued(&mut self, queued: Queued, fx: &mut Fx) {
         if let Some(pending) = self.requests.remove(queued.request) {
-            fx.push(answer(pending.view, queued.request, Err(way_out(&queued.asked))));
+            fx.push(answer(
+                pending.view,
+                queued.request,
+                Err(way_out(&queued.asked)),
+            ));
         }
     }
 
@@ -715,7 +751,10 @@ impl BrowserState {
         if let Some(open) = self.prompt.take() {
             fx.chrome = true;
             if let Owner::Page {
-                request, view, asked, ..
+                request,
+                view,
+                asked,
+                ..
             } = &open.owner
             {
                 if self.requests.remove(*request).is_some() {
