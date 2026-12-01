@@ -14,6 +14,9 @@ and the path), so the tests can count loads. Besides the files in PAGES:
     /cached.html       a page with an ETag and Cache-Control: max-age=0, must-revalidate, which
                        loads /cached.js, served the same way; a request with If-None-Match is
                        answered 304 and logged as "GET <path> conditional" (others as "GET <path>")
+    /pic/...           the hints scenario's pictures (engines.sh hints): /pic/start.html sets the
+                       cookie sid=s3cret and shows two pictures; /pic/secret.png is PIC (64 x 48),
+                       only with that cookie (403 without); /pic/photo.jpg is a 48 x 32 JPEG
     /slow.html?s=N     a page that answers after N seconds
     /hold.png          an image held for a minute, or until the client gives up
     /coexist.html      coexist.sh's page: its title, background and link depend on the Host
@@ -153,6 +156,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(data)
         elif url.path.startswith("/dl/"):
             self.downloads(url.path.removeprefix("/dl/"))
+        elif url.path.startswith("/pic/"):
+            self.pictures(url.path.removeprefix("/pic/"))
         elif url.path == "/hold.png":
             # Nothing is sent, so the document stays loading; a client that gives up closes
             # the connection and the write below fails.
@@ -183,6 +188,23 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Location", location)
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def pictures(self, name):
+        cookie = self.headers.get("Cookie")
+        if name == "start.html":
+            data = open(f"{pages}/pictures.html", "rb").read()
+            self.blob(data, "text/html; charset=utf-8",
+                      headers=[("Set-Cookie", "sid=s3cret; HttpOnly; Path=/; SameSite=Lax")])
+        elif name == "secret.png":
+            # PIC, only with the page's cookie: a copy of it needs the engine's cookies.
+            if cookie and "sid=s3cret" in cookie:
+                self.blob(PIC, "image/png")
+            else:
+                self.send_error(403)
+        elif name == "photo.jpg":
+            self.blob(open(f"{pages}/../fixtures/photo.jpg", "rb").read(), "image/jpeg")
+        else:
+            self.send_error(404)
 
     def downloads(self, name):
         cookie = self.headers.get("Cookie")

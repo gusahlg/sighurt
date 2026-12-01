@@ -106,7 +106,9 @@
 #           and the field's label focus the field, and typing reaches it; Escape ends hint mode;
 #           the link in a same-origin frame is labelled and followed in the frame; on a page
 #           its script scrolled, the first label is the visible link's; 2 000 links are labelled
-#           with a notice that the answer was cut
+#           with a notice that the answer was cut; y i (page.hint image) on /pic/start.html: a PNG
+#           the server gives only with the page's cookie lands on the clipboard byte for byte, and
+#           a JPEG lands as a valid PNG of its pixel size (wl-paste), each with a notice
 #   actions  the browser actions, in Servo and in WPE: :page.copy puts the page's selection on the
 #           clipboard (read back with wl-paste) while a page's own writeText from a timer does
 #           not; :page.scroll down half, down 3, right, bottom and top move the page by the
@@ -2009,7 +2011,7 @@ switch)
 
 hints)
   lh=http://localhost:$(cat "$out/port")
-  sed -i 's/^"ctrl-q" = "browser.quit"$/&\n"f" = "page.hint"\n"F" = "page.hint tab"\n"y l" = "page.hint copy"/' \
+  sed -i 's/^"ctrl-q" = "browser.quit"$/&\n"f" = "page.hint"\n"F" = "page.hint tab"\n"y l" = "page.hint copy"\n"y i" = "page.hint image"/' \
     "$out/config/sighurt/config.toml"
   cat >> "$out/config/sighurt/config.toml" <<CONF
 [routing.wpe]
@@ -2125,6 +2127,47 @@ CONF
     key -k Escape
     check "$engine: Escape ends it" "$(dg 5 "not ($hints_up), [x['role'] for x in t]")"
     check "$engine: nothing was followed" "$(answer "$([[ $(grep -c ' GET /hinted/many/' "$out/server.log") == 0 ]]; echo $?)" "requests of the links")"
+
+    step "$engine: y i: a picture goes to the clipboard as a PNG"
+    open "$b/pic/start.html"
+    check "$engine: the pictures page, which sets the cookie" "$(sess 30 "url(1)=='$b/pic/start.html', url(1)")"
+    sleep 2
+    wl-copy sentinel
+    sleep 0.3
+    key y
+    key i
+    check "$engine: y i shows the hint overlay" "$(dg 10 "$hints_up, [x['role'] for x in t]")"
+    key a
+    check "$engine: the pick ends hint mode with a notice" "$(dg 15 "d['status']=='notice' and not ($hints_up), (d['status'], $hints_up)")"
+    sleep 0.5
+    types=$(timeout 3 wl-paste --list-types 2>&1)
+    check "$engine: the clipboard offers image/png" "$(answer "$([[ $types == *image/png* ]]; echo $?)" "types: $types")"
+    timeout 3 wl-paste --type image/png > "$out/$engine-secret.png" 2>/dev/null
+    check "$engine: the cookie-gated PNG is the server's PNG, byte for byte" \
+      "$(answer "$(python3 - "$out/$engine-secret.png" "$b/pic/secret.png" "$out/$engine-expected.png" <<'PY'
+import sys
+# The expected bytes: the server's PIC, fetched with the cookie the page was given.
+import urllib.request
+req = urllib.request.Request(sys.argv[2], headers={"Cookie": "sid=s3cret"})
+want = urllib.request.urlopen(req).read()
+open(sys.argv[3], "wb").write(want)
+print(0 if open(sys.argv[1], "rb").read() == want else 1)
+PY
+)" "$(wc -c < "$out/$engine-secret.png") bytes")"
+    key y
+    key i
+    check "$engine: y i again" "$(dg 10 "$hints_up, [x['role'] for x in t]")"
+    key s
+    sleep 1.5
+    timeout 3 wl-paste --type image/png > "$out/$engine-photo.png" 2>/dev/null
+    check "$engine: the JPEG became a valid PNG of 48 x 32" \
+      "$(answer "$(python3 - "$out/$engine-photo.png" <<'PY'
+import struct, sys, zlib
+d = open(sys.argv[1], "rb").read()
+ok = d[:8] == b"\x89PNG\r\n\x1a\n" and d[12:16] == b"IHDR" and struct.unpack(">II", d[16:24]) == (48, 32)
+print(0 if ok else 1)
+PY
+)" "$(wc -c < "$out/$engine-photo.png") bytes")"
 
     key -M ctrl q -m ctrl
     wait_sig; code=$?

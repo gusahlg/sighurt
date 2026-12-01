@@ -12,7 +12,8 @@
 //! Everything here but the rectangles' numbers is page data: an `href` is untrusted and
 //! bounded like a snapshot's ([`crate::semantic::MAX_STRING_BYTES`], left out whole when
 //! longer, never cut). [`HintTargets::check`] holds the bounds again; the runtime drops an
-//! answer that fails it.
+//! answer that fails it. A picture ([`HintKind::Image`], for `page.hint image`) is its `href`,
+//! the address the runtime fetches.
 //!
 //! Owns: the targets' shape and bounds. Must not own: finding them (engines and
 //! `sighurt-semantic`), labels and matching (the core), or drawing (the frontends).

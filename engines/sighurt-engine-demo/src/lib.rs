@@ -31,7 +31,9 @@
 //!   below the first 400 logical pixels), painted in flat colours whatever the view's size.
 //!   Activating the button counts in the title, the checkbox toggles; one link asks to open
 //!   `sig://help`, which the browser refuses. `demo:hints-many` is [`MANY_COUNT`] small links
-//!   in a grid, more than one answer to [`EngineCommand::Hints`] may hold.
+//!   in a grid, more than one answer to [`EngineCommand::Hints`] may hold. `demo:picture` is a
+//!   picture target ([`PICTURE_PNG`] as the `data:` address [`PICTURE_URL`]) and a link, for
+//!   `page.hint image`.
 //!
 //! - `demo:copy-image`: a click asks for a `ClipboardWrite` of one `image/png` item, [`DEMO_PNG`],
 //!   as a site's "copy image" button does.

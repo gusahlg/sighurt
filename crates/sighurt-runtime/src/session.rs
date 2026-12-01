@@ -6,7 +6,9 @@
 //! bookkeeping, services, notices queued back as events, session writes (and a failed one,
 //! as a notice), and the history of visited pages ([`crate::history`]: visits recorded,
 //! forgets answered, `[history] remember` followed after every update, saves when due, and
-//! [`Session::complete`] for the address line), and what `sig://home` says ([`Session::home`],
+//! [`Session::complete`] for the address line), the picture copies of `page.hint image`
+//! ([`Effect::CopyPicture`]: started on a service thread, written to the clipboard here when
+//! the fetch ends if the document is still the view's, one notice each), and what `sig://home` says ([`Session::home`],
 //! built again only when the configuration, the history or an engine's failure changed it).
 //! A search ([`Effect::Find`]) is offered to the
 //! frontend, then to the view's engine if it can find in page, else answered as one nobody can

@@ -14,9 +14,13 @@
 //! area changing, a new document, the tab leaving the front, the view failing or closing, and
 //! the window losing the keyboard. The keyboard never moves: it is where it was throughout.
 //!
+//! `image` labels pictures only ([`HintKind::Image`]) and a pick is
+//! [`Effect::CopyPicture`] (the runtime fetches, converts and writes the clipboard); `follow`,
+//! `tab` and `copy` never label a picture, and text mode, which shows none, gets a notice.
+//!
 //! Owns: hint mode's state, the labels and matching. Must not own: finding targets (engines
 //! and frontends), drawing labels (frontends), or what acting does (the core's semantic action
-//! and tab paths, in [`crate::state`]).
+//! and tab paths, in [`crate::state`]) or fetching a picture (the runtime).
 
 use std::time::Instant;
 
