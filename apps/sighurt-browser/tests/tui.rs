@@ -4845,6 +4845,30 @@ fn text_mode_hints_label_the_cells_of_the_links_and_typing_a_label_acts() {
     term.assert_restored();
 }
 
+/// Text mode shows no pictures: `y i` (`page.hint image`) puts no label on the page and says so.
+#[test]
+fn text_mode_has_no_pictures_to_copy_and_says_so() {
+    let mut term = Terminal::start_in("hints-image", &["demo://picture"], REPLIES, "mode = \"text\"");
+    let (plain, shown) = term.screen_until(Duration::from_secs(15), |s| {
+        s.find("Demo: a picture").is_some()
+    });
+    assert!(shown, "no page text\n{}\n{}", plain.dump(), term.context());
+    term.type_bytes(b"yi");
+    let (said, ok) = term.screen_until(Duration::from_secs(10), |s| {
+        s.find("Text mode shows no pictures").is_some()
+    });
+    assert!(
+        ok,
+        "no notice that text mode shows no pictures\n{}\n{}",
+        said.dump(),
+        term.context()
+    );
+    assert!(said.badges().is_empty(), "{}", said.dump());
+    term.type_bytes(b"q");
+    assert!(term.exit().success(), "{}", term.context());
+    term.assert_restored();
+}
+
 /// Graphics mode with kitty: `f` writes the labels over the picture's cells and sends the
 /// picture again below cell backgrounds (`z=-1073741825`), typing a label acts, and the end of
 /// hint mode (Escape, or a pick) sends the picture again without a z-index.
