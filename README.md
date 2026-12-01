@@ -937,7 +937,7 @@ text, and a notice says `Saved <path>`; at most 8 downloads run at once.
   of the same site. For the first two the tab shows Servo's "Unknown content type" page for a
   moment and goes back to the page you were on, and the address is asked for twice (once by
   Servo, once by `sig`), so a link that works only once, or the answer to a form sent with
-  POST, is not saved that way. An attachment or unknown content in a frame stays in the frame.
+  POST, is not saved that way. An attachment or unknown content in a frame is not saved, and not shown either (the frame says "Unknown content type").
   CEF, Ladybird and NetSurf hand over what they would download; the Wasm engine's apps save
   what they ask for. A page may ask for a download only after a click or key press in it, and at
   most one a second per tab; the addresses it can have `sig` fetch are its own (its own site for

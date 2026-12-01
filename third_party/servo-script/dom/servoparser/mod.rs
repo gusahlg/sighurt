@@ -1366,13 +1366,13 @@ impl ParserContext {
                 Some(error),
             ),
         };
-        // SIGHURT-PATCH (downloads): a top-level response sent as an attachment is not shown.
-        // It is given the type nothing shows, so Servo commits its "Unknown content type"
-        // document, which the embedder turns into a download (SIGHURT-PATCH.md).
-        if self.parent_info.is_none() {
-            if let Some(meta) = metadata.as_mut().filter(|meta| is_attachment(meta)) {
-                meta.set_content_type(Some(&mime::APPLICATION_OCTET_STREAM));
-            }
+        // SIGHURT-PATCH (downloads): a response sent as an attachment is not shown, in a frame
+        // either (a site that serves uploads as attachments relies on their not running in its
+        // origin). It is given the type nothing shows, so Servo commits its "Unknown content
+        // type" document, which the embedder turns into a download when it is the top-level
+        // one (SIGHURT-PATCH.md).
+        if let Some(meta) = metadata.as_mut().filter(|meta| is_attachment(meta)) {
+            meta.set_content_type(Some(&mime::APPLICATION_OCTET_STREAM));
         }
         let content_type: Option<Mime> = metadata
             .clone()

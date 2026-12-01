@@ -151,7 +151,8 @@ the browser for `Service::Download`:
 - The browser's fetch asks the runtime's cookie jar, which answers with Servo's own cookies for
   each address, `HttpOnly` ones included.
 
-Not done: an attachment or unknown content in a frame stays in the frame; `<a download>` in a
+Not done: an attachment or unknown content in a frame is not saved (the frame shows Servo's
+"Unknown content type" and never the attachment); `<a download>` in a
 frame of another origin is a navigation of that frame. The first two cases ask the server
 twice (Servo's load, then the browser's fetch): a one-time link or a POST form's answer is not
 saved that way.

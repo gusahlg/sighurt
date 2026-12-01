@@ -80,12 +80,15 @@ saved. The embedder has no way to see a response's headers before Servo commits 
 (`engines/sighurt-engine-servo/src/download.rs`) could save only what Servo can't show, which
 Servo commits as its synthesized "Unknown content type" document.
 
-- `ParserContext::process_response`: for a top-level navigation (`parent_info` is `None`) whose
-  response has `Content-Disposition: attachment` (the disposition type, case-insensitive, read
-  as bytes so that a file name outside ASCII does not hide it: `is_attachment`), the response's content type is set to `application/octet-stream` before
-  anything reads it. Servo then commits its "Unknown content type (application/octet-stream)."
-  document, which the adapter already turns into a download of that address. Frames keep
-  showing their attachments.
+- `ParserContext::process_response`: for a navigation whose response has
+  `Content-Disposition: attachment` (the disposition type, case-insensitive, read as bytes so
+  that a file name outside ASCII does not hide it: `is_attachment`), the response's content type
+  is set to `application/octet-stream` before anything reads it. Servo then commits its
+  "Unknown content type (application/octet-stream)." document. At the top level the adapter
+  already turns that into a download of the address. In a frame nothing is saved (Servo 0.7
+  runs the adapter's script in top-level documents only), and nothing is shown either: a site
+  that serves what its users upload as attachments relies on that content not running in its
+  origin, and a frame pointed at it would have run it (a review's finding, 1 December 2026).
 
 This is the specification's "handle as a download" for an attachment (HTML's "navigate", the
 response's `Content-Disposition`), expressed through the one path the adapter already has. It
@@ -93,5 +96,13 @@ can be dropped when a Servo version gives the embedder downloads (or the respons
 before the commit): remove the hunk and `is_attachment` from `dom/servoparser/mod.rs`, and the
 adapter's check keeps working for unknown content. The regression check is
 `apps/sighurt-browser/tests/engines.sh OUT downloads` ("a text file sent as an attachment").
+
+## Known and not fixed here
+
+Found by a review of the timer part (GPT-6 Astra, 1 December 2026), both as upstream has them
+and neither a crash: a timer that an earlier timer of the same due batch cancels
+(`clearTimeout` of one already taken out of the list) still runs once, since nothing checks
+`active_timers` before the call; and a finished `setTimeout` leaves its entry in
+`active_timers`, which so grows with every timeout for as long as the global lives.
 
 Changing this crate rebuilds servo-script and everything above it.

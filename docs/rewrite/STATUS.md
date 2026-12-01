@@ -5650,7 +5650,7 @@ Newest last. Each entry says what was decided and why.
     folder (SECURITY.md says so; the candidate fix is a destination rule in the runtime's
     fetch); CEF has no cookie jar, so a login-protected page saved through CEF has no cookies;
     Ladybird and NetSurf hand over buffered bytes as `Data`; in Servo an attachment inside a
-    frame stays in the frame, an `<a download>` in a frame of another origin is a navigation of
+    frame is not saved (and, since the review of 1 December, not shown either: 179), an `<a download>` in a frame of another origin is a navigation of
     that frame, and an attachment or unknown content is asked of the server twice (a one-time
     link or a POST's answer cannot be saved that way, and the tab shows Servo's "Unknown content
     type" page for a moment); `page.save` refetches the address and is not a snapshot of the
