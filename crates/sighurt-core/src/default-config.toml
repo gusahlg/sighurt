@@ -205,7 +205,9 @@ ctrl-wheel-down = "page.zoom-out"
 # address, y t its title, y f the link the pointer is over (in the terminal's text mode, the
 # link the focus is on), and c o closes the other tabs, highest number first: actions the
 # experience computes from what the browser shows. y s, and ctrl-c in the window, copy what is
-# selected in the page (page.copy). Other commands are typed after ":": tab.move 3,
+# selected in the page (page.copy). f labels what can be clicked in the visible page and
+# follows the label typed, F opens a labelled link in a new tab, y l copies a labelled link's
+# address (page.hint, [hints] below). Other commands are typed after ":": tab.move 3,
 # tab.new <address>, page.scroll down 5.
 #
 # In the terminal only: ctrl-c quits and m switches between text and graphics, both while
@@ -306,7 +308,7 @@ ctrl-wheel-down = "page.zoom-out"
 # page.zoom-reset, page.send-key <key>, page.copy, page.scroll up|down|left|right [n|half|page],
 # page.scroll top|bottom, page.open-clipboard,
 # page.find [text], page.find-next, page.find-previous, page.find-stop,
-# page.exit-fullscreen, clipboard.copy <text>, file.choose <path>, location.focus [text],
+# page.hint [follow|tab|copy], page.exit-fullscreen, clipboard.copy <text>, file.choose <path>, location.focus [text],
 # input.mode <name>, history.clear, download.cancel, page.save,
 # browser.home, browser.fullscreen, browser.quit, site.forget [host], the chrome's own,
 # chrome.<action>, and the ones [commands] below defines, such as help. Tabs count from 1.
@@ -336,6 +338,10 @@ ctrl-wheel-down = "page.zoom-out"
 # and page.find-stop ends the search; a new page in the tab ends it too. The chrome shows what
 # the search found ("3 of 12"). The page's engine searches (Servo and Wasm can't, and say so);
 # in the terminal's text mode sig searches the page's text itself.
+# page.hint labels what can be clicked in the visible page (Servo, WPE WebKit and the demo
+# engine find it; the terminal's text mode labels its own text); typing a label clicks it
+# (follow, the default; a text field is focused), opens its link in a new tab (tab) or copies
+# its address (copy). Escape, any other key, a click, scrolling or the tab changing ends it.
 # history.clear forgets the pages you visited ([history] below). download.cancel stops every
 # download in progress and removes what it wrote. page.save downloads the page shown (its
 # document as the server gives it for that address now: one file, not its pictures and styles; a
@@ -641,7 +647,7 @@ restore = true
 remember = true
 
 [hints]
-# The characters link hints' labels are made of (page.hint, bound to f, F and yf by default):
+# The characters link hints' labels are made of (page.hint, bound to f, F and y l by default):
 # 2 to 32 distinct characters, each written in lower case (a label is typed in either case).
 # Labels are as short as the number of things to click allows, and none starts another, so a
 # label is done the moment it is typed. The home row by default.
