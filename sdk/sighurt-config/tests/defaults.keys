@@ -18,6 +18,15 @@ Gui	NORMAL	K	tab.previous	in the page
 Gui	NORMAL	H	page.back	in the page
 Gui	NORMAL	L	page.forward	in the page
 Gui	NORMAL	r	page.reload	in the page
+Gui	NORMAL	R	page.reload hard	in the page
+Gui	NORMAL	s	page.stop	in the page
+Gui	NORMAL	D	tab.duplicate	in the page
+Gui	NORMAL	<	tab.move left	in the page
+Gui	NORMAL	>	tab.move right	in the page
+Gui	NORMAL	g $	tab.last	in the page
+Gui	NORMAL	g h	browser.home	in the page
+Gui	NORMAL	p	page.open-clipboard	in the page
+Gui	NORMAL	P	tab.open-clipboard	in the page
 Gui	NORMAL	ctrl-r	page.reload	also in the address line
 Gui	NORMAL	f11	browser.fullscreen	also in the address line
 Gui	NORMAL	?	help	in the page
@@ -25,10 +34,12 @@ Gui	NORMAL	f1	help	also in the address line
 Gui	NORMAL	e	page.switch-engine	in the page
 Gui	NORMAL	j	page.send-key ArrowDown	in the page
 Gui	NORMAL	k	page.send-key ArrowUp	in the page
-Gui	NORMAL	ctrl-d	page.send-key PageDown	in the page
-Gui	NORMAL	ctrl-u	page.send-key PageUp	in the page
-Gui	NORMAL	g	page.send-key Home	in the page
-Gui	NORMAL	G	page.send-key End	in the page
+Gui	NORMAL	ctrl-d	page.scroll down half	in the page
+Gui	NORMAL	ctrl-u	page.scroll up half	in the page
+Gui	NORMAL	h	page.scroll left	in the page
+Gui	NORMAL	l	page.scroll right	in the page
+Gui	NORMAL	g g	page.scroll top	in the page
+Gui	NORMAL	G	page.scroll bottom	in the page
 Gui	NORMAL	+	page.zoom-in	in the page
 Gui	NORMAL	-	page.zoom-out	in the page
 Gui	NORMAL	=	page.zoom-reset	in the page
@@ -54,9 +65,12 @@ Gui	NORMAL	alt-6	tab.select 6	also in the address line
 Gui	NORMAL	alt-7	tab.select 7	also in the address line
 Gui	NORMAL	alt-8	tab.select 8	also in the address line
 Gui	NORMAL	alt-9	tab.select 9	also in the address line
+Gui	NORMAL	ctrl-c	page.copy	in the page
+Gui	NORMAL	y s	page.copy	in the page
 Gui	NORMAL	escape	INSERT mode (or leave a page's fullscreen)	in the page
 Gui	NORMAL	y y	copy the page's address	in the page
 Gui	NORMAL	y f	copy the link under the pointer	in the page
+Gui	NORMAL	y t	copy the page's title	in the page
 Gui	NORMAL	c o	close the other tabs	in the page
 Gui	INSERT	escape	NORMAL mode (or leave a page's fullscreen)	in the page, except on sig://terminal, sig://config
 Gui	INSERT	ctrl-escape	NORMAL mode	on sig://terminal
@@ -79,6 +93,15 @@ Terminal	NORMAL	K	tab.previous	in the page
 Terminal	NORMAL	H	page.back	in the page
 Terminal	NORMAL	L	page.forward	in the page
 Terminal	NORMAL	r	page.reload	in the page
+Terminal	NORMAL	R	page.reload hard	in the page
+Terminal	NORMAL	s	page.stop	in the page
+Terminal	NORMAL	D	tab.duplicate	in the page
+Terminal	NORMAL	<	tab.move left	in the page
+Terminal	NORMAL	>	tab.move right	in the page
+Terminal	NORMAL	g $	tab.last	in the page
+Terminal	NORMAL	g h	browser.home	in the page
+Terminal	NORMAL	p	page.open-clipboard	in the page
+Terminal	NORMAL	P	tab.open-clipboard	in the page
 Terminal	NORMAL	ctrl-r	page.reload	also in the address line
 Terminal	NORMAL	f11	browser.fullscreen	also in the address line
 Terminal	NORMAL	?	help	in the page
@@ -86,10 +109,12 @@ Terminal	NORMAL	f1	help	also in the address line
 Terminal	NORMAL	e	page.switch-engine	in the page
 Terminal	NORMAL	j	page.send-key ArrowDown	in the page
 Terminal	NORMAL	k	page.send-key ArrowUp	in the page
-Terminal	NORMAL	ctrl-d	page.send-key PageDown	in the page
-Terminal	NORMAL	ctrl-u	page.send-key PageUp	in the page
-Terminal	NORMAL	g	page.send-key Home	in the page
-Terminal	NORMAL	G	page.send-key End	in the page
+Terminal	NORMAL	ctrl-d	page.scroll down half	in the page
+Terminal	NORMAL	ctrl-u	page.scroll up half	in the page
+Terminal	NORMAL	h	page.scroll left	in the page
+Terminal	NORMAL	l	page.scroll right	in the page
+Terminal	NORMAL	g g	page.scroll top	in the page
+Terminal	NORMAL	G	page.scroll bottom	in the page
 Terminal	NORMAL	+	page.zoom-in	in the page
 Terminal	NORMAL	-	page.zoom-out	in the page
 Terminal	NORMAL	=	page.zoom-reset	in the page
@@ -115,12 +140,14 @@ Terminal	NORMAL	alt-6	tab.select 6	also in the address line
 Terminal	NORMAL	alt-7	tab.select 7	also in the address line
 Terminal	NORMAL	alt-8	tab.select 8	also in the address line
 Terminal	NORMAL	alt-9	tab.select 9	also in the address line
+Terminal	NORMAL	y s	page.copy	in the page
 Terminal	NORMAL	ctrl-c	browser.quit	in the page
 Terminal	NORMAL	m	chrome.toggle-mode	in the page
 Terminal	NORMAL	ctrl-l	chrome.refresh	also in the address line
 Terminal	NORMAL	escape	INSERT mode (or leave a page's fullscreen)	in the page
 Terminal	NORMAL	y y	copy the page's address	in the page
 Terminal	NORMAL	y f	copy the link under the pointer	in the page
+Terminal	NORMAL	y t	copy the page's title	in the page
 Terminal	NORMAL	c o	close the other tabs	in the page
 Terminal	INSERT	escape	NORMAL mode (or leave a page's fullscreen)	in the page, except on sig://terminal, sig://config
 Terminal	INSERT	ctrl-escape	NORMAL mode	on sig://terminal
