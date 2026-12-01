@@ -72,7 +72,9 @@
 #           listener as files, with their names, types, sizes and contents; text still pastes as
 #           text; WPE's Shift+Insert pastes too, and a page whose listener cancels every paste at
 #           once still gets the files; a page's own clipboard read (readText after a key) gets
-#           no file
+#           no file; the same in NORMAL (ctrl-v and :page.paste paste text and a picture), a
+#           page's copy-image button puts a PNG on the clipboard in WPE WebKit and none in
+#           Servo (0.7 has no clipboard.write), and a write with no click puts nothing
 #   downloads  downloads in Servo and in WPE, from a page that set an HttpOnly cookie
 #           (serve.py's /dl/): an attachment the server gives only with that cookie, a redirect
 #           to it (a second file beside the first), a redirect to another site (which gets no
@@ -1556,6 +1558,63 @@ print(f"{sys.argv[1]}|{sys.argv[2]}|{len(d)}|{s}")' "$1" "$2" "$3"
   }
   paste_checks servo "$base/paste.html"
   paste_checks wpe "$lh/paste.html"
+  # The same in NORMAL, where the page gets no key: Ctrl+V and :page.paste are the command, and a
+  # site's copy-image button writes a PNG (WPE WebKit; Servo 0.7 has no clipboard.write).
+  sed -i 's/^keymap = "bindings"/keymap = "example"/' "$out/config/sighurt/config.toml"
+  normal_checks() {
+    local engine=$1 url=$2
+    step "$engine: NORMAL, paste.html"
+    start_sig "$url"
+    check "$engine: paste.html opens in $engine (example keymap)" "$(sess 30 "url(1).startswith('$url#') and seg(1)['engine']=='$engine', (seg(1)['engine'], url(1))")"
+    sleep 1
+    step "$engine: NORMAL, a picture, ctrl-v"
+    wl-copy -t image/png < "$out/files/shot.png"
+    sleep 0.3
+    click 100 $((chrome_h + 215))
+    key -M ctrl v -m ctrl
+    check "$engine: ctrl-v in NORMAL (page.paste) gives the page the picture as a file" \
+      "$(sess 10 "url(1).endswith('#files 1 $picture'), url(1).split('#')[1]")"
+    step "$engine: NORMAL, text, ctrl-v"
+    wl-copy -n 'xyz'
+    sleep 0.3
+    click 100 $((chrome_h + 215))
+    key -M ctrl v -m ctrl
+    check "$engine: ctrl-v in NORMAL pastes the text into the field" \
+      "$(sess 10 "url(1).endswith('#field xyz'), url(1).split('#')[1]")"
+    step "$engine: NORMAL, :page.paste with text"
+    wl-copy -n 'abc'
+    sleep 0.3
+    key :
+    key 'page.paste'
+    key -k Return
+    check "$engine: :page.paste pastes the text into the field as well" \
+      "$(sess 10 "url(1).endswith('#field xyzabc'), url(1).split('#')[1]")"
+    step "$engine: NORMAL, the copy-image button"
+    wl-copy cleared
+    sleep 0.3
+    click 100 $((chrome_h + 335))
+    sleep 1.5
+    if [[ $engine == wpe ]]; then
+      check "$engine: the button's PNG is on the clipboard" \
+        "$(answer "$(timeout 3 wl-paste -t image/png 2>/dev/null | python3 -c 'import sys; d=sys.stdin.buffer.read(); sys.exit(0 if d[:8]==b"\x89PNG\r\n\x1a\n" and len(d)>33 else 1)'; echo $?)" "wl-paste -t image/png")"
+      check "$engine: the page was told it worked" "$(sess 5 "url(1).endswith('#copy done'), url(1).split('#')[1]")"
+    else
+      check "$engine: Servo 0.7 has no navigator.clipboard.write (text only)" \
+        "$(sess 5 "url(1).endswith('#copy none'), url(1).split('#')[1]")"
+    fi
+    step "$engine: NORMAL, a write without a click"
+    wl-copy cleared
+    open "$url?auto"
+    sleep 3
+    check "$engine: a copy-image write with no click puts nothing on the clipboard" \
+      "$(answer "$(timeout 3 wl-paste --list-types 2>/dev/null | grep -q image/png; [[ $? != 0 ]]; echo $?)" "clipboard types: $(timeout 3 wl-paste --list-types 2>&1 | tr '\n' ' ')")"
+    key -M ctrl q -m ctrl
+    wait_sig; code=$?
+    check "$engine: ctrl-q exits cleanly (NORMAL)" "$(answer "$code" "exit code $code")"
+    rm -f "$session"
+  }
+  normal_checks servo "$base/paste.html"
+  normal_checks wpe "$lh/paste.html"
   ;;
 
 choose)
