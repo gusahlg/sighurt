@@ -16,7 +16,7 @@ bench=$(cd "$here/.." && pwd)
 bin=${R4_BIN:-$HOME/sig-out/round-1129/perf/bin}
 win=${WINDOW:-20}
 mkdir -p "$out"
-wtype -s 4200000 ' ' &
+setpriv --pdeathsig TERM wtype -s 4200000 ' ' &
 keyboard=$!
 trap 'kill $keyboard 2>/dev/null' EXIT
 sleep 0.5

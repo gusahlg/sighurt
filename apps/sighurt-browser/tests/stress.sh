@@ -143,7 +143,7 @@ shot() { sleep "${2:-0.5}"; grim "$out/$1.png"; step "screenshot $1"; }
 ms() { date +%s%3N; }
 
 # An input device that stays plugged in (each wtype command plugs in its own).
-wtype -s 3600000 ' ' &
+setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
 keyboard=$!
 trap 'kill "$keyboard" "$server_pid" ${sig_pid:-} 2>/dev/null' EXIT
 key() { wtype "$@"; sleep 0.25; }

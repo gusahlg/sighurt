@@ -27,7 +27,7 @@ app='[app_id=sighurt-m1]'
 # Input devices that stay plugged in: wtype and wlrctl each add a virtual device and remove it
 # when they exit, so the seat's capabilities would come and go with every command and the
 # client would miss events sent before it has bound a new wl_keyboard or wl_pointer.
-wtype -s 600000 ' ' &
+setpriv --pdeathsig TERM wtype -s 600000 ' ' &
 keyboard=$!
 mkfifo "$XDG_RUNTIME_DIR/m1-pointer"
 "$(dirname "$bin")/m1-pointer" < "$XDG_RUNTIME_DIR/m1-pointer" &

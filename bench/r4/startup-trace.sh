@@ -10,7 +10,7 @@
 set -u
 out=$(realpath -m "$1") reps=$2; shift 2
 mkdir -p "$out"
-wtype -s 4200000 ' ' &
+setpriv --pdeathsig TERM wtype -s 4200000 ' ' &
 keyboard=$!
 trap 'kill $keyboard 2>/dev/null' EXIT
 sleep 0.5

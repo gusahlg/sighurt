@@ -99,7 +99,7 @@ step() { echo "[$(date +%T.%3N)] $*" >> "$out/steps.log"; }
 shot() { sleep "${2:-0.5}"; grim "$out/$1.png"; step "screenshot $1"; }
 
 # Input devices that stay plugged in (a new device per command could lose the first events).
-wtype -s 3600000 ' ' &
+setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
 keyboard=$!
 mkfifo "$XDG_RUNTIME_DIR/pointer"
 "$bin/virtual-pointer" < "$XDG_RUNTIME_DIR/pointer" &

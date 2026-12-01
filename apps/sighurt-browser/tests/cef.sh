@@ -71,7 +71,7 @@ check() {
 }
 info() { echo "INFO cef: $*"; }
 shot() { sleep "${2:-0.5}"; grim "$out/$1.png"; }
-wtype -s 3600000 ' ' &
+setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
 keyboard=$!
 mkfifo "$XDG_RUNTIME_DIR/pointer"
 "$vptr" < "$XDG_RUNTIME_DIR/pointer" &

@@ -50,7 +50,7 @@ info() { echo "INFO $*"; }
 # fails rather than killing the script, and the helpers are stopped however it ends.
 trap '' PIPE
 mkfifo "$XDG_RUNTIME_DIR/pointer"
-wtype -s 900000 ' ' &
+setpriv --pdeathsig TERM wtype -s 900000 ' ' &
 keyboard=$!
 "$tdir/debug/examples/virtual-pointer" < "$XDG_RUNTIME_DIR/pointer" &
 pointer=$!

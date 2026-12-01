@@ -148,7 +148,7 @@ SIG_DIAG=1 RUST_LOG=${RUST_LOG:-info} "$sig" --gui "${sig_args[@]}" "${engine_ar
 pid=$!
 for _ in $(seq 1 ${SIG_SETTLE:-15}); do sleep 1; kill -0 "$pid" 2>/dev/null || break; done
 if [[ ${MODE:-engine} == find ]]; then
-  wtype -s 3600000 ' ' &
+  setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
   keyboard=$!
   sleep 2
   find="tabs[d['active_tab'] - 1]['find']"
@@ -177,7 +177,7 @@ if [[ ${MODE:-engine} == find ]]; then
   check "page.find-stop ends the search" holds "$find is None"
   kill $keyboard 2>/dev/null
 elif [[ ${MODE:-engine} == second ]]; then
-  wtype -s 3600000 ' ' &
+  setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
   keyboard=$!
   sleep 6
   grim "$out/first.png"
@@ -208,7 +208,7 @@ elif [[ ${MODE:-engine} == links ]]; then
   sleep 4
   kill $pointer_pid 2>/dev/null
 elif [[ ${MODE:-engine} == typing ]]; then
-  wtype -s 3600000 ' ' &
+  setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
   keyboard=$!
   # A virtual pointer that stays plugged in (wlrctl's events are lost on a new device).
   # Build it with: tools/cargo build -p sighurt-browser --example virtual-pointer
@@ -228,7 +228,7 @@ elif [[ ${MODE:-engine} == typing ]]; then
   kill $keyboard $pointer_pid 2>/dev/null
 elif [[ ${MODE:-engine} == open-in ]]; then
   # wtype plugs in a new keyboard per command, and the first key of a new one is lost.
-  wtype -s 3600000 ' ' &
+  setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
   keyboard=$!
   sleep 3
   grim "$out/before.png"

@@ -25,7 +25,7 @@ export PATH="$(nix-build '<nixpkgs>' -A wl-clipboard --no-out-link)/bin:$PATH"
 shot() { sleep "${2:-0.5}"; grim "$out/$1.png"; }
 app='[app_id=sighurt-servo]'
 
-wtype -s 600000 ' ' &
+setpriv --pdeathsig TERM wtype -s 600000 ' ' &
 keyboard=$!
 mkfifo "$XDG_RUNTIME_DIR/pointer"
 "$tdir/debug/m1-pointer" < "$XDG_RUNTIME_DIR/pointer" &

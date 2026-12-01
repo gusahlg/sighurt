@@ -18,7 +18,7 @@ out=$(realpath -m "${3:?usage: churn.sh SIG WASM OUT [REPS] [CYCLES]}")
 reps=${4:-3}
 cycles=${5:-20}
 mkdir -p "$out"
-wtype -s 3600000 ' ' &
+setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
 keyboard=$!
 trap 'kill $keyboard 2>/dev/null' EXIT
 key() { wtype -M alt "$1" -m alt; sleep 0.25; }

@@ -171,7 +171,7 @@ if [[ $paste == 1 ]]; then
   port=$(cat "$out/port")
   # An input device that stays plugged in: wtype makes a new virtual keyboard per command, and
   # a terminal can lose the first key sent through one it has not bound yet.
-  wtype -s 3600000 ' ' &
+  setpriv --pdeathsig TERM wtype -s 3600000 ' ' &
   keyboard=$!
   printf 'version = 1\n[routing.wpe]\nhosts = ["localhost"]\n[input]\nkeymap = "bindings"\n' \
     > "$home/config/sighurt/config.toml"
