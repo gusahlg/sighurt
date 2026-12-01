@@ -9,9 +9,11 @@
   body { font: 20px sans-serif; margin: 0; background: #f8fdfd; }
   #field { position: fixed; left: 20px; top: 200px; width: 300px; height: 30px; font-size: 20px; }
   #said { position: fixed; left: 20px; top: 260px; }
+  #copy { position: fixed; left: 20px; top: 310px; width: 200px; height: 50px; font-size: 20px; }
 </style>
 <input id="field" autocomplete="off">
 <p id="said">nothing yet</p>
+<button id="copy">copy image</button>
 <script>
   const cancel = new URLSearchParams(location.search).has("cancel");
   const say = (message) => {
@@ -41,5 +43,22 @@
     if (!navigator.clipboard || !navigator.clipboard.readText) return say("read none");
     navigator.clipboard.readText().then((text) => say(`read ${text}`), () => say("read refused"));
   });
+  // A site's "copy image": a PNG drawn on a canvas, written with navigator.clipboard.write
+  // after a click (the button), or at load with ?auto (no click, which must put nothing there).
+  const copyImage = () => {
+    if (!navigator.clipboard || !navigator.clipboard.write || typeof ClipboardItem === "undefined") {
+      return say("copy none");
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = 24; canvas.height = 16;
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#c026d3"; context.fillRect(0, 0, 24, 16);
+    canvas.toBlob((blob) => {
+      navigator.clipboard.write([new ClipboardItem({ "image/png": blob })])
+        .then(() => say("copy done"), () => say("copy refused"));
+    }, "image/png");
+  };
+  copy.addEventListener("click", copyImage);
+  if (new URLSearchParams(location.search).has("auto")) setTimeout(copyImage, 500);
   addEventListener("load", () => say("load"));
 </script>

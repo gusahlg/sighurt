@@ -38,6 +38,11 @@
 #               and the page gets no scroll. What the page received is read from the demo
 #               engine's own `demo-status:` lines in sig's log (SIG_DEMO_STATUS_LOG), since the
 #               diagnostics never carry page text
+#   clipboard   copy and paste are commands: in NORMAL ctrl-v (page.paste) pastes the
+#               clipboard's text into the demo page, and a PNG put there with wl-copy is
+#               pasted as one file (image.png, its type and size, from the demo engine's
+#               `demo-status:` lines); the demo page demo://copy-image writes a PNG on a click,
+#               which wl-paste reads back byte for byte, and writes nothing without one
 #   settings    `zoom` for new tabs and page.zoom-reset, kept by open tabs across a reload;
 #               page.open-in, and its errors (an engine the build lacks, a sig: page, the
 #               latter in the status strip over the home page); an engine setting
@@ -2376,6 +2381,66 @@ for n in walk(json.load(sys.stdin)):
   shot 03-ctrl-wheel-zoom
   key q
   wait "$sig_pid"
+  key q
+  wait "$sig_pid"
+  ;;
+
+clipboard)
+  cat > "$out/config/sighurt/config.toml" <<'CONF'
+version = 1
+[engines]
+default = "demo"
+[routing.demo]
+schemes = ["demo"]
+CONF
+  export SIG_DEMO_STATUS_LOG=1
+  received() { grep -c "^demo-status: $1" "$out/sig.log"; }
+  # The demo engine's picture (engines/sighurt-engine-demo's DEMO_PNG), as hex.
+  demo_png=89504e470d0a1a0a0000000d49484452000000020000000208060000007\
+2b60d2400000010494441547\
+89c63f8cfc0f01f0a21140045cc07f966cbff39000000004945\
+4e44ae426082
+  start_sig demo://pattern demo://copy-image
+  step "a text on the clipboard, ctrl-v in NORMAL"
+  wl-copy 'pasted text'
+  key -M ctrl v -m ctrl
+  sleep 0.6
+  check "ctrl-v in NORMAL asks the engine to paste and the page gets the text" \
+    "$([[ $(received 'paste requested') == 1 && $(received 'pasted text pasted text') == 1 ]]; echo $?)" \
+    "$(received 'paste requested') request(s), $(grep '^demo-status: pasted' "$out/sig.log" | tr '\n' ';')"
+  step "a picture on the clipboard, ctrl-v in NORMAL"
+  python3 - "$demo_png" > "$out/clip.png" <<'PY'
+import sys
+sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))
+PY
+  wl-copy --type image/png < "$out/clip.png"
+  key -M ctrl v -m ctrl
+  sleep 0.8
+  size=$(stat -c %s "$out/clip.png")
+  check "a PNG on the clipboard is pasted as one file" \
+    "$([[ $(received "pasted file image.png image/png $size bytes") == 1 ]]; echo $?)" \
+    "$(grep '^demo-status: pasted file' "$out/sig.log" | tr '\n' ';')"
+  step "the command line's :page.paste does the same"
+  key :
+  wtype 'page.paste'
+  key -k Return
+  sleep 0.8
+  check ":page.paste pastes too" "$([[ $(received 'paste requested') == 3 ]]; echo $?)" \
+    "$(received 'paste requested') request(s)"
+
+  step "a site's copy-image button: a click writes a PNG"
+  key -M alt 2 -m alt
+  sleep 0.5
+  wl-copy cleared
+  sleep 0.3
+  types=$(timeout 2 wl-paste --list-types 2>&1)
+  check "nothing is on the clipboard as a picture before the click" \
+    "$([[ $types != *image/png* ]]; echo $?)" "types '$types'"
+  click 640 400
+  sleep 0.8
+  got=$(timeout 2 wl-paste --type image/png 2>/dev/null | python3 -c 'import sys,binascii; print(binascii.hexlify(sys.stdin.buffer.read()).decode())')
+  check "the click puts the page's PNG on the clipboard, byte for byte" \
+    "$([[ $got == "$demo_png" ]]; echo $?)" "read back ${#got} hex digits (expected ${#demo_png})"
   key q
   wait "$sig_pid"
   ;;

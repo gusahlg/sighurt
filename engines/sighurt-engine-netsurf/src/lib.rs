@@ -45,5 +45,6 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     fullscreen: false,
     hints: false,
     copy: false,
+    paste: false,
     reload_bypass_cache: false,
 };

@@ -97,17 +97,20 @@ Engines report what pages do as events, and the browser core decides. Everything
   document, a closed view or a tab leaving the front cancels it at once; a refused path leaves it
   pending. The notice names the page's host: Servo does not tell which frame's field asked.
 - A paste may hand a page files (a picture on the clipboard, or copied files, which `sig` reads
-  itself): only when the engine's own paste key was pressed in the page in front, with the
-  keyboard, in a focused window, at most 2 seconds before, and the user is told what became of
+  itself): only when the engine's own paste key was pressed in the page in front, or the user's
+  own `page.paste` command was run for it (the command counts as that key press and as nothing
+  else), with the keyboard, in a focused window, at most 2 seconds before, and the user is told what became of
   the files in which site (pasted, not claimed, not pasted, or maybe not arrived). A page's own
   clipboard read gets text only. Copied files are read as regular files only (a FIFO, a device or
   a directory fails the paste and is never opened), at most 16 files and 16 MiB, and the page
-  sees each file's base name, never its path. In the terminal `sig` runs `wl-paste` from
-  `PATH`'s absolute directories, with no argument from a page.
+  sees each file's base name, never its path. In the terminal `sig` runs `wl-paste` (and, for a
+  picture a page copies, `wl-copy`) from `PATH`'s absolute directories, with no argument from a
+  page.
 - `sig` trusts what other programs put on the clipboard, as every browser does: copied files
-  (`text/uri-list`) and pictures are the user's copy. A page in `sig` cannot put file names or
-  pictures there: a page's clipboard write keeps only text and HTML, so no page can plant the
-  name of a local file for a later paste to read.
+  (`text/uri-list`) and pictures are the user's copy. A page in `sig` cannot put file names
+  there: a page's clipboard write keeps only text and HTML and at most one `image/png` (a site's
+  "copy image": checked to be a PNG, at most 16 MiB, under the click-or-key rule of any write),
+  so no page can plant the name of a local file for a later paste to read.
 - The diagnostics and the logs hold no clipboard contents, credentials or page data.
 
 ### `sig://terminal` and `sig://config` run programs with your full rights
