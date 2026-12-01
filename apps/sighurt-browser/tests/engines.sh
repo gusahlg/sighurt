@@ -1767,6 +1767,9 @@ downloads)
   cat >> "$out/config/sighurt/config.toml" <<CONF
 [routing.wpe]
 hosts = ["localhost"]
+# The default experience's NORMAL binds ctrl-s; this suite's bindings keymap does not.
+[keys.page]
+"ctrl-s" = "page.save"
 CONF
   # The other site of /dl/away: the same server on 127.0.0.2, the same port.
   SERVE_BIND=127.0.0.2 SERVE_PORT=$(cat "$out/port") python3 apps/sighurt-browser/tests/serve.py \
@@ -1783,6 +1786,24 @@ CONF
     done
     answer "$([[ -f "$dir/$1" && $(cat "$dir/$1") == "$2" ]]; echo $?)" "$(ls -A "$dir" | tr '\n' '|')"
   }
+  # same NAME FILE: whether the download folder holds NAME with exactly FILE's bytes, within 10 s.
+  same() {
+    local i
+    for ((i = 0; i < 40; i++)); do cmp -s "$dir/$1" "$2" && break; sleep 0.25; done
+    answer "$(cmp -s "$dir/$1" "$2"; echo $?)" "$(ls -A "$dir" | tr '\n' '|')"
+  }
+  # grows NAME: whether what a download of NAME has written (WebKit writes NAME.wkdownload until
+  # the end) grows over two seconds.
+  grows() {
+    local a b
+    a=$(cat "$dir/$1" "$dir/$1.wkdownload" 2>/dev/null | wc -c)
+    sleep 2
+    b=$(cat "$dir/$1" "$dir/$1.wkdownload" 2>/dev/null | wc -c)
+    answer "$([[ $b -gt $a ]]; echo $?)" "$a then $b bytes"
+  }
+  # What the folder holds at the end, sorted as ls sorts it.
+  finished=$(printf '%s\n' archive.zip echo.txt framed.txt made.txt named.txt page.html pic.png \
+    private.html "private (1).html" secret.bin "secret (1).bin" "secret (2).bin" | LC_ALL=C sort | tr '\n' '|')
   # back_on_page ENGINE URL: the tab shows the page of links again (Servo goes back to it).
   back_on_page() { sess 10 "url(1)=='$2' and seg(1)['engine']=='$1', (seg(1)['engine'], url(1))"; }
   downloads_checks() {
@@ -1838,16 +1859,58 @@ CONF
     check "$engine: and no file was made" "$(answer "$([[ $(ls -A "$dir" | wc -l) == "$before" ]]; echo $?)" "$(ls -A "$dir" | tr '\n' '|')")"
     open ":page.open $2/dl/start.html"
     back_on_page "$engine" "$url" > /dev/null
-    step "$engine: a slow download, then download.cancel"
+    step "$engine: page.save of a picture"
+    open ":page.open $2/dl/pic.png"
+    check "$engine: the picture opens" "$(back_on_page "$engine" "$2/dl/pic.png")"
+    sleep 1
+    open ":page.save"
+    check "$engine: page.save of a picture saves its bytes, as pic.png" "$(same pic.png "$out/pic.png")"
+    step "$engine: page.save of a page reached through a redirect"
+    open ":page.open $2/dl/to-private"
+    check "$engine: the redirect commits the private page" "$(back_on_page "$engine" "$2/dl/private.html")"
+    sleep 1
+    open ":page.save"
+    check "$engine: page.save fetches the committed address, beside the first save" "$(has "private (1).html" "<p>private page for a logged-in user</p>")"
+    open ":page.open $2/dl/start.html"
+    back_on_page "$engine" "$url" > /dev/null
+    sleep 1
+    step "$engine: a download link in a frame of the page's origin"
+    row 7
+    check "$engine: the frame's download, under the link's name" "$(has framed.txt "plain text the page names")"
+    check "$engine: and the page was not left" "$(back_on_page "$engine" "$url")"
+    step "$engine: a slow download, then another download while it runs"
     row 6
     for _ in $(seq 40); do [[ -e "$dir/slow.bin" ]] && break; sleep 0.25; done
+    back_on_page "$engine" "$url" > /dev/null
     sleep 1
-    info "$engine: while slow.bin downloads: $(ls -A "$dir" | tr '\n' '|')"
+    row 0
+    check "$engine: a second download while one runs" "$(has "secret (2).bin" "secret bytes for a logged-in user")"
+    check "$engine: and the first still runs" "$(grows slow.bin)"
+    step "$engine: a slow download whose tab is closed"
+    open ":tab.new $2/dl/start.html"
+    back_on_page "$engine" "$url" > /dev/null
+    sleep 1
+    row 6
+    for _ in $(seq 40); do [[ -e "$dir/slow (1).bin" ]] && break; sleep 0.25; done
+    back_on_page "$engine" "$url" > /dev/null
+    open ":tab.close"
+    check "$engine: the download outlives its tab" "$(grows "slow (1).bin")"
+    step "$engine: page.save of a page still loading"
+    open ":page.open $2/dl/slow.html"
+    check "$engine: the slow page commits while it loads" "$(sess 10 "url(1)=='$2/dl/slow.html', url(1)")"
+    sleep 1
+    open ":page.save"
+    for _ in $(seq 40); do [[ -e "$dir/slow.html" ]] && break; sleep 0.25; done
+    check "$engine: page.save of it is under way" "$(grows slow.html)"
+    info "$engine: while slow.bin, slow (1).bin and slow.html download: $(ls -A "$dir" | tr '\n' '|')"
+    step "$engine: download.cancel"
     open ":download.cancel"
     for _ in $(seq 40); do ls -A "$dir" | grep -q '^slow' || break; sleep 0.25; done
-    check "$engine: download.cancel stops it and leaves nothing of it" \
+    check "$engine: download.cancel stops every one and leaves nothing of them" \
       "$(answer "$(ls -A "$dir" | grep -q '^slow'; [[ $? == 1 ]]; echo $?)" "$(ls -A "$dir" | tr '\n' '|')")"
-    check "$engine: no partial file anywhere" "$(answer "$(ls -A "$dir" | grep -q 'wkdownload\|part'; [[ $? == 1 ]]; echo $?)" "$(ls -A "$dir" | tr '\n' '|')")"
+    sleep 1
+    check "$engine: the folder holds the finished files and nothing else" \
+      "$(answer "$([[ "$(ls -A "$dir" | LC_ALL=C sort | tr '\n' '|')" == "$finished" ]]; echo $?)" "$(ls -A "$dir" | tr '\n' '|')")"
     shot "$engine-downloads" 0
     key -M ctrl q -m ctrl
     wait_sig; code=$?

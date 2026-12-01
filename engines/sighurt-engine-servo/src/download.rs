@@ -52,10 +52,11 @@ pub(crate) const TAKE: &str =
 
 /// Evaluates to the document's address when it is the synthesized "unknown content" document
 /// (opaque origin, an http or https address, and exactly Servo's message in the body), else
-/// null.
+/// null. The origin is the document's (`window.origin`): `location.origin` is its URL's, which
+/// stays the server's when Servo makes the document opaque (`Document::mark_as_internal`).
 pub(crate) const UNKNOWN_CHECK: &str = r#"(function () {
   try {
-    if (location.origin !== 'null' || !/^https?:$/.test(location.protocol)) return null;
+    if (window.origin !== 'null' || !/^https?:$/.test(location.protocol)) return null;
     var body = document.body;
     if (!body || body.children.length !== 1) return null;
     var text = body.textContent;
@@ -156,6 +157,16 @@ pub(crate) fn web_url(text: &str) -> Option<String> {
     }
     let url = Url::parse(text).ok()?;
     matches!(url.scheme(), "http" | "https").then(|| url.into())
+}
+
+/// Whether `url` has the origin of `document`'s address (a tuple origin: an opaque one is
+/// nobody's).
+pub(crate) fn same_origin(url: &str, document: Option<&str>) -> bool {
+    let origin = |text: &str| Url::parse(text).ok().map(|u| u.origin());
+    match (origin(url), document.and_then(origin)) {
+        (Some(a), Some(b)) => a.is_tuple() && a == b,
+        _ => false,
+    }
 }
 
 /// The address the unknown-content check answered, if it answered one.
@@ -280,6 +291,17 @@ mod tests {
 
     fn text(s: &str) -> JSValue {
         JSValue::String(s.into())
+    }
+
+    #[test]
+    fn only_the_documents_origin_is_fetched() {
+        let page = Some("http://127.0.0.1:8000/dl/start.html");
+        assert!(same_origin("http://127.0.0.1:8000/dl/plain.txt", page));
+        assert!(!same_origin("http://127.0.0.1:8001/dl/plain.txt", page));
+        assert!(!same_origin("https://127.0.0.1:8000/dl/plain.txt", page));
+        assert!(!same_origin("http://localhost:8000/dl/plain.txt", page));
+        assert!(!same_origin("http://127.0.0.1:8000/", None));
+        assert!(!same_origin("data:text/plain,x", Some("data:text/plain,x")));
     }
 
     #[test]

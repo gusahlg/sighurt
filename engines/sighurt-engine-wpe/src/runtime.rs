@@ -74,6 +74,8 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glib::prelude::*;
@@ -95,6 +97,7 @@ use sighurt_api::services::{
 use sighurt_wayland::TargetLease;
 
 use crate::clipboard::{self, ClipboardCall};
+use crate::cookies::{self, CookieRequest, WpeCookieJar};
 use crate::download::{self, Fact, Transfer};
 use crate::ffi;
 use crate::glib_loop::GlibLoop;
@@ -290,6 +293,10 @@ pub struct WpeRuntime<T: WpeTarget = TargetLease> {
     profile_lock: Option<File>,
     failed: Option<String>,
     shut_down: bool,
+    /// The cookie jar the browser's own fetches ask, and the requests it sends (answered in
+    /// `pump`); the queue is dropped at shutdown.
+    cookie_jar: Arc<WpeCookieJar>,
+    cookie_requests: Option<Receiver<CookieRequest>>,
 }
 
 impl<T: WpeTarget> WpeRuntime<T> {
@@ -310,6 +317,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
         let glib = GlibLoop::new(waker.clone()).map_err(EngineError::Runtime)?;
         let profile_lock = config.profile.as_deref().and_then(lock_profile);
         let profile = profile_lock.as_ref().and(config.profile.clone());
+        let (cookie_jar, cookie_requests) = WpeCookieJar::new(waker.clone());
         Ok(Self {
             config,
             waker,
@@ -337,7 +345,29 @@ impl<T: WpeTarget> WpeRuntime<T> {
             profile_lock,
             failed: None,
             shut_down: false,
+            cookie_jar: Arc::new(cookie_jar),
+            cookie_requests: Some(cookie_requests),
         })
+    }
+
+    /// Answers the browser's fetches' requests for cookies: WebKit's own for that address.
+    /// Before the first view there is no network session, so no cookie.
+    fn serve_cookies(&mut self) {
+        let Some(requests) = &self.cookie_requests else {
+            return;
+        };
+        while let Ok(request) = requests.try_recv() {
+            match &self.platform {
+                Some(platform) if self.failed.is_none() => unsafe {
+                    let session = platform.session.as_ptr();
+                    let manager = ffi::webkit_network_session_get_cookie_manager(session);
+                    cookies::ask(manager, request);
+                },
+                _ => {
+                    let _ = request.reply.send(None);
+                }
+            }
+        }
     }
 
     pub fn diagnostics(&self) -> Diagnostics {
@@ -2566,6 +2596,7 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
         if self.failed.is_none() {
             self.sync_refresh();
             self.release_buffers();
+            self.serve_cookies();
             next = self.glib.as_mut().and_then(GlibLoop::iterate);
             self.handle_notes();
             self.kick_mutations();
@@ -2667,6 +2698,10 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
         }
     }
 
+    fn cookie_jar(&self) -> Option<Arc<dyn sighurt_api::services::CookieJar>> {
+        Some(Arc::clone(&self.cookie_jar) as Arc<dyn sighurt_api::services::CookieJar>)
+    }
+
     fn cancel_download(&mut self, download: RequestId) -> Result<(), EngineError> {
         if let Some(transfer) = self.downloads.get_mut(&download) {
             transfer.cancelled = true;
@@ -2690,6 +2725,7 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
             return;
         }
         self.shut_down = true;
+        self.cookie_requests = None;
         let views: Vec<ViewId> = self.pages.keys().copied().collect();
         for view in views {
             // A web process busy in a page's script (a loop, a huge DOM, a canvas filled each
@@ -2701,7 +2737,7 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
             self.close(view);
         }
         self.in_flight.clear();
-        // Transfers end with the runtime, silently; what this adapter reserved goes with them
+        // Transfers end with the runtime, silently; WebKit's intermediate file goes with them
         // (the browser removes its own files).
         for (_, mut transfer) in self.downloads.drain() {
             transfer.disconnect();

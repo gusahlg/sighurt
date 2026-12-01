@@ -3,11 +3,19 @@
 // it is for and why a page gains no power from it.
 (function () {
   'use strict';
-  // Subframes queue nothing: the adapter takes only the top-level document's queue.
-  if (window.top !== window) return;
-
   var MARK = '\u0001sighurt-download'; // keep in step with `download::MARKER`
   var NAME = '__sighurtDownloads'; // keep in step with `download::TAKE`
+  var PUT = '__sighurtPut'; // the top-level document's queue, for its same-origin frames
+
+  // The adapter takes only the top-level document's queue: a frame of the top's origin queues
+  // there (the adapter keeps only addresses of that origin anyway); any other frame, nothing.
+  var top = null;
+  if (window.top !== window) {
+    try {
+      if (window.top.location.origin !== location.origin) return;
+      top = window.top;
+    } catch (e) { return; }
+  }
   var QUEUE_MAX = 8; // items waiting to be taken
   var BLOBS_MAX = 32; // blobs remembered for URL.createObjectURL
   var BLOB_KEEP_MS = 30000; // how long a revoked blob stays readable
@@ -51,6 +59,10 @@
   };
 
   function put(item) {
+    if (top) {
+      try { top[PUT](item); } catch (e) {}
+      return;
+    }
     if (queue.length >= QUEUE_MAX) return;
     queue.push(item);
     debug.call(console, MARK);
@@ -139,6 +151,15 @@
     } catch (e) {}
     return dispatch.apply(this, arguments);
   };
+
+  if (top) return;
+
+  Object.defineProperty(window, PUT, {
+    value: function (item) { put(item); },
+    writable: false,
+    configurable: false,
+    enumerable: false,
+  });
 
   Object.defineProperty(window, NAME, {
     value: function () {

@@ -26,7 +26,10 @@ and the path), so the tests can count loads. Besides the files in PAGES:
                        whose /dl/echo is an attachment holding the Cookie header it got (or
                        "none"); /dl/archive.zip is a zip with no name; /dl/plain.txt is text;
                        /dl/private.html is an HTML page only with that cookie (page.save);
-                       /dl/slow.bin sends 64 KiB every half second of 16 MiB
+                       /dl/slow.bin sends 64 KiB every half second of 16 MiB, and /dl/slow.html
+                       is a page that does the same (page.save while it loads); /dl/to-private
+                       redirects to /dl/private.html; /dl/pic.png is a picture (PIC below);
+                       /dl/frame.html is the start page's frame, a download link to plain.txt
 
 SERVE_BIND (default 127.0.0.1) and SERVE_PORT (default: any) choose the address.
 """
@@ -38,6 +41,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import zlib
 
 pages, guests, port_file, log_file = sys.argv[1:5]
 lock = threading.Lock()
@@ -199,6 +203,29 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self.send_error(403)
         elif name == "again":
             self.redirect("/dl/secret.bin")
+        elif name == "to-private":
+            self.redirect("/dl/private.html")
+        elif name == "pic.png":
+            self.blob(PIC, "image/png")
+        elif name == "frame.html":
+            self.blob(b'<!DOCTYPE html><meta charset=utf-8><style>body{margin:0}a{display:block;'
+                      b'height:50px;background:#c63;color:#fff;font:20px sans-serif;line-height:50px}'
+                      b'</style><a href="/dl/plain.txt" download="framed.txt">a download link in a'
+                      b' frame</a>', "text/html; charset=utf-8")
+        elif name == "slow.html":
+            chunk = b"<!--" + b"x" * (64 * 1024 - 7) + b"-->\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(64 + 256 * len(chunk)))
+            self.end_headers()
+            try:
+                self.wfile.write(b"<!DOCTYPE html><title>slow</title><p>a slow page</p>".ljust(64))
+                for _ in range(256):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                    time.sleep(0.5)
+            except OSError:
+                pass
         elif name == "away":
             self.redirect(f"http://127.0.0.2:{port}/dl/echo")
         elif name == "echo":
@@ -225,6 +252,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         else:
             self.send_error(404)
 
+
+def png(width, height, rgb):
+    """A PNG of one colour."""
+    def chunk(kind, data):
+        body = kind + data
+        return len(data).to_bytes(4, "big") + body + zlib.crc32(body).to_bytes(4, "big")
+    rows = b"".join(b"\0" + bytes(rgb) * width for _ in range(height))
+    header = width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes([8, 2, 0, 0, 0])
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows))
+            + chunk(b"IEND", b""))
+
+
+# /dl/pic.png; engines.sh compares a saved copy with it (written next to the port file).
+PIC = png(64, 48, (40, 120, 200))
+with open(os.path.join(os.path.dirname(os.path.abspath(port_file)), "pic.png"), "wb") as f:
+    f.write(PIC)
 
 server = http.server.ThreadingHTTPServer(
     (os.environ.get("SERVE_BIND", "127.0.0.1"), int(os.environ.get("SERVE_PORT", "0"))), Handler)

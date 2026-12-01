@@ -531,6 +531,23 @@ functions! {
         storage: c_uint,
     );
     pub fn webkit_cookie_manager_set_accept_policy(manager: *mut GObject, policy: c_uint);
+    pub fn webkit_cookie_manager_get_cookies(
+        manager: *mut GObject,
+        uri: *const c_char,
+        cancellable: gpointer,
+        callback: GAsyncReadyCallback,
+        user_data: gpointer,
+    );
+    pub fn webkit_cookie_manager_get_cookies_finish(
+        manager: *mut GObject,
+        result: *mut GAsyncResult,
+        error: *mut *mut GError,
+    ) -> *mut GList;
+    // libsoup 3's, which WebKit links: found through WebKit's library.
+    pub fn soup_cookie_get_name(cookie: gpointer) -> *const c_char;
+    pub fn soup_cookie_get_value(cookie: gpointer) -> *const c_char;
+    pub fn soup_cookie_get_same_site_policy(cookie: gpointer) -> c_int;
+    pub fn soup_cookie_free(cookie: gpointer);
     pub fn webkit_web_view_get_type() -> GType;
     pub fn webkit_web_view_get_wpe_view(web_view: *mut WebKitWebView) -> *mut WPEView;
     pub fn webkit_web_view_get_settings(web_view: *mut WebKitWebView) -> *mut GObject;

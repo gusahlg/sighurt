@@ -736,6 +736,7 @@ impl Services {
                     Err(e) => Some(format!("Download of {name} failed: {e}")),
                 };
                 if let Some(last) = last {
+                    log::warn!("DLFIX {last}");
                     report.send(Completion::Status(last));
                 }
                 report.send(Completion::Finished(id));
