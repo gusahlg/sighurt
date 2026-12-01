@@ -22,6 +22,7 @@
 //!
 //! The previous out-of-process engine (`sig-servo`) is at git tag `gpui-baseline`.
 
+mod ask;
 pub mod delegate;
 mod download;
 pub mod input;

@@ -36,6 +36,9 @@
 //!   picture type, a second picture, a fake PNG) is dropped, so a page in `sig` can never
 //!   plant file names that a later paste would read as the user's own copy.
 //! - Camera, microphone, location and screen capture need the user's answer to a prompt.
+//! - A question to the user (`Service::Ask`: a dialog, a `<select>`, HTTP authentication) is
+//!   asked only by the page in front, with the keyboard, in a focused window, and a document
+//!   that keeps asking is silenced (docs/rewrite/prompt-2026-11-29.md).
 //! - Downloads are limited to one per [`DOWNLOAD_INTERVAL`] per tab.
 //! - What only Sighurt's own pages may ask for (`Service::Page`) is granted from the core's own
 //!   record of the view's page and that page's grants, never from the request's origin, which
@@ -57,7 +60,8 @@
 //! A request that fits none of this is refused. Requests are bounded per view
 //! ([`MAX_PENDING_REQUESTS`]).
 //!
-//! Must not own: performing a service (the executable does) or the prompt (the chrome).
+//! Must not own: performing a service (the executable does) or the prompt (`crate::state`'s, drawn
+//! by the frontends).
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -117,6 +121,9 @@ pub(crate) enum Requirement {
     /// An internal page's request: the view must be that page, with this grant (and for a
     /// terminal, the rest of the module documentation's rule).
     Page(PageGrant),
+    /// The user's answer to a question: whether it may be asked is the prompt's rule
+    /// (`crate::state`'s prompt: the page in front, with the keyboard, in a focused window).
+    Ask,
     /// Nothing: it is refused.
     Refused,
 }
@@ -138,6 +145,7 @@ pub(crate) fn requirement(service: &Service) -> Requirement {
         } if url.len() > MAX_URL || url::Url::parse(url).is_err() => Requirement::Refused,
         Service::Download { .. } => Requirement::Throttle,
         Service::Permission(permission) => Requirement::Prompt(*permission),
+        Service::Ask(_) => Requirement::Ask,
         Service::Page(request) => Requirement::Page(request.grant()),
     }
 }

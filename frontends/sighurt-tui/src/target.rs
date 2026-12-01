@@ -2,7 +2,8 @@
 //!
 //! Owns: one view's buffer, reused from frame to frame, the latest frame painted into it, and the
 //! metrics of the page area. Must not own: when a frame may be shown, how it is encoded, or which
-//! view is visible. The engine holds the [`TermTarget`]; the owner loop keeps a
+//! view is visible. A frame can be read cut to its top rows (`with_frame_top`) for a prompt
+//! over the page's bottom rows. The engine holds the [`TermTarget`]; the owner loop keeps a
 //! [`TargetHandle`] to the same slot. Both live on the owner thread.
 
 use std::cell::RefCell;
@@ -46,14 +47,31 @@ impl TargetHandle {
 
     /// Runs `f` on the stored frame if it was painted for `epoch`.
     pub fn with_frame<R>(&self, epoch: LayoutEpoch, f: impl FnOnce(&Frame<'_>) -> R) -> Option<R> {
+        self.with_frame_top(epoch, None, f)
+    }
+
+    /// [`Self::with_frame`] on the top `keep` of `of` rows of the frame, when `keep` is fewer
+    /// than `of`: the page rows a prompt does not cover. It is the same buffer cut short (rows
+    /// are top first), not a copy. The cut is in whole pixel rows, proportional to the cells.
+    pub fn with_frame_top<R>(
+        &self,
+        epoch: LayoutEpoch,
+        rows: Option<(u16, u16)>,
+        f: impl FnOnce(&Frame<'_>) -> R,
+    ) -> Option<R> {
         let mut slot = self.slot.borrow_mut();
-        let (painted, size) = slot.frame?;
+        let (painted, mut size) = slot.frame?;
         if painted != epoch {
             return None;
         }
         let stride = 4 * usize::try_from(size.width).ok()?;
+        if let Some((keep, of)) = rows.filter(|(keep, of)| keep < of && *of > 0) {
+            let cut = u64::from(size.height) * u64::from(keep) / u64::from(of);
+            size.height = u32::try_from(cut).ok()?;
+        }
+        let used = stride.checked_mul(usize::try_from(size.height).ok()?)?;
         let frame = Frame {
-            pixels: &mut slot.pixels,
+            pixels: slot.pixels.get_mut(..used)?,
             size,
             stride,
         };

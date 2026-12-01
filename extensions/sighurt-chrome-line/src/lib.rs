@@ -27,9 +27,17 @@
 //! shows no engine's page (`sig://home`, an error), a few lines of text say what there is: for
 //! `sig://home`, the standard chrome's sections as plain lines, a link as its address.
 //!
-//! Its surfaces, bottom to top: [`PAGE`] while it draws the page area, and [`LINE`]. While the
-//! window is fullscreen, the line is listed only while it has the keyboard or there is status
-//! text, over the page, which keeps the whole window. It repaints only what changed, and
+//! Its surfaces, bottom to top: [`PAGE`] while it draws the page area, [`LINE`], and [`PROMPT`]
+//! while the browser asks the user a question ([`Snapshot::prompt`]). While the window is
+//! fullscreen, the line is listed only while it has the keyboard or there is status text, over
+//! the page, which keeps the whole window.
+//!
+//! The question is sighurt-ui's panel ([`PromptPanel`], one implementation for both window
+//! chromes) at the top of the page area. While the line has the keyboard and a question is open,
+//! keys, text and pastes are the panel's, not the line's: Enter accepts, Escape cancels, Down and
+//! Tab choose the next choice, Up and Shift+Tab the previous, and any other key edits the
+//! question's input, if it has one; the host's keyboard focus follows the input's text field on
+//! [`PROMPT`] (a password's with the password hints). The line keeps what it showed. It repaints only what changed, and
 //! nothing ticks: the caret is steady.
 //!
 //! Must not own: browser state (the core's, which arrives as snapshots), targets and placement
@@ -53,6 +61,7 @@ use sighurt_ui::extension::{
     contained, readable_url, Chrome, ChromeAction, ChromeEvent, ChromeKind, ChromeLayout,
     ChromeSurface, InlineCompletion, SurfaceName, TextField, Theme,
 };
+use sighurt_ui::prompt::PromptPanel;
 use sighurt_ui::state::{is_home, NO_SUCH_PAGE};
 use sighurt_ui::text_edit::TextEditor;
 use sighurt_ui::{Fonts, Pen, Rgba, ShapedText, Snapshot, TabContent, TextStyle};
@@ -61,6 +70,8 @@ use sighurt_ui::{Fonts, Pen, Rgba, ShapedText, Snapshot, TabContent, TextStyle};
 pub const LINE: SurfaceName = "line";
 /// The page area, while the line chrome draws a page there.
 pub const PAGE: SurfaceName = "page";
+/// The question's panel ([`sighurt_ui::prompt`]), above the line.
+pub use sighurt_ui::prompt::PROMPT;
 
 /// The line's height at the default font size, 14 px.
 const HEIGHT: f32 = 28.0;
@@ -133,7 +144,9 @@ pub struct Line {
     /// the search.
     find: Option<String>,
     /// The field the executable was last told about, so only changes are reported.
-    text_input: Option<TextInputState>,
+    text_input: Option<TextField>,
+    /// The question the snapshot holds, as shown.
+    prompt: PromptPanel,
     cursor: Cursor,
     /// The pointer is over the engine button.
     label_hover: bool,
@@ -191,6 +204,7 @@ impl Line {
             completion: InlineCompletion::default(),
             find: None,
             text_input: None,
+            prompt: PromptPanel::new(),
             cursor: Cursor::Default,
             line_changed: true,
             page_changed: true,
@@ -237,24 +251,63 @@ impl Line {
         matches!(content, Some(TabContent::Internal | TabContent::Error(_)))
     }
 
+    /// The window as one rectangle.
+    fn window_rect(&self) -> WindowRect {
+        WindowRect {
+            x: 0,
+            y: 0,
+            width: self.window.width,
+            height: self.window.height,
+        }
+    }
+
+    /// The page area the question's panel lies over: the whole window in fullscreen.
+    fn prompt_page(&self) -> WindowRect {
+        match self.snapshot.fullscreen && !self.draws_page() {
+            true => self.window_rect(),
+            false => self.page_rect(),
+        }
+    }
+
+    /// Tells the question's panel what the snapshot holds and where the page area is.
+    fn sync_prompt(&mut self) {
+        let page = self.prompt_page();
+        let size = self.theme.font_size;
+        self.prompt.sync(self.snapshot.prompt.as_ref(), page, size);
+    }
+
+    /// The question's surface, last, while one is open and fits.
+    fn prompt_surface(&self) -> Option<ChromeSurface> {
+        let rect = self.prompt.rect();
+        (!rect.size().is_empty()).then(|| ChromeSurface::new(PROMPT, rect))
+    }
+
     fn relayout(&mut self) {
         let line = ChromeSurface::new(LINE, self.line_rect());
         if self.snapshot.fullscreen && !self.draws_page() {
             // Over the page, which keeps the whole window, and only while it is needed.
-            let window = WindowRect {
-                x: 0,
-                y: 0,
-                width: self.window.width,
-                height: self.window.height,
-            };
+            let window = self.window_rect();
             let needed = self.focused || self.error.is_some() || self.snapshot.status.is_some();
-            let surfaces = needed.then_some(line).into_iter().collect();
-            self.layout = ChromeLayout::new(window, surfaces);
+            let surfaces = needed.then_some(line).into_iter();
+            self.layout =
+                ChromeLayout::new(window, surfaces.chain(self.prompt_surface()).collect());
             return;
         }
         let page = self.page_rect();
         let page_surface = self.draws_page().then(|| ChromeSurface::new(PAGE, page));
-        self.layout = ChromeLayout::new(page, page_surface.into_iter().chain([line]).collect());
+        let surfaces = page_surface
+            .into_iter()
+            .chain([line])
+            .chain(self.prompt_surface());
+        self.layout = ChromeLayout::new(page, surfaces.collect());
+    }
+
+    /// Whether the latest layout lists the question's panel.
+    fn lists_prompt(&self) -> bool {
+        self.layout
+            .surfaces
+            .iter()
+            .any(|surface| surface.name == PROMPT)
     }
 
     /// Whether the latest layout lists the line.
@@ -669,13 +722,19 @@ impl Line {
         }
         self.line_changed |= self.editor.scroll() != before;
 
-        let text_input = self.focused.then(|| self.text_input_state());
-        if text_input != self.text_input {
-            self.text_input = text_input.clone();
-            let field = text_input.map(|state| TextField::new(LINE, state));
+        self.sync_prompt();
+        // While a question is open the keyboard is its: its input's field, or none.
+        let field = match (self.focused, self.prompt.is_open()) {
+            (true, true) => self.prompt.text_field(&mut self.fonts),
+            (true, false) => Some(TextField::new(LINE, self.text_input_state())),
+            (false, _) => None,
+        };
+        if field != self.text_input {
+            self.text_input = field.clone();
             actions.push(ChromeAction::TextInput(field));
         }
         let listed = self.lists_line();
+        let prompt_listed = self.lists_prompt();
         self.relayout();
         // A line listed again after fullscreen hid it is drawn again, changed or not.
         let changed = std::mem::take(&mut self.line_changed);
@@ -684,6 +743,11 @@ impl Line {
         }
         if std::mem::take(&mut self.page_changed) && self.draws_page() {
             actions.push(ChromeAction::Repaint(PAGE));
+        }
+        // The panel repaints when it changed, or when it is listed anew.
+        let prompt_changed = self.prompt.take_dirty();
+        if self.lists_prompt() && (prompt_changed || !prompt_listed) {
+            actions.push(ChromeAction::Repaint(PROMPT));
         }
         actions
     }
@@ -983,6 +1047,7 @@ impl Chrome for Line {
         );
         let actions = match event {
             ChromeEvent::Configure { theme, settings } => {
+                self.prompt.invalidate();
                 let position = settings.get("position").and_then(Value::as_str);
                 self.bottom = position == Some("bottom");
                 let label = settings.get("engine-label").and_then(Value::as_bool);
@@ -994,6 +1059,7 @@ impl Chrome for Line {
             }
             ChromeEvent::Resize(size) => {
                 if size != self.window {
+                    self.prompt.invalidate();
                     self.window = size;
                     (self.line_changed, self.page_changed) = (true, true);
                 }
@@ -1028,6 +1094,7 @@ impl Chrome for Line {
             }
             ChromeEvent::WindowFocus(event) => {
                 self.window_active = event == FocusEvent::Activated;
+                self.prompt.invalidate();
                 if !self.window_active {
                     self.line_changed |= self.label_pressed;
                     self.label_pressed = false;
@@ -1035,7 +1102,28 @@ impl Chrome for Line {
                 self.line_changed |= self.focused;
                 Vec::new()
             }
+            ChromeEvent::Pointer {
+                surface: PROMPT,
+                event,
+            } => {
+                let rect = self.prompt.rect();
+                let mut actions = self.prompt.pointer(rect, &event);
+                let cursor = match self.prompt.hovering() {
+                    true => Cursor::Pointer,
+                    false => Cursor::Default,
+                };
+                self.set_cursor(cursor, &mut actions);
+                actions
+            }
             ChromeEvent::Pointer { surface, event } => self.pointer(surface, &event),
+            // Keys and text are the question's while one is open.
+            ChromeEvent::Key(key) if self.focused && self.prompt.is_open() => self.prompt.key(&key),
+            ChromeEvent::TextInput(event) if self.focused && self.prompt.is_open() => {
+                self.prompt.text_input(&event)
+            }
+            ChromeEvent::Pasted { request, text } if self.prompt.expects(request) => {
+                self.prompt.paste(request, &text)
+            }
             ChromeEvent::Key(key) if self.focused && key.state == ButtonState::Pressed => {
                 self.key(&key)
             }
@@ -1077,6 +1165,11 @@ impl Chrome for Line {
         match surface {
             LINE => self.paint_line(pen),
             PAGE => self.paint_page(pen),
+            PROMPT => {
+                let colors = self.theme.colors;
+                self.prompt
+                    .draw(pen, &mut self.fonts, &colors, self.window_active);
+            }
             _ => pen.clear(Rgba {
                 a: 255,
                 ..self.theme.colors.bg

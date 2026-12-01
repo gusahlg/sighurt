@@ -173,6 +173,8 @@ pub fn snapshot(
         fullscreen: core.fullscreen().window,
         commands: core.config().custom_commands(),
         labels: core.labels().to_vec(),
+        // Contained with the other strings outside the tabs by `Snapshot::contain` below.
+        prompt: core.prompt(),
         ..Snapshot::default()
     };
     let count = cache.tabs.len();
@@ -733,18 +735,21 @@ mod tests {
     }
 
     #[test]
-    fn a_ninth_name_is_refused_and_reported_once() {
-        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    fn a_tenth_name_is_refused_and_reported_once() {
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
         let surfaces: Vec<_> = names.iter().map(|&n| (n, rect(0, 0, 10, 10))).collect();
         let mut targets = ChromeTargets::default();
         let placing = targets.place(&layout(&surfaces), WINDOW);
         assert_eq!(placing.surfaces.len(), MAX_SURFACES);
-        assert_eq!(placing.refused, ["i"]);
+        assert_eq!(placing.refused, ["j"]);
         let placing = targets.place(&layout(&surfaces), WINDOW);
-        assert_eq!((placing.surfaces.len(), placing.refused.len()), (8, 0));
-        // A known name stays placeable while the ninth is refused.
+        assert_eq!(
+            (placing.surfaces.len(), placing.refused.len()),
+            (MAX_SURFACES, 0)
+        );
+        // A known name stays placeable while the tenth is refused.
         let placing = targets.place(
-            &layout(&[("i", rect(0, 0, 1, 1)), ("a", rect(0, 0, 1, 1))]),
+            &layout(&[("j", rect(0, 0, 1, 1)), ("a", rect(0, 0, 1, 1))]),
             WINDOW,
         );
         let visible: Vec<_> = placing

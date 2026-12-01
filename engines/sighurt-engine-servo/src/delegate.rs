@@ -12,11 +12,12 @@
 //! A navigation the page asks for is held as a [`PageNavigation`], which denies it when dropped
 //! unanswered (Servo's own `NavigationRequest` allows it), so it goes ahead only if allowed.
 //!
-//! Requests the API has no answer for are dropped on arrival, which resolves them closed, as
-//! decision 16 deferred them: `<select>` menus keep their selection, colour pickers their
-//! colour, `alert` is acknowledged, `confirm` and `prompt` are cancelled, context menus are
-//! dismissed; Servo's own defaults send no HTTP credentials and refuse protocol handlers,
-//! Bluetooth and devtools.
+//! Dialogs (`alert`, `confirm`, `prompt`), `<select>` menus, `beforeunload` and HTTP
+//! authentication are questions for the user: they are queued like the rest and the runtime asks
+//! the browser (`Service::Ask`, [`crate::ask`]). The requests the API has no answer for are
+//! dropped on arrival, which resolves them closed (decision 16): colour pickers keep their
+//! colour, context menus are dismissed; Servo's own defaults refuse protocol handlers, Bluetooth
+//! and devtools.
 //! Console messages are page data: bodies are logged at `debug` under `sighurt::console`, cut
 //! and escaped, never trusted. A warn line is only a per-view count, with no message text.
 //!
@@ -30,10 +31,10 @@ use std::mem::Discriminant;
 use std::time::{Duration, Instant};
 
 use servo::{
-    ClipboardDelegate, ConsoleLogLevel, CreateNewWebViewRequest, Cursor, EmbedderControl,
-    EmbedderControlId, InputEventId, InputEventResult, JSValue, LoadStatus, NavigationRequest,
-    PermissionRequest, ServoDelegate, ServoError, StringRequest, TraversalId, WebView,
-    WebViewDelegate, WebViewId,
+    AllowOrDenyRequest, AuthenticationRequest, ClipboardDelegate, ConsoleLogLevel,
+    CreateNewWebViewRequest, Cursor, EmbedderControl, EmbedderControlId, InputEventId,
+    InputEventResult, JSValue, LoadStatus, NavigationRequest, PermissionRequest, ServoDelegate,
+    ServoError, StringRequest, TraversalId, WebView, WebViewDelegate, WebViewId,
 };
 use sighurt_api::ids::DocumentGeneration;
 use url::Url;
@@ -58,8 +59,13 @@ pub(crate) enum Note {
     /// The page opens a new browsing context (`target=_blank`, `window.open`).
     CreateNew(CreateNewWebViewRequest),
     Permission(PermissionRequest),
-    /// An input method or file picker the page wants; other controls are resolved on arrival.
+    /// An input method, file picker, dialog or `<select>` the page wants; other controls are
+    /// resolved on arrival.
     Control(EmbedderControl),
+    /// A `beforeunload` handler asks to stay: allowed when dropped.
+    Unload(AllowOrDenyRequest),
+    /// A server asks for HTTP credentials: refused when dropped.
+    Authentication(AuthenticationRequest),
     HideControl(EmbedderControlId),
     ClipboardRead(StringRequest),
     /// New clipboard text; `None` empties the clipboard.
@@ -411,16 +417,22 @@ impl WebViewDelegate for Delegate {
         self.note(&webview, Note::Permission(request));
     }
 
+    fn request_unload(&self, webview: WebView, request: AllowOrDenyRequest) {
+        self.note(&webview, Note::Unload(request));
+    }
+
+    fn request_authentication(&self, webview: WebView, request: AuthenticationRequest) {
+        self.note(&webview, Note::Authentication(request));
+    }
+
     fn show_embedder_control(&self, webview: WebView, control: EmbedderControl) {
         match control {
-            EmbedderControl::InputMethod(_) | EmbedderControl::FilePicker(_) => {
-                self.note(&webview, Note::Control(control))
-            }
+            EmbedderControl::InputMethod(_)
+            | EmbedderControl::FilePicker(_)
+            | EmbedderControl::SelectElement(_)
+            | EmbedderControl::SimpleDialog(_) => self.note(&webview, Note::Control(control)),
             // Resolved as dismissed when dropped (decision 16).
-            EmbedderControl::SelectElement(_)
-            | EmbedderControl::ColorPicker(_)
-            | EmbedderControl::SimpleDialog(_)
-            | EmbedderControl::ContextMenu(_) => {}
+            EmbedderControl::ColorPicker(_) | EmbedderControl::ContextMenu(_) => {}
         }
     }
 

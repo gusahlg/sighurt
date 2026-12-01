@@ -310,7 +310,8 @@ ctrl-wheel-down = "page.zoom-out"
 # page.scroll top|bottom, page.open-clipboard,
 # page.find [text], page.find-next, page.find-previous, page.find-stop,
 # page.hint [follow|tab|copy|image], page.exit-fullscreen, clipboard.copy <text>, file.choose <path>, location.focus [text],
-# input.mode <name>, history.clear, download.cancel, page.save,
+# input.mode <name>, history.clear, download.cancel, page.save, tab.pick, prompt.accept,
+# prompt.cancel, prompt.next, prompt.previous,
 # browser.home, browser.fullscreen, browser.quit, site.forget [host], the chrome's own,
 # chrome.<action>, and the ones [commands] below defines, such as help. Tabs count from 1.
 #
@@ -368,6 +369,18 @@ ctrl-wheel-down = "page.zoom-out"
 # not file.choose; until then file.choose still answers it, and location.focus opens the line for
 # it again. A click in the page cancels it at once. It is a command so a key or an alias can run
 # it too; with no chooser open it is a notice.
+#
+# A page's question (alert, confirm, prompt, "leave this page?", a <select>'s options, a sign-in
+# a site asks for, a permission such as the camera) opens the prompt: one question at a time, over
+# the page, with the asking site named in sig's own words. It takes the keyboard: Enter is
+# prompt.accept (the selected answer, with what was typed), Escape prompt.cancel, Up and Down (or
+# Tab and Shift+Tab) prompt.previous and prompt.next, and typing edits its line or filters a long
+# list. Bind them in [keys.location], which applies while the prompt has the keyboard. Only the
+# page in front, with the keyboard, in a window that has it, may ask; any other command, a click
+# in the page or another tab ends the question with its cancelling answer. A page that asks three
+# times within ten seconds is not asked about again until it loads another page. A permission
+# prompt starts on Refuse. tab.pick asks which tab to show: typing filters the tabs by title or
+# address, Enter selects one.
 #
 # site.forget [host] forgets one site's cookies and stored data in every engine that keeps
 # any. With no argument it is the page shown; an argument is that host, and there are no

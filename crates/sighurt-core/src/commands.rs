@@ -126,6 +126,20 @@ impl BrowserState {
         ) {
             self.dismiss_choice(fx);
         }
+        // The prompt is modal: any other command ends it first (a way out). The chrome's own
+        // (`chrome.refresh` redraws the terminal) concern only its drawing.
+        if !matches!(
+            command,
+            Command::PromptAccept
+                | Command::PromptCancel
+                | Command::PromptNext
+                | Command::PromptPrevious
+                | Command::InputMode(_)
+                | Command::Custom(..)
+                | Command::Chrome(_)
+        ) {
+            self.end_prompt(fx);
+        }
         match command {
             // A mode switch alone never gives a page that came to the front by itself its
             // typing back (docs/rewrite/experience-2026-11-15.md, §1.1).
@@ -316,6 +330,11 @@ impl BrowserState {
                 fx.push(Effect::ClipboardWrite(text));
                 None
             }
+            Command::TabPick => return self.tab_pick(fx),
+            Command::PromptAccept => return self.prompt_accept(fx),
+            Command::PromptCancel => return self.prompt_cancel(fx),
+            Command::PromptNext => return self.prompt_step(1, fx),
+            Command::PromptPrevious => return self.prompt_step(-1, fx),
             Command::FileChoose(path) => {
                 self.file_choose(path, fx);
                 None

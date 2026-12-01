@@ -75,6 +75,9 @@ ids! {
     RequestId;
     /// An input seat: a group of input devices the compositor treats as one user's.
     SeatId;
+    /// One question the browser puts to the user (`crate::prompt`), or one step of it, until
+    /// it is answered or ends.
+    PromptId;
     /// A terminal an internal page started (`sighurt_api::services::PageRequest::PtyOpen`), from
     /// its program's start until it ends. The executable allocates it; the engine receives the
     /// terminal's master side by it, once.

@@ -23,6 +23,9 @@
 //! column 0 and cut to the row's width ([`ChromeState::labels`], by label id). It takes its
 //! row after every other line, and only if more than that row is left, so it is the first line
 //! dropped before the page loses its last row; a label with no spans is a blank row.
+//!
+//! The prompt's rows ([`crate::prompt`]) are drawn over the page by the owner loop after this;
+//! it uses this module's `editor_line` and `fit_cols`.
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -666,7 +669,7 @@ const PROMPT: &str = "→ ";
 /// The find field's prompt.
 const FIND_PROMPT: &str = "/";
 
-fn editor_line(editor: &LineEditor, prompt: &str, cols: u16) -> (String, Option<u16>) {
+pub(crate) fn editor_line(editor: &LineEditor, prompt: &str, cols: u16) -> (String, Option<u16>) {
     let cols = usize::from(cols);
     let prompt_width = prompt.width();
     if cols == 0 {
@@ -723,7 +726,7 @@ fn put_spans(grid: &mut Grid, row: u16, spans: &[Span], cols: u16) {
     }
 }
 
-fn fit_cols(text: &str, cols: u16) -> String {
+pub(crate) fn fit_cols(text: &str, cols: u16) -> String {
     let cols = usize::from(cols);
     if text.width() <= cols {
         return text.to_string();

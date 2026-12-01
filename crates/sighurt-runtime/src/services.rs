@@ -417,7 +417,10 @@ impl Services {
             Service::PickFiles { .. } => Some(Err(ServiceError::Failed(
                 "a file chooser is answered with file.choose".into(),
             ))),
-            Service::Permission(_) | Service::Page(_) => Some(Err(ServiceError::Unsupported)),
+            // The core never hands these over: it answers them itself.
+            Service::Permission(_) | Service::Page(_) | Service::Ask(_) => {
+                Some(Err(ServiceError::Unsupported))
+            }
         }
     }
 

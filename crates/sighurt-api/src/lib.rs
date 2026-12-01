@@ -19,7 +19,9 @@
 //!   show text instead of pixels.
 //! - [`hints`]: what one can activate in a view's viewport now, for link hints (`page.hint`).
 //! - [`services`]: privileged requests (clipboard, downloads, file pickers, external URLs,
-//!   permissions) and their answers.
+//!   permissions, questions to the user) and their answers.
+//! - [`prompt`]: the one question the browser puts to the user: what a page asks, what it is
+//!   answered, and what frontends draw.
 //! - [`commands`]: the browser commands users bind keys to, such as `tab.new`.
 //! - [`settings`]: the values of a keymap's or chrome's own table of the configuration.
 //! - [`keymap`]: the data the core's key engine runs ([`Keys`](keymap::Keys): modes,
@@ -45,6 +47,7 @@ pub mod ids;
 pub mod input;
 pub mod keymap;
 pub mod present;
+pub mod prompt;
 pub mod semantic;
 pub mod services;
 pub mod settings;

@@ -110,6 +110,18 @@ pub(crate) fn paint(frame: Frame<'_>, scene: &Scene, metrics: Metrics) {
         (Page::Fullscreen | Page::FullscreenUnasked, false) => {
             stripes(&mut canvas, rgb(0x172554), rgb(0x1e3a8a))
         }
+        (
+            Page::AskAlert
+            | Page::AskConfirm
+            | Page::AskPrompt
+            | Page::AskLeave
+            | Page::AskSelect
+            | Page::AskCredentials
+            | Page::AskPermission
+            | Page::AskLoop
+            | Page::AskLater,
+            false,
+        ) => stripes(&mut canvas, rgb(0x14532d), rgb(0x166534)),
         (Page::Animation, false) => animation(&mut canvas, scene.elapsed),
         // Where the contract's conversion puts the pointer, as the status text says.
         (Page::Resize, false) => resize(&mut canvas, scene.pointer.map(|p| metrics.to_buffer(p))),

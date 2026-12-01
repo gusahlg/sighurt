@@ -60,10 +60,16 @@ tools/headless-sway --renderer gles2 -- target/debug/examples/servo-window --exi
   scrolling. Touchpad deltas go as they come. Servo's script thread
   renders 4 ms after a pending key, wheel or button event instead of upstream's 20 ms
   (`third_party/servo-script/SIGHURT-PATCH.md`), so input-driven frames follow the display.
-- **Services.** Clipboard reads and writes, permissions (camera, microphone, geolocation) and
-  file pickers are service requests the browser decides on; anything else Servo asks for is
-  refused. `<select>`, colour pickers, `alert`/`confirm`/`prompt`, context menus and HTTP
-  authentication are resolved closed (decision 16). Servo 0.7 still has no stop API: `Stop`
+- **Services.** Clipboard reads and writes, permissions (camera, microphone, geolocation),
+  file pickers and questions for the user (`Service::Ask`, `src/ask.rs`) are service requests the
+  browser decides on; anything else Servo asks for is refused. The questions are `alert`,
+  `confirm` and `prompt`, a `<select>`'s options, `beforeunload` (`request_unload`, which Servo
+  0.7 asks only when a handler cancelled the unload or set a return value) and HTTP
+  authentication. A `<select multiple>` is not asked (it is submitted unchanged). A question
+  that ends unanswered (withdrawn, document replaced, view closed, shutdown) gets Servo's own
+  default: `alert` acknowledged, `confirm` and `prompt` cancelled, the `<select>` unchanged,
+  credentials refused, the page left. Colour pickers and context menus are still resolved
+  closed (decision 16). Servo 0.7 still has no stop API: `Stop`
   runs `window.stop()`.
 - **Failures.** A page crash is `ViewFailed`: Servo shows its crash page, and the view's next
   navigation loads in a new WebView, since Servo keeps sending the crashed site's pages to the

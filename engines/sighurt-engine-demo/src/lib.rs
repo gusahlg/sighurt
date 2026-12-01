@@ -26,6 +26,21 @@
 //!   it commits, with no click: what a page may not do by itself.
 //! - `demo:open-sig`: a click asks to open `sig://help` in the page's own view and in a new
 //!   tab, as a hostile page would: the browser refuses both.
+//! - `demo:ask-alert`, `demo:ask-confirm`, `demo:ask-prompt`, `demo:ask-leave`,
+//!   `demo:ask-select`, `demo:ask-credentials`, `demo:ask-permission`: a click, a fresh key
+//!   press (not a repeat, not Escape) or activating the button in text mode asks the matching question as a `ServiceRequested`
+//!   (`Service::Ask`, or `Service::Permission(Camera)`), at most one in flight per view. The
+//!   answer becomes the page's whole title: `answer: yes`, `answer: no`, `answer: text <t>`,
+//!   `answer: choice <i>`, `answer: credentials <user> <n>` (`n`: the password's length in
+//!   bytes), `answer: granted`, `answer: cancelled` (any error to an `Ask`) or
+//!   `answer: denied` (any error to the permission). A new document reports `ServiceCancelled`
+//!   for a question still open and ignores a late answer to an old request.
+//! - `demo:ask-loop`: each click asks an alert, and every answer asks the next at once, as a
+//!   hostile page's alert loop does; the title counts: `answer: alerts <n>`. An error ends it
+//!   with `answer: cancelled`.
+//! - `demo:ask-later`: a click asks a confirm only [`ASK_LATER`] after, with a pump deadline,
+//!   so a test can switch tabs meanwhile.
+//!
 //! - `demo:hints`: a page of link-hint targets at fixed places ([`HINTS_PAGE`]: three links, two
 //!   buttons' worth of controls, a text field, one element half outside a small view and one
 //!   below the first 400 logical pixels), painted in flat colours whatever the view's size.
@@ -100,10 +115,11 @@ use sighurt_api::input::{
     ButtonState, InputKind, Key, PointerEvent, ScrollDelta, TextInputState, TextPurpose,
 };
 use sighurt_api::present::CpuTarget;
+use sighurt_api::prompt::{Answer, Question, SelectOption};
 use sighurt_api::semantic::{NodeId, NodeKind, SemanticAction, SemanticNode, SemanticSnapshot};
 use sighurt_api::services::{
-    ClipboardData, Pasted, Selection, Service, ServiceReply, ServiceRequest, ServiceResult,
-    MAX_PASTE,
+    ClipboardData, Pasted, Permission, Selection, Service, ServiceReply, ServiceRequest,
+    ServiceResult, MAX_PASTE,
 };
 
 /// Prints `demo-status: <text>` on stderr when `SIG_DEMO_STATUS_LOG` is set: what the engine
@@ -161,6 +177,9 @@ pub const DEMO_PNG: [u8; 73] = [
 /// grace period (150 ms), so the fallback shows.
 pub const SLOW_FRAME: Duration = Duration::from_millis(400);
 
+/// How long `demo:ask-later` waits after a click before it asks.
+pub const ASK_LATER: Duration = Duration::from_secs(2);
+
 /// Most events one pump hands over.
 const MAX_EVENTS_PER_PUMP: usize = 256;
 /// Characters of typed text a page keeps in its title.
@@ -186,6 +205,24 @@ pub enum Page {
     /// A page that asks to open `sig://help`, in its own view and in a new tab, when clicked:
     /// what no page may do.
     OpenSig,
+    /// `demo:ask-alert`: a click asks an alert.
+    AskAlert,
+    /// `demo:ask-confirm`: a click asks a confirm.
+    AskConfirm,
+    /// `demo:ask-prompt`: a click asks for text.
+    AskPrompt,
+    /// `demo:ask-leave`: a click asks the leave question.
+    AskLeave,
+    /// `demo:ask-select`: a click opens a select of 12 options.
+    AskSelect,
+    /// `demo:ask-credentials`: a click asks for HTTP credentials.
+    AskCredentials,
+    /// `demo:ask-permission`: a click asks for the camera.
+    AskPermission,
+    /// `demo:ask-loop`: every answer to an alert asks the next.
+    AskLoop,
+    /// `demo:ask-later`: a click asks a confirm after [`ASK_LATER`].
+    AskLater,
     /// A page whose click writes a PNG picture to the clipboard, as a "copy image" button does.
     CopyImage,
     /// A page of link-hint targets at fixed places ([`HINTS_PAGE`]).
@@ -480,6 +517,15 @@ impl Page {
             "fullscreen" => Ok(Self::Fullscreen),
             "fullscreen-unasked" => Ok(Self::FullscreenUnasked),
             "open-sig" => Ok(Self::OpenSig),
+            "ask-alert" => Ok(Self::AskAlert),
+            "ask-confirm" => Ok(Self::AskConfirm),
+            "ask-prompt" => Ok(Self::AskPrompt),
+            "ask-leave" => Ok(Self::AskLeave),
+            "ask-select" => Ok(Self::AskSelect),
+            "ask-credentials" => Ok(Self::AskCredentials),
+            "ask-permission" => Ok(Self::AskPermission),
+            "ask-loop" => Ok(Self::AskLoop),
+            "ask-later" => Ok(Self::AskLater),
             "copy-image" => Ok(Self::CopyImage),
             "hints" => Ok(Self::Hints),
             "hints-many" => Ok(Self::HintsMany),
@@ -507,6 +553,52 @@ impl Page {
             Self::Hints => "Hints",
             Self::HintsMany => "Demo: many hints",
             Self::Picture => "Demo: a picture",
+            Self::AskAlert => "Demo: click for an alert",
+            Self::AskConfirm => "Demo: click for a confirm",
+            Self::AskPrompt => "Demo: click for a prompt",
+            Self::AskLeave => "Demo: click for a leave question",
+            Self::AskSelect => "Demo: click for a select",
+            Self::AskCredentials => "Demo: click for credentials",
+            Self::AskPermission => "Demo: click for a permission",
+            Self::AskLoop => "Demo: click for an alert loop",
+            Self::AskLater => "Demo: click for a late confirm",
+        }
+    }
+
+    /// What the `ask-*` pages ask.
+    fn service(self) -> Option<Service> {
+        let ask = |question| Some(Service::Ask(question));
+        match self {
+            Self::AskAlert | Self::AskLoop => ask(Question::Alert {
+                message: "Hello from demo".into(),
+            }),
+            Self::AskConfirm | Self::AskLater => ask(Question::Confirm {
+                message: "Delete everything?\nThis cannot be undone.".into(),
+            }),
+            Self::AskPrompt => ask(Question::Text {
+                message: "Your name?".into(),
+                default: "Ann".into(),
+            }),
+            Self::AskLeave => ask(Question::Leave {
+                message: String::new(),
+            }),
+            Self::AskSelect => ask(Question::Select {
+                options: (1..=12)
+                    .map(|n| SelectOption {
+                        label: format!("Option {n}"),
+                        group: (n >= 7).then(|| "More".to_owned()),
+                        disabled: n == 3,
+                    })
+                    .collect(),
+                selected: Some(0),
+            }),
+            Self::AskCredentials => ask(Question::Credentials {
+                host: "demo.test".into(),
+                realm: Some("Demo realm".into()),
+                proxy: false,
+            }),
+            Self::AskPermission => Some(Service::Permission(Permission::Camera)),
+            _ => None,
         }
     }
 }
@@ -544,6 +636,18 @@ struct View<T: CpuTarget> {
     find: Option<(RequestId, u32, u32)>,
     /// The page's element is fullscreen (`demo:fullscreen`).
     fullscreen: bool,
+    /// The `ask-*` request the core has not answered.
+    asking: Option<RequestId>,
+    /// `demo:ask-later`: when it asks.
+    ask_at: Option<Instant>,
+    /// What the last answer was, shown as the whole title.
+    answer: Option<String>,
+    /// `demo:ask-loop`: alerts answered.
+    alerts: u32,
+    /// A question of this view ended without an answer since the last pump: the click that
+    /// ended it (the browser hands it on to the page) asks nothing, as a click outside an open
+    /// dropdown does not open it again.
+    dismissed: bool,
     /// `demo:hints`: how often its button was pressed (its checkbox is `agreed`).
     presses: u32,
 }
@@ -570,8 +674,82 @@ impl<T: CpuTarget> View<T> {
             colour: 0,
             find: None,
             fullscreen: false,
+            asking: None,
+            ask_at: None,
+            answer: None,
+            alerts: 0,
+            dismissed: false,
             presses: 0,
         }
+    }
+
+    /// Asks the page's question, unless one is in flight or waiting.
+    fn ask(&mut self, id: ViewId, queue: &mut Vec<EngineEvent>) {
+        if self.asking.is_some() || self.ask_at.is_some() {
+            return;
+        }
+        self.request(id, queue);
+    }
+
+    fn request(&mut self, id: ViewId, queue: &mut Vec<EngineEvent>) {
+        let (Some(page), Some(document)) = (self.page(), self.document) else {
+            return;
+        };
+        let Some(service) = page.service() else {
+            return;
+        };
+        let request = RequestId::next();
+        self.asking = Some(request);
+        queue.push(EngineEvent::ServiceRequested(ServiceRequest {
+            id: request,
+            view: id,
+            document,
+            origin: None,
+            service,
+        }));
+    }
+
+    /// The core's answer to `request`; a late one for an old document is ignored.
+    fn resolve(
+        &mut self,
+        id: ViewId,
+        request: RequestId,
+        result: ServiceResult,
+        queue: &mut Vec<EngineEvent>,
+    ) {
+        if self.asking != Some(request) {
+            return;
+        }
+        self.asking = None;
+        self.dismissed = result.is_err();
+        let permission = self.page() == Some(Page::AskPermission);
+        let looping = self.page() == Some(Page::AskLoop);
+        let ok = result.is_ok();
+        let text = match result {
+            Ok(ServiceReply::Done) if permission => "granted".to_owned(),
+            Ok(ServiceReply::Answer(answer)) => match answer {
+                Answer::Yes => "yes".to_owned(),
+                Answer::No => "no".to_owned(),
+                Answer::Text(text) => format!("text {text}"),
+                Answer::Choice(index) => format!("choice {index}"),
+                Answer::Credentials { user, password } => {
+                    format!("credentials {user} {}", password.len())
+                }
+            },
+            Err(_) if permission => "denied".to_owned(),
+            _ => "cancelled".to_owned(),
+        };
+        if looping && ok {
+            self.alerts += 1;
+            self.answer = Some(format!("alerts {}", self.alerts));
+            self.request(id, queue);
+        } else {
+            self.answer = Some(text);
+        }
+        queue.push(EngineEvent::TitleChanged {
+            view: id,
+            title: self.title(),
+        });
     }
 
     /// The page's content as the frontend asked for it, if it did and there is a page.
@@ -664,6 +842,9 @@ impl<T: CpuTarget> View<T> {
     }
 
     fn title(&self) -> Option<String> {
+        if let Some(answer) = &self.answer {
+            return Some(format!("answer: {answer}"));
+        }
         let title = self.base_title()?;
         Some(match self.typed.is_empty() {
             true => title,
@@ -783,6 +964,13 @@ impl<T: CpuTarget> DemoRuntime<T> {
                 view.colour = 0;
                 // The old document's element went with it.
                 view.fullscreen = page == Page::FullscreenUnasked;
+                // A question the core has not answered ends with its document.
+                if let Some(request) = view.asking.take() {
+                    queue.push(EngineEvent::ServiceCancelled { view: id, request });
+                }
+                view.ask_at = None;
+                view.answer = None;
+                view.alerts = 0;
                 queue.push(EngineEvent::NavigationCommitted {
                     view: id,
                     navigation,
@@ -916,10 +1104,19 @@ impl<T: CpuTarget> DemoRuntime<T> {
                 return Ok(());
             }
             SemanticAction::Activate(NodeId(NODE_CHECKBOX)) => view.agreed = !view.agreed,
-            SemanticAction::Activate(NodeId(NODE_BUTTON)) => {
-                view.typed = "pressed".into();
-                view.typed_changed(id, &mut self.queue);
-            }
+            // On an `ask-*` page the button asks, as a click in the page does: text mode's way.
+            SemanticAction::Activate(NodeId(NODE_BUTTON)) => match view.page() {
+                Some(Page::AskLater) => {
+                    if view.asking.is_none() && view.ask_at.is_none() {
+                        view.ask_at = Some(Instant::now() + ASK_LATER);
+                    }
+                }
+                Some(page) if page.service().is_some() => view.ask(id, &mut self.queue),
+                _ => {
+                    view.typed = "pressed".into();
+                    view.typed_changed(id, &mut self.queue);
+                }
+            },
             SemanticAction::SetValue {
                 node: NodeId(NODE_FIELD),
                 value,
@@ -995,7 +1192,7 @@ impl<T: CpuTarget> DemoRuntime<T> {
         let view = self.views.get_mut(&id).expect("checked by the caller");
         let queue = &mut self.queue;
         let mut activated = false;
-        let (mut enter, mut pressed) = (false, false);
+        let (mut enter, mut pressed, mut fresh) = (false, false, false);
         let mut scrolled = None;
         match kind {
             InputKind::Pointer(pointer) => match pointer {
@@ -1011,6 +1208,7 @@ impl<T: CpuTarget> DemoRuntime<T> {
                     view.pointer = Some(position);
                     activated = true;
                     pressed = true;
+                    fresh = !std::mem::take(&mut view.dismissed);
                 }
                 PointerEvent::Button { .. } => {}
                 PointerEvent::Scroll {
@@ -1047,6 +1245,7 @@ impl<T: CpuTarget> DemoRuntime<T> {
                     view.typed_changed(id, queue);
                 }
                 enter = matches!(&key.key, Key::Named(name) if name == "Enter");
+                fresh = !key.repeat && !matches!(&key.key, Key::Named(name) if name == "Escape");
                 activated = true;
             }
             InputKind::TextInput(text) => {
@@ -1084,6 +1283,12 @@ impl<T: CpuTarget> DemoRuntime<T> {
                     });
                 }
             }
+            Some(Page::AskLater) if fresh => {
+                if view.asking.is_none() && view.ask_at.is_none() {
+                    view.ask_at = Some(Instant::now() + ASK_LATER);
+                }
+            }
+            Some(page) if fresh && page.service().is_some() => view.ask(id, queue),
             Some(Page::CopyImage) if pressed => {
                 let document = view.document.expect("a page has a document");
                 queue.push(EngineEvent::ServiceRequested(ServiceRequest {
@@ -1414,12 +1619,14 @@ impl<T: CpuTarget> EngineRuntime for DemoRuntime<T> {
                 view.focused = focused;
             }
             EngineCommand::Input(event) => self.input(id, event.kind),
-            // The demo engine's one service request, the copy's, needs no answer; it has no
-            // links either, so there is nothing to resolve.
+            // The demo engine has no links, so there is no navigation to answer.
             EngineCommand::AnswerNavigation { .. } => {}
+            // A paste's answer, or an `ask-*` page's (the copy's request needs none).
             EngineCommand::ResolveServiceRequest { request, result } => {
                 if let Some(view) = self.pastes.remove(&request) {
                     self.pasted(view, request, result);
+                } else {
+                    view.resolve(id, request, result, &mut self.queue);
                 }
             }
             EngineCommand::SetSemantics(on) => {
@@ -1508,6 +1715,9 @@ impl<T: CpuTarget> EngineRuntime for DemoRuntime<T> {
         if self.shut_down {
             return PumpStatus::Idle;
         }
+        for view in self.views.values_mut() {
+            view.dismissed = false;
+        }
         let jobs = std::mem::take(&mut self.site_jobs);
         let mut answers = Vec::with_capacity(jobs.len());
         for job in jobs {
@@ -1517,6 +1727,14 @@ impl<T: CpuTarget> EngineRuntime for DemoRuntime<T> {
         let now = Instant::now();
         let mut deadline: Option<Instant> = None;
         for (&id, view) in &mut self.views {
+            if let Some(at) = view.ask_at {
+                if at <= now {
+                    view.ask_at = None;
+                    view.request(id, &mut self.queue);
+                } else {
+                    deadline = Some(deadline.map_or(at, |d| d.min(at)));
+                }
+            }
             if let Some((epoch, at)) = view.ready_at {
                 if at <= now {
                     view.ready_at = None;
@@ -2153,6 +2371,373 @@ mod tests {
             ),
             "{events:?}"
         );
+    }
+
+    // The `ask-*` pages.
+
+    fn click(runtime: &mut DemoRuntime<Mem>, view: ViewId) {
+        use sighurt_api::geometry::SurfacePoint;
+        use sighurt_api::ids::SeatId;
+        use sighurt_api::input::{InputEvent, Modifiers, PointerButton};
+        runtime
+            .command(
+                view,
+                EngineCommand::Input(InputEvent {
+                    seat: SeatId::next(),
+                    kind: InputKind::Pointer(PointerEvent::Button {
+                        button: PointerButton::Left,
+                        state: ButtonState::Pressed,
+                        position: SurfacePoint { x: 5.0, y: 5.0 },
+                        modifiers: Modifiers::default(),
+                    }),
+                }),
+            )
+            .unwrap();
+    }
+
+    fn press(runtime: &mut DemoRuntime<Mem>, view: ViewId, name: &str, repeat: bool) {
+        use sighurt_api::ids::SeatId;
+        use sighurt_api::input::{InputEvent, KeyCode, KeyEvent, Modifiers};
+        runtime
+            .command(
+                view,
+                EngineCommand::Input(InputEvent {
+                    seat: SeatId::next(),
+                    kind: InputKind::Key(KeyEvent {
+                        code: KeyCode(30),
+                        key: Key::Named(name.into()),
+                        state: ButtonState::Pressed,
+                        repeat,
+                        modifiers: Modifiers::default(),
+                        consumed: Modifiers::default(),
+                        text: None,
+                    }),
+                }),
+            )
+            .unwrap();
+    }
+
+    fn requests(events: &[EngineEvent]) -> Vec<ServiceRequest> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::ServiceRequested(request) => Some(request.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn last_title(events: &[EngineEvent]) -> Option<String> {
+        events.iter().rev().find_map(|event| match event {
+            EngineEvent::TitleChanged { title, .. } => title.clone(),
+            _ => None,
+        })
+    }
+
+    fn answer(
+        runtime: &mut DemoRuntime<Mem>,
+        view: ViewId,
+        request: &ServiceRequest,
+        result: ServiceResult,
+    ) {
+        runtime
+            .command(
+                view,
+                EngineCommand::ResolveServiceRequest {
+                    request: request.id,
+                    result,
+                },
+            )
+            .unwrap();
+    }
+
+    /// Opens `url`, clicks once and returns the one request it asks.
+    fn asked(runtime: &mut DemoRuntime<Mem>, url: &str) -> (ViewId, ServiceRequest) {
+        let view = open_page(runtime, url);
+        pump_all(runtime);
+        click(runtime, view);
+        let mut asked = requests(&pump_all(runtime));
+        assert_eq!(asked.len(), 1, "{url}");
+        (view, asked.remove(0))
+    }
+
+    #[test]
+    fn the_click_that_dismissed_a_question_asks_nothing() {
+        let mut runtime = DemoRuntime::new();
+        let (view, request) = asked(&mut runtime, "demo:ask-select");
+        // The browser cancels the question for a click in the page, then hands the click on.
+        runtime
+            .command(
+                view,
+                EngineCommand::ResolveServiceRequest {
+                    request: request.id,
+                    result: Err(sighurt_api::services::ServiceError::Cancelled),
+                },
+            )
+            .unwrap();
+        click(&mut runtime, view);
+        assert!(requests(&pump_all(&mut runtime)).is_empty());
+        // A later click asks again.
+        click(&mut runtime, view);
+        assert_eq!(requests(&pump_all(&mut runtime)).len(), 1);
+    }
+
+    #[test]
+    fn each_ask_page_asks_its_question_once_per_click() {
+        let secret = |q: Question| Service::Ask(q);
+        let cases: Vec<(&str, Service)> = vec![
+            (
+                "demo:ask-alert",
+                secret(Question::Alert {
+                    message: "Hello from demo".into(),
+                }),
+            ),
+            (
+                "demo:ask-confirm",
+                secret(Question::Confirm {
+                    message: "Delete everything?\nThis cannot be undone.".into(),
+                }),
+            ),
+            (
+                "demo:ask-prompt",
+                secret(Question::Text {
+                    message: "Your name?".into(),
+                    default: "Ann".into(),
+                }),
+            ),
+            (
+                "demo:ask-leave",
+                secret(Question::Leave {
+                    message: String::new(),
+                }),
+            ),
+            (
+                "demo:ask-credentials",
+                secret(Question::Credentials {
+                    host: "demo.test".into(),
+                    realm: Some("Demo realm".into()),
+                    proxy: false,
+                }),
+            ),
+            (
+                "demo:ask-permission",
+                Service::Permission(Permission::Camera),
+            ),
+        ];
+        for (url, service) in cases {
+            let mut runtime = DemoRuntime::<Mem>::new();
+            let (view, request) = asked(&mut runtime, url);
+            assert_eq!(request.service, service, "{url}");
+            assert_eq!(request.view, view);
+            assert_eq!(request.origin, None);
+            // A second click while it is unanswered asks nothing.
+            click(&mut runtime, view);
+            assert!(requests(&pump_all(&mut runtime)).is_empty(), "{url}");
+        }
+    }
+
+    #[test]
+    fn the_select_has_twelve_options_with_a_disabled_one_and_a_group() {
+        let mut runtime = DemoRuntime::<Mem>::new();
+        let (_, request) = asked(&mut runtime, "demo:ask-select");
+        let Service::Ask(Question::Select { options, selected }) = request.service else {
+            panic!("not a select");
+        };
+        assert_eq!(selected, Some(0));
+        assert_eq!(options.len(), 12);
+        assert_eq!(options[0].label, "Option 1");
+        assert_eq!(options[11].label, "Option 12");
+        assert!(options
+            .iter()
+            .enumerate()
+            .all(|(i, o)| o.disabled == (i == 2)));
+        assert!(options
+            .iter()
+            .enumerate()
+            .all(|(i, o)| (o.group.as_deref() == Some("More")) == (i >= 6)));
+    }
+
+    #[test]
+    fn a_key_press_asks_but_a_repeat_and_escape_do_not() {
+        let mut runtime = DemoRuntime::<Mem>::new();
+        let view = open_page(&mut runtime, "demo:ask-alert");
+        pump_all(&mut runtime);
+        press(&mut runtime, view, "Escape", false);
+        press(&mut runtime, view, "a", true);
+        assert!(requests(&pump_all(&mut runtime)).is_empty());
+        press(&mut runtime, view, "a", false);
+        assert_eq!(requests(&pump_all(&mut runtime)).len(), 1);
+    }
+
+    #[test]
+    fn answers_become_the_title() {
+        use sighurt_api::prompt::Secret;
+        use sighurt_api::services::ServiceError;
+        let cases: Vec<(&str, ServiceResult, &str)> = vec![
+            (
+                "demo:ask-alert",
+                Ok(ServiceReply::Answer(Answer::Yes)),
+                "answer: yes",
+            ),
+            (
+                "demo:ask-confirm",
+                Ok(ServiceReply::Answer(Answer::No)),
+                "answer: no",
+            ),
+            (
+                "demo:ask-prompt",
+                Ok(ServiceReply::Answer(Answer::Text("Bo b".into()))),
+                "answer: text Bo b",
+            ),
+            (
+                "demo:ask-select",
+                Ok(ServiceReply::Answer(Answer::Choice(4))),
+                "answer: choice 4",
+            ),
+            (
+                "demo:ask-credentials",
+                Ok(ServiceReply::Answer(Answer::Credentials {
+                    user: "ann".into(),
+                    password: Secret::new("hunter22".into()),
+                })),
+                "answer: credentials ann 8",
+            ),
+            (
+                "demo:ask-permission",
+                Ok(ServiceReply::Done),
+                "answer: granted",
+            ),
+            (
+                "demo:ask-permission",
+                Err(ServiceError::Denied),
+                "answer: denied",
+            ),
+            (
+                "demo:ask-leave",
+                Err(ServiceError::Cancelled),
+                "answer: cancelled",
+            ),
+            (
+                "demo:ask-confirm",
+                Err(ServiceError::Denied),
+                "answer: cancelled",
+            ),
+        ];
+        for (url, result, title) in cases {
+            let mut runtime = DemoRuntime::<Mem>::new();
+            let (view, request) = asked(&mut runtime, url);
+            answer(&mut runtime, view, &request, result);
+            let events = pump_all(&mut runtime);
+            assert_eq!(last_title(&events).as_deref(), Some(title), "{url}");
+            // Answered, it can ask again.
+            click(&mut runtime, view);
+            assert_eq!(requests(&pump_all(&mut runtime)).len(), 1, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_late_answer_and_a_new_document_are_handled() {
+        let mut runtime = DemoRuntime::<Mem>::new();
+        let (view, old) = asked(&mut runtime, "demo:ask-confirm");
+        runtime
+            .command(
+                view,
+                EngineCommand::Reload {
+                    navigation: NavigationId::next(),
+                    bypass_cache: false,
+                },
+            )
+            .unwrap();
+        let events = pump_all(&mut runtime);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EngineEvent::ServiceCancelled { request, .. } if *request == old.id
+        )));
+        answer(
+            &mut runtime,
+            view,
+            &old,
+            Ok(ServiceReply::Answer(Answer::Yes)),
+        );
+        let events = pump_all(&mut runtime);
+        assert_eq!(last_title(&events), None);
+        // An answered question is not cancelled by the next document.
+        click(&mut runtime, view);
+        let new = requests(&pump_all(&mut runtime)).remove(0);
+        assert_ne!(new.document, old.document);
+        answer(
+            &mut runtime,
+            view,
+            &new,
+            Ok(ServiceReply::Answer(Answer::Yes)),
+        );
+        pump_all(&mut runtime);
+        runtime
+            .command(
+                view,
+                EngineCommand::Reload {
+                    navigation: NavigationId::next(),
+                    bypass_cache: false,
+                },
+            )
+            .unwrap();
+        let events = pump_all(&mut runtime);
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::ServiceCancelled { .. })));
+        assert_eq!(
+            last_title(&events).as_deref(),
+            Some("Demo: click for a confirm")
+        );
+    }
+
+    #[test]
+    fn the_loop_asks_again_after_each_answer_and_counts() {
+        use sighurt_api::services::ServiceError;
+        let mut runtime = DemoRuntime::<Mem>::new();
+        let (view, mut request) = asked(&mut runtime, "demo:ask-loop");
+        for n in 1..=3 {
+            answer(
+                &mut runtime,
+                view,
+                &request,
+                Ok(ServiceReply::Answer(Answer::Yes)),
+            );
+            let events = pump_all(&mut runtime);
+            assert_eq!(last_title(&events), Some(format!("answer: alerts {n}")));
+            let mut next = requests(&events);
+            assert_eq!(next.len(), 1);
+            request = next.remove(0);
+        }
+        answer(&mut runtime, view, &request, Err(ServiceError::Cancelled));
+        let events = pump_all(&mut runtime);
+        assert!(requests(&events).is_empty());
+        assert_eq!(last_title(&events).as_deref(), Some("answer: cancelled"));
+    }
+
+    #[test]
+    fn ask_later_asks_only_after_its_delay_with_a_deadline() {
+        let mut runtime = DemoRuntime::<Mem>::new();
+        let view = open_page(&mut runtime, "demo:ask-later");
+        pump_all(&mut runtime);
+        click(&mut runtime, view);
+        let mut events = Vec::new();
+        let status = runtime.pump(&mut events);
+        assert!(requests(&events).is_empty());
+        let PumpStatus::Pending { deadline: Some(at) } = status else {
+            panic!("{status:?}");
+        };
+        assert!(at > Instant::now());
+        // A second click while it waits changes nothing.
+        click(&mut runtime, view);
+        // Make it due without sleeping.
+        runtime.views.get_mut(&view).unwrap().ask_at = Some(Instant::now());
+        let asked = requests(&pump_all(&mut runtime));
+        assert_eq!(asked.len(), 1);
+        assert!(matches!(
+            asked[0].service,
+            Service::Ask(Question::Confirm { .. })
+        ));
     }
     /// A runtime with one view of `width` by `height` logical pixels on `url`: it and the
     /// committed document, with the events so far taken.

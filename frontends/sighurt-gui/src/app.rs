@@ -64,7 +64,8 @@
 //!
 //! While hint mode shows the engine's labels (`sighurt_core::BrowserState::hints`), the host owns
 //! one more target, the hints overlay ([`HintOverlay`]): shared memory over the page area, above
-//! every view and chrome surface, taking no pointer input, transparent where no label is. It is
+//! every view and chrome surface but the prompt's (which the core never shows with it), taking
+//! no pointer input, transparent where no label is. It is
 //! drawn by `sighurt_ui::hints::draw` with a CPU backend of its own, whatever `[ui] renderer` is
 //! (only shared memory can be transparent), again only when its labels, typed part or page
 //! rectangle change; when hint mode ends the target and the backend are dropped, so nothing of
@@ -607,6 +608,13 @@ impl Gui {
                 ChromeAction::SelectTab(tab) => queue.push_back(BrowserEvent::SelectTab(tab)),
                 ChromeAction::CloseTab(tab) => queue.push_back(BrowserEvent::CloseTab(tab)),
                 ChromeAction::Focus(focus) => queue.push_back(BrowserEvent::Focus(focus)),
+                // The text may be a password: it goes to the core and nowhere else.
+                ChromeAction::PromptText { prompt, text } => {
+                    queue.push_back(BrowserEvent::PromptText { prompt, text })
+                }
+                ChromeAction::PromptPick { prompt, choice } => {
+                    queue.push_back(BrowserEvent::PromptPick { prompt, choice })
+                }
                 ChromeAction::Copy(text) => {
                     let item = ClipboardData {
                         mime_type: TEXT_TYPES[0].into(),
@@ -836,10 +844,15 @@ impl Gui {
             });
         }
         if let Some(overlay) = &self.hints {
-            // Last, so above every view and chrome surface.
-            self.placement_buf
-                .targets
-                .push(chrome::overlay_placement(overlay.lease.id(), page));
+            // Above every view and chrome surface but the prompt's: a question is above the
+            // labels (the core never has both: a prompt ends hint mode).
+            let placement = chrome::overlay_placement(overlay.lease.id(), page);
+            let prompt = self.leases.get(sighurt_ui::prompt::PROMPT).map(|l| l.id());
+            let targets = &mut self.placement_buf.targets;
+            match targets.iter().position(|p| Some(p.target) == prompt) {
+                Some(at) => targets.insert(at, placement),
+                None => targets.push(placement),
+            }
         }
         if created {
             self.sync_chrome_text();

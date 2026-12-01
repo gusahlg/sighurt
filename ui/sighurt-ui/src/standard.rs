@@ -20,13 +20,17 @@
 //! validates and the core applies to the tree before `[ui.layout]`; its one command is
 //! `chrome.toggle-tabs`. `[ui] font` and `font-size` set its text.
 //!
+//! While a question is open ([`Snapshot::prompt`](crate::Snapshot::prompt)) it also lists
+//! [`PROMPT`], last and so topmost, the panel of [`crate::prompt`], in fullscreen too, and the
+//! host's keyboard focus follows the prompt's input (its latest text field) until it closes.
+//!
 //! Must not own: anything the model doesn't; this is only the adapter.
 
 use sighurt_api::geometry::WindowRect;
 use sighurt_api::settings::{Table, Value};
 use sighurt_render::Pen;
 
-use crate::chrome::{Model, PAGE};
+use crate::chrome::{Model, PAGE, PROMPT};
 use crate::extension::{
     Chrome, ChromeAction, ChromeEvent, ChromeKind, ChromeLayout, ChromeSurface, InputArea,
     SurfaceName,
@@ -103,6 +107,7 @@ impl Standard {
         let layout = self.model.layout();
         match surface {
             PAGE => Some(layout.page),
+            PROMPT => Some(self.model.prompt_rect()),
             name => layout.surface(name).map(|surface| surface.rect),
         }
     }
@@ -118,8 +123,11 @@ fn layout_of(model: &Model) -> ChromeLayout {
         width: layout.window.width,
         height: layout.window.height,
     };
+    // The prompt's panel, above everything else, while a question is open and fits.
+    let prompt = model.prompt_rect();
+    let prompt = (!prompt.size().is_empty()).then(|| ChromeSurface::new(PROMPT, prompt));
     if fullscreen && !model.state().focused && model.status_line().is_none() {
-        return ChromeLayout::new(window, Vec::new());
+        return ChromeLayout::new(window, prompt.into_iter().collect());
     }
     let mut surfaces = Vec::new();
     if model.draws_page() {
@@ -144,6 +152,7 @@ fn layout_of(model: &Model) -> ChromeLayout {
         }
         surfaces.push(listed);
     }
+    surfaces.extend(prompt);
     // In fullscreen the chrome shows over the page, which keeps its size.
     let page = if fullscreen { window } else { layout.page };
     ChromeLayout::new(page, surfaces)
@@ -190,7 +199,8 @@ impl Chrome for Standard {
         let listed = &self.layout.surfaces;
         let is_listed = |name: &SurfaceName| listed.iter().any(|surface| surface.name == *name);
         let was_listed = |name: &SurfaceName| before.surfaces.iter().any(|s| s.name == *name);
-        let damaged = self.model.take_damage().surfaces();
+        let prompt_damage = self.model.take_prompt_damage().then_some(PROMPT);
+        let damaged = self.model.take_damage().surfaces().chain(prompt_damage);
         let revealed = listed
             .iter()
             .map(|s| s.name)

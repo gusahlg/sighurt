@@ -845,6 +845,20 @@ impl<T: WpeTarget> WpeRuntime<T> {
                     },
                 }
             }
+            Note::Ask(question, held) => {
+                // Refused (dropped, so WebKit's own answer) beyond the view's request limit or
+                // without a document.
+                if let Some(requests) =
+                    page.ask(vec![Service::Ask(question)], RequestKind::Ask(held))
+                {
+                    push_requests(events, requests);
+                }
+            }
+            Note::AskEnded(key) => {
+                if let Some(request) = page.ask_ended(key) {
+                    push(events, EngineEvent::ServiceCancelled { view: id, request });
+                }
+            }
             Note::Download(pending, url, suggested_name) => {
                 let service = Service::Download {
                     source: DownloadSource::Engine(url),

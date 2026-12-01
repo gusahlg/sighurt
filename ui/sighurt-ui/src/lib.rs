@@ -70,6 +70,7 @@ pub mod hints;
 pub mod hit_test;
 pub mod layout;
 pub mod paint;
+pub mod prompt;
 pub mod standard;
 pub mod state;
 pub mod text;

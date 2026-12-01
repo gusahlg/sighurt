@@ -132,6 +132,7 @@ use sighurt_api::events::{
     EngineEvent, HistoryEffect, NavigationError, OpenDisposition, PasteOutcome,
 };
 use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, ViewId};
+use sighurt_api::prompt::Question;
 use sighurt_api::services::{
     ClipboardData, CookieJar, DownloadSource, Pasted, Permission, PickMode, Selection, Service,
     ServiceReply, ServiceRequest, ServiceResult, MAX_PASTE,
@@ -140,6 +141,7 @@ use sighurt_semantic::paste::Expect;
 use sighurt_wayland::TargetLease;
 use url::Url;
 
+use crate::ask::Held;
 use crate::delegate::{contained, Coalescing, Delegate, Note, Scripted};
 use crate::download::{self, CookieRequest, Item, ServoCookieJar};
 use crate::input::text_input_state;
@@ -1166,7 +1168,56 @@ impl<T: ServoTarget> ServoRuntime<T> {
                     Pending::Files(picker),
                 );
             }
-            // Only input methods and file pickers are queued (see `delegate`).
+            Note::Control(control @ EmbedderControl::SimpleDialog(_)) => {
+                let control_id = control.id();
+                let EmbedderControl::SimpleDialog(dialog) = control else {
+                    return;
+                };
+                let question = crate::ask::dialog_question(&dialog);
+                self.request(
+                    id,
+                    Service::Ask(question),
+                    Pending::Ask(Held::Dialog(control_id, dialog)),
+                );
+            }
+            Note::Control(EmbedderControl::SelectElement(select)) => {
+                // A `<select multiple>` is not asked: the prompt picks one option. It is
+                // submitted unchanged at once.
+                if select.allow_select_multiple() {
+                    select.submit();
+                    return;
+                }
+                let (options, ids) = crate::ask::flatten(select.options());
+                let selected = crate::ask::selected_index(&select.selected_options(), &ids);
+                let control_id = select.id();
+                self.request(
+                    id,
+                    Service::Ask(Question::Select { options, selected }),
+                    Pending::Ask(Held::Select(control_id, select, ids)),
+                );
+            }
+            Note::Unload(request) => {
+                self.request(
+                    id,
+                    Service::Ask(Question::Leave {
+                        message: String::new(),
+                    }),
+                    Pending::Ask(Held::Unload(request)),
+                );
+            }
+            Note::Authentication(request) => {
+                let question = Question::Credentials {
+                    host: request.url().host_str().unwrap_or_default().to_owned(),
+                    realm: None,
+                    proxy: request.for_proxy(),
+                };
+                self.request(
+                    id,
+                    Service::Ask(question),
+                    Pending::Ask(Held::Authentication(request)),
+                );
+            }
+            // Only input methods, file pickers, dialogs and selects are queued (see `delegate`).
             Note::Control(_) => {}
             Note::HideControl(control) => {
                 if view.ime == Some(control) {
@@ -1180,9 +1231,12 @@ impl<T: ServoTarget> ServoRuntime<T> {
                         },
                     );
                 }
-                let picker = view.requests.iter().position(
-                    |(_, pending)| matches!(pending, Pending::Files(p) if p.id() == control),
-                );
+                // The page withdrew a file picker, dialog or select: dropped, and the browser told.
+                let picker = view.requests.iter().position(|(_, pending)| match pending {
+                    Pending::Files(p) => p.id() == control,
+                    Pending::Ask(held) => held.control() == Some(control),
+                    _ => false,
+                });
                 if let Some(index) = picker {
                     let (request, _) = view.requests.remove(index);
                     push(events, EngineEvent::ServiceCancelled { view: id, request });
@@ -2497,6 +2551,7 @@ fn resolve(pending: Pending, result: ServiceResult) {
         }
         (Pending::ClipboardRead(request), Err(error)) => request.failure(error.to_string()),
         (Pending::Permission(request), Ok(ServiceReply::Done)) => request.allow(),
+        (Pending::Ask(held), result) => held.resolve(result),
         (Pending::Files(mut picker), Ok(ServiceReply::Files(paths))) => {
             picker.select(&paths);
             picker.submit();

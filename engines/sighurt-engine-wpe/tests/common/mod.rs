@@ -9,7 +9,7 @@
 
 #![allow(dead_code)] // Each test binary uses part of it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -75,6 +75,9 @@ pub struct State {
     pub grant: bool,
     /// What file pickers answer; empty: the user cancels.
     pub files: Vec<PathBuf>,
+    /// The answers to the next questions pages ask (`Service::Ask`), in order; with none left
+    /// the user cancels.
+    pub answers: VecDeque<ServiceResult>,
     /// Download requests, as asked.
     pub downloads: Vec<ServiceRequest>,
     /// Every service request, with its answer once given.
@@ -114,7 +117,7 @@ pub fn agent_of(path: &str) -> Option<String> {
 /// Starts an HTTP server on 127.0.0.1 that runs until the process ends, and returns its
 /// address (`http://127.0.0.1:PORT`), a secure context for WebKit. `/204` answers "204 No
 /// Content"; `/attachment` is a text file to save; `/data.bin` is content WebKit can't show;
-/// `/geolocation` asks for the position, saying the outcome in its title; `/close` calls `window.close()` and `/mailto` goes to a `mailto:`
+/// `/confirm`, `/prompt` and `/alert` ask with a dialog and say the outcome in their title; `/select` is one `<select>` covering the page (options a, then b and c in a group) that puts its value in its title; `/auth` wants HTTP basic credentials user:secret (title `auth ok`, else a 401 titled `auth denied`); `/geolocation` asks for the position, saying the outcome in its title; `/close` calls `window.close()` and `/mailto` goes to a `mailto:`
 /// address; `/agent` puts what its script sees as `navigator.userAgent` in its title. Pages
 /// that cover themselves with one thing to click, going to the path after `?`: `/link?` a link,
 /// `/script?` a button whose script navigates, `/get?` and `/post?` a form's button.
@@ -139,9 +142,13 @@ fn answer(mut stream: TcpStream) {
     }
     let mut header = String::new();
     let mut agent = String::new();
+    let mut authorization = String::new();
     while reader.read_line(&mut header).is_ok_and(|n| n > 2) {
         if let Some(value) = header.strip_prefix("User-Agent:") {
             agent = value.trim().to_owned();
+        }
+        if let Some(value) = header.strip_prefix("Authorization:") {
+            authorization = value.trim().to_owned();
         }
         header.clear();
     }
@@ -173,6 +180,25 @@ fn answer(mut stream: TcpStream) {
             "{say} navigator.geolocation.getCurrentPosition(() => say('geolocation granted'), \
              (e) => say('geolocation error ' + e.code))"
         ))),
+        "/confirm" => ("200 OK", "", script(&format!("{say} say('confirm ' + confirm('Sure?'))"))),
+        "/prompt" => ("200 OK", "", script(&format!(
+            "{say} say('prompt ' + prompt('Name?', 'dflt'))"
+        ))),
+        "/alert" => ("200 OK", "", script(&format!("alert('hi'); {say} say('alerted')"))),
+        "/select" => ("200 OK", "", format!(
+            "<title>select a</title><select style='{cover}; font-size: 40px' \
+             onchange=\"document.title = 'select ' + this.value\">\
+             <option value='a'>A</option><optgroup label='Group'><option value='b'>B</option>\
+             <option value='c'>C</option></optgroup></select>"
+        )),
+        "/auth" if authorization == "Basic dXNlcjpzZWNyZXQ=" => {
+            ("200 OK", "", "<title>auth ok</title>ok".into())
+        }
+        "/auth" => (
+            "401 Unauthorized",
+            "WWW-Authenticate: Basic realm=\"sig test\"\r\nContent-Type: text/html\r\n",
+            "<title>auth denied</title>denied".into(),
+        ),
         "/close" => ("200 OK", "", script("window.close()")),
         "/mailto" => ("200 OK", "", script("location = 'mailto:someone@example.test'")),
         "/agent" => ("200 OK", "", "<script>document.title = navigator.userAgent</script>".into()),
@@ -236,6 +262,7 @@ impl Driver {
             iterations: 0,
             grant: false,
             files: Vec::new(),
+            answers: VecDeque::new(),
             downloads: Vec::new(),
             requests: Vec::new(),
             navigations: Some(true),
@@ -669,6 +696,11 @@ impl State {
                         Some(Err(ServiceError::Cancelled))
                     }
                     Service::PickFiles { .. } => Some(Ok(ServiceReply::Files(self.files.clone()))),
+                    Service::Ask(_) => Some(
+                        self.answers
+                            .pop_front()
+                            .unwrap_or(Err(ServiceError::Cancelled)),
+                    ),
                     Service::Download { .. } => {
                         self.downloads.push(request.clone());
                         Some(Ok(ServiceReply::Done))

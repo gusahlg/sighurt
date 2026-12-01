@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>asked</title>
+<!-- Questions for the user: a click anywhere asks what the query says (confirm, prompt or
+     select), and the title then says what the page got. -->
+<style>html, body { margin: 0; height: 100%; } button, select { position: fixed; inset: 0; width: 100%; height: 100%; font: 24px sans-serif; }</style>
+<script>
+  const what = location.search.slice(1);
+  addEventListener("DOMContentLoaded", () => {
+    if (what == "select") {
+      document.body.innerHTML = '<select><option>a</option><option>b</option><option>c</option></select>';
+      document.querySelector("select").onchange = (e) => document.title = e.target.value;
+    } else {
+      document.body.innerHTML = "<button>ask</button>";
+      document.querySelector("button").onclick = () => {
+        if (what == "confirm") document.title = confirm("sure?") ? "yes" : "no";
+        else document.title = String(prompt("name?", "dflt"));
+      };
+    }
+  });
+</script>

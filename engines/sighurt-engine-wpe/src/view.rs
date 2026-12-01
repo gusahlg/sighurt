@@ -12,9 +12,11 @@
 //! clicked, as a [`PageNavigation`] that refuses when dropped), that a response it can't
 //! show becomes a download (WebKit holds it until the browser names its file, then transfers it
 //! itself: `connect_downloads`, `crate::download`), that `window.open` and
-//! `target=_blank` make no WebKit view (the browser opens a tab), that HTTP authentication and
-//! context menus are refused, that a page asking to stay when it is left (`beforeunload`) is
-//! left, and that a failed load shows no WebKit error page (the browser shows the failure).
+//! `target=_blank` make no WebKit view (the browser opens a tab), that context menus are
+//! refused, and that a failed load shows no WebKit error page (the browser shows the failure).
+//! Script dialogs, option menus and HTTP authentication are questions for the user: a [`Held`]
+//! WebKit object against a request, answered once (unanswered, a leave is allowed and the rest
+//! refused).
 //! The paths of a file chooser's answer are escaped for WebKit, which percent-decodes them
 //! (`escape_percent`).
 //!
@@ -33,6 +35,7 @@ use sighurt_api::events::NavigationError;
 use sighurt_api::geometry::{BufferSize, SurfaceRect};
 use sighurt_api::ids::{DocumentGeneration, LayoutEpoch, RequestId, ViewId};
 use sighurt_api::input::SurroundingText;
+use sighurt_api::prompt::{Answer as Reply, Question, SelectOption, MAX_CHOICES, MAX_INPUT};
 use sighurt_api::services::{
     Permission, PickMode, Service, ServiceReply, ServiceRequest, ServiceResult,
 };
@@ -98,6 +101,12 @@ pub enum Note {
     Permission(glib::Object, Vec<Permission>),
     /// A file chooser.
     Files(glib::Object, PickMode, Vec<String>),
+    /// A question for the user (a script dialog, an option menu, authentication), with the
+    /// WebKit object that waits for the answer.
+    Ask(Question, Held),
+    /// WebKit ended the question whose object has this address (the page closed its menu, the
+    /// load that asked for authentication was cancelled).
+    AskEnded(usize),
     /// A download WebKit waits to place: it, its URL and suggested name.
     Download(Pending, String, Option<String>),
     Ime(Ime),
@@ -154,6 +163,8 @@ pub enum RequestKind {
     Permission(glib::Object),
     /// WebKit's file chooser request.
     Files(glib::Object),
+    /// A question WebKit waits for an answer to.
+    Ask(Held),
     /// A paste waiting for the clipboard.
     ClipboardRead,
     /// The user's paste: the rest is the page's [`Page::paste`].
@@ -163,6 +174,213 @@ pub enum RequestKind {
     Download(Pending),
     /// Nothing to complete: a clipboard write.
     Done,
+}
+
+/// The WebKit object of a question, answered exactly once: by [`resolve`](Self::resolve), or,
+/// dropped unanswered (the view closed, the document was replaced), by [`dismiss`](Self::dismiss)
+/// the way WebKit's own policy answers (a dialog confirms nothing, a leave is allowed).
+pub struct Held {
+    kind: HeldKind,
+    done: bool,
+}
+
+enum HeldKind {
+    /// A script dialog, holding a reference of ours, and its type.
+    Dialog(*mut ffi::WebKitScriptDialog, std::ffi::c_uint),
+    /// An option menu, and the item each choice stands for.
+    Menu(glib::Object, Vec<usize>),
+    /// An authentication request.
+    Auth(glib::Object),
+}
+
+impl Held {
+    /// Holds `dialog` (a reference is taken).
+    fn dialog(dialog: *mut ffi::WebKitScriptDialog, kind: std::ffi::c_uint) -> Self {
+        unsafe { ffi::webkit_script_dialog_ref(dialog) };
+        Self {
+            kind: HeldKind::Dialog(dialog, kind),
+            done: false,
+        }
+    }
+
+    fn menu(menu: glib::Object, items: Vec<usize>) -> Self {
+        Self {
+            kind: HeldKind::Menu(menu, items),
+            done: false,
+        }
+    }
+
+    fn auth(request: glib::Object) -> Self {
+        Self {
+            kind: HeldKind::Auth(request),
+            done: false,
+        }
+    }
+
+    /// The address of the object whose own signal can end the question, if it has one.
+    fn key(&self) -> Option<usize> {
+        match &self.kind {
+            HeldKind::Dialog(..) => None,
+            HeldKind::Menu(object, _) | HeldKind::Auth(object) => Some(object.as_ptr() as usize),
+        }
+    }
+
+    /// Answers WebKit with the browser's `result`; anything but the answer the question wants
+    /// is the user's refusal.
+    fn resolve(mut self, result: &ServiceResult) {
+        self.done = true;
+        let reply = match result {
+            Ok(ServiceReply::Answer(reply)) => Some(reply),
+            _ => None,
+        };
+        unsafe {
+            match (&self.kind, reply) {
+                (HeldKind::Dialog(dialog, kind), reply) => {
+                    match *kind {
+                        ffi::WEBKIT_SCRIPT_DIALOG_CONFIRM => {
+                            ffi::webkit_script_dialog_confirm_set_confirmed(
+                                *dialog,
+                                (reply == Some(&Reply::Yes)).into_glib(),
+                            )
+                        }
+                        ffi::WEBKIT_SCRIPT_DIALOG_PROMPT => {
+                            if let Some(Reply::Text(text)) = reply {
+                                if let Ok(text) = std::ffi::CString::new(input_text(text)) {
+                                    ffi::webkit_script_dialog_prompt_set_text(
+                                        *dialog,
+                                        text.as_ptr(),
+                                    );
+                                }
+                            }
+                        }
+                        // Leaving unless the user said to stay.
+                        ffi::WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM => {
+                            ffi::webkit_script_dialog_confirm_set_confirmed(
+                                *dialog,
+                                (reply != Some(&Reply::No)).into_glib(),
+                            )
+                        }
+                        _ => {}
+                    }
+                    ffi::webkit_script_dialog_close(*dialog);
+                }
+                (HeldKind::Menu(menu, items), reply) => {
+                    let raw = menu.as_ptr().cast();
+                    if let Some(&item) = match reply {
+                        Some(Reply::Choice(i)) => items.get(*i),
+                        _ => None,
+                    } {
+                        ffi::webkit_option_menu_activate_item(raw, item as std::ffi::c_uint);
+                    }
+                    ffi::webkit_option_menu_close(raw);
+                }
+                (HeldKind::Auth(request), Some(Reply::Credentials { user, password })) => {
+                    let user = std::ffi::CString::new(user.replace('\0', "")).unwrap_or_default();
+                    let password = std::ffi::CString::new(password.expose().replace('\0', ""))
+                        .unwrap_or_default();
+                    let credential = ffi::webkit_credential_new(
+                        user.as_ptr(),
+                        password.as_ptr(),
+                        ffi::WEBKIT_CREDENTIAL_PERSISTENCE_NONE,
+                    );
+                    ffi::webkit_authentication_request_authenticate(
+                        request.as_ptr().cast(),
+                        credential,
+                    );
+                    ffi::webkit_credential_free(credential);
+                }
+                (HeldKind::Auth(request), _) => {
+                    ffi::webkit_authentication_request_cancel(request.as_ptr().cast())
+                }
+            }
+        }
+    }
+
+    /// WebKit ended the question itself: nothing is left to answer.
+    fn ended(&mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.done {
+                match &self.kind {
+                    HeldKind::Dialog(dialog, kind) => {
+                        if *kind == ffi::WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM {
+                            ffi::webkit_script_dialog_confirm_set_confirmed(
+                                *dialog,
+                                glib::ffi::GTRUE,
+                            );
+                        }
+                        ffi::webkit_script_dialog_close(*dialog);
+                    }
+                    HeldKind::Menu(menu, _) => ffi::webkit_option_menu_close(menu.as_ptr().cast()),
+                    HeldKind::Auth(request) => {
+                        ffi::webkit_authentication_request_cancel(request.as_ptr().cast())
+                    }
+                }
+            }
+            if let HeldKind::Dialog(dialog, _) = &self.kind {
+                ffi::webkit_script_dialog_unref(*dialog);
+            }
+        }
+    }
+}
+
+/// `text` as a dialog's answer: at most [`MAX_INPUT`] bytes, cut at a character, no NUL.
+fn input_text(text: &str) -> String {
+    let mut out: String = text.chars().filter(|&c| c != '\0').collect();
+    if out.len() > MAX_INPUT {
+        let mut end = MAX_INPUT;
+        while !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+    }
+    out
+}
+
+/// The question of an option menu and the item of each choice: group labels are not choices,
+/// they name the group of the items after them.
+fn menu_question(menu: *mut ffi::WebKitOptionMenu) -> (Question, Vec<usize>) {
+    let mut options = Vec::new();
+    let mut items = Vec::new();
+    let mut selected = None;
+    let mut group = None;
+    let n = unsafe { ffi::webkit_option_menu_get_n_items(menu) };
+    for i in 0..n {
+        if options.len() >= MAX_CHOICES {
+            break;
+        }
+        let item = unsafe { ffi::webkit_option_menu_get_item(menu, i) };
+        if item.is_null() {
+            continue;
+        }
+        unsafe {
+            let label =
+                ffi::string(ffi::webkit_option_menu_item_get_label(item)).unwrap_or_default();
+            if ffi::webkit_option_menu_item_is_group_label(item) != 0 {
+                group = Some(label);
+            } else {
+                if ffi::webkit_option_menu_item_is_selected(item) != 0 && selected.is_none() {
+                    selected = Some(options.len());
+                }
+                options.push(SelectOption {
+                    label,
+                    group: ffi::webkit_option_menu_item_is_group_child(item)
+                        .ne(&0)
+                        .then(|| group.clone())
+                        .flatten(),
+                    disabled: ffi::webkit_option_menu_item_is_enabled(item) == 0,
+                });
+                items.push(i as usize);
+            }
+            // The item is the menu's (transfer none): never freed here.
+        }
+    }
+    (Question::Select { options, selected }, items)
 }
 
 /// The view's find in page. WebKit's find controller answers every search, next and previous
@@ -505,6 +723,12 @@ impl<T: WpeTarget> Page<T> {
                 self.requests.remove(index);
                 Answer::None
             }
+            (RequestKind::Ask(_), result) => {
+                if let RequestKind::Ask(held) = self.requests.remove(index).kind {
+                    held.resolve(&result);
+                }
+                Answer::None
+            }
             (RequestKind::ClipboardRead, Ok(ServiceReply::Clipboard(data))) => {
                 self.requests.remove(index);
                 match String::from_utf8(data.data) {
@@ -521,6 +745,19 @@ impl<T: WpeTarget> Page<T> {
                 Answer::None
             }
         }
+    }
+
+    /// WebKit ended the question whose object has this address: the request, if still held.
+    pub fn ask_ended(&mut self, key: usize) -> Option<RequestId> {
+        let index = self
+            .requests
+            .iter()
+            .position(|r| matches!(&r.kind, RequestKind::Ask(held) if held.key() == Some(key)))?;
+        let mut request = self.requests.remove(index);
+        if let RequestKind::Ask(held) = &mut request.kind {
+            held.ended();
+        }
+        request.ids.first().copied()
     }
 
     /// Whether a paste already waits for the clipboard.
@@ -748,23 +985,65 @@ pub fn connect(web_view: &glib::Object, inbox: &Shared, view: ViewId) {
         n(Note::Files(request, mode, filters));
         Some(true.to_value())
     });
-    web_view.connect_local("authenticate", false, |args| {
-        let request: *mut ffi::WebKitAuthenticationRequest = object_arg(&args[1]);
-        // No credentials from the browser yet: refused.
-        unsafe { ffi::webkit_authentication_request_cancel(request) };
+    let n = note.clone();
+    web_view.connect_local("authenticate", false, move |args| {
+        let request: glib::Object = args[1].get().ok()?;
+        let raw = request.as_ptr().cast::<ffi::WebKitAuthenticationRequest>();
+        let host = unsafe { ffi::string(ffi::webkit_authentication_request_get_host(raw)) };
+        let realm = unsafe { ffi::string(ffi::webkit_authentication_request_get_realm(raw)) }
+            .filter(|r| !r.is_empty());
+        let proxy = unsafe { ffi::webkit_authentication_request_is_for_proxy(raw) } != 0;
+        let key = request.as_ptr() as usize;
+        let ended = n.clone();
+        request.connect_local("cancelled", false, move |_| {
+            ended(Note::AskEnded(key));
+            None
+        });
+        let question = Question::Credentials {
+            host: host.unwrap_or_default(),
+            realm,
+            proxy,
+        };
+        n(Note::Ask(question, Held::auth(request)));
+        Some(true.to_value())
+    });
+    let n = note.clone();
+    web_view.connect_local("show-option-menu", false, move |args| {
+        let menu: glib::Object = args[1].get().ok()?;
+        let (question, items) = menu_question(menu.as_ptr().cast());
+        if items.is_empty() {
+            unsafe { ffi::webkit_option_menu_close(menu.as_ptr().cast()) };
+            return Some(true.to_value());
+        }
+        let key = menu.as_ptr() as usize;
+        let ended = n.clone();
+        menu.connect_local("close", false, move |_| {
+            ended(Note::AskEnded(key));
+            None
+        });
+        n(Note::Ask(question, Held::menu(menu, items)));
         Some(true.to_value())
     });
     web_view.connect_local("context-menu", false, |_| Some(true.to_value()));
-    web_view.connect_local("script-dialog", false, |args| {
+    let n = note.clone();
+    web_view.connect_local("script-dialog", false, move |args| {
         let dialog: *mut ffi::WebKitScriptDialog = boxed_arg(&args[1]);
         let kind = unsafe { ffi::webkit_script_dialog_get_dialog_type(dialog) };
-        if kind != ffi::WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM {
-            // WebKit's own: an alert closes, a confirm or prompt is cancelled.
-            return Some(false.to_value());
-        }
-        // A page asking to stay when it is left is left, as in Servo: WebKit's own answer
-        // (stay) would cancel the browser's navigation without a word.
-        unsafe { ffi::webkit_script_dialog_confirm_set_confirmed(dialog, glib::ffi::GTRUE) };
+        let message = unsafe { ffi::string(ffi::webkit_script_dialog_get_message(dialog)) }
+            .unwrap_or_default();
+        let question = match kind {
+            ffi::WEBKIT_SCRIPT_DIALOG_ALERT => Question::Alert { message },
+            ffi::WEBKIT_SCRIPT_DIALOG_CONFIRM => Question::Confirm { message },
+            ffi::WEBKIT_SCRIPT_DIALOG_PROMPT => Question::Text {
+                message,
+                default: unsafe {
+                    ffi::string(ffi::webkit_script_dialog_prompt_get_default_text(dialog))
+                }
+                .unwrap_or_default(),
+            },
+            _ => Question::Leave { message },
+        };
+        n(Note::Ask(question, Held::dialog(dialog, kind)));
         Some(true.to_value())
     });
     let f = fact.clone();

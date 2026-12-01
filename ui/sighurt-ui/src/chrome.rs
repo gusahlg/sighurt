@@ -72,6 +72,7 @@ use sighurt_api::ui::{Component, Kind, Node, Side};
 use crate::extension::{contained, readable_url, ChromeAction, Completion, SurfaceName, TextField};
 use crate::hit_test::{hit_test, Target};
 use crate::layout::{Arrangement, Layout, Sizing, LABEL_SURFACES};
+use crate::prompt::PromptPanel;
 use crate::state::{
     is_home, ChromeState, FindField, HomeInfo, Snapshot, TabContent, TabSnapshot,
     MAX_ENGINE_DETAIL, MAX_ENGINE_NAME, MAX_MESSAGE, MAX_STATUS, NO_SUCH_PAGE,
@@ -79,6 +80,7 @@ use crate::state::{
 use crate::text::{Fonts, ShapedText, TextStyle};
 
 pub use crate::layout::{CHROME, PAGE, STATUS, TABS};
+pub use crate::prompt::PROMPT;
 
 /// Space between the address field's border and its text.
 const ADDRESS_PADDING: f32 = 12.0;
@@ -438,6 +440,10 @@ pub struct Model {
     /// The surface the pointer event being handled came on, when it is one of the layout's.
     receiving: Option<SurfaceName>,
     cursor: Cursor,
+    /// The question the snapshot holds, as the chrome shows it ([`crate::prompt`]).
+    prompt: PromptPanel,
+    /// The prompt's surface needs repainting; [`Damage`] has no field for it.
+    prompt_damage: bool,
 }
 
 impl Model {
@@ -463,6 +469,8 @@ impl Model {
             text_input: None,
             receiving: None,
             cursor: Cursor::Default,
+            prompt: PromptPanel::new(),
+            prompt_damage: false,
         }
     }
 
@@ -497,6 +505,48 @@ impl Model {
         std::mem::take(&mut self.damage)
     }
 
+    /// Whether the prompt's surface ([`PROMPT`]) needs repainting since the last call, which
+    /// clears it: the prompt, its input, the pointer over its choices or its scroll changed.
+    /// Apart from [`Damage`], which stays as it was.
+    pub fn take_prompt_damage(&mut self) -> bool {
+        self.prompt.take_dirty() | std::mem::take(&mut self.prompt_damage)
+    }
+
+    /// Where the prompt's surface goes: empty while no question is open, and when the page area
+    /// has no room for it. List it last, above the others.
+    pub fn prompt_rect(&self) -> WindowRect {
+        self.prompt.rect()
+    }
+
+    /// Whether a question is open and the chrome has the keyboard: keys and text go to it.
+    fn in_prompt_mode(&self) -> bool {
+        self.state.focused && self.prompt.is_open()
+    }
+
+    /// Draws the prompt's surface ([`PROMPT`]) with `pen`.
+    pub(crate) fn draw_prompt(&mut self, pen: &mut crate::Pen) {
+        let active = self.state.window_active;
+        self.prompt.draw(pen, &mut self.fonts, &self.colors, active);
+    }
+
+    /// Tells the prompt panel what the snapshot holds and where the page area is (the whole
+    /// window in fullscreen).
+    fn sync_prompt(&mut self) {
+        let layout = &self.layout;
+        let fullscreen = self.snapshot.fullscreen && !self.draws_page();
+        let page = match fullscreen {
+            true => WindowRect {
+                x: 0,
+                y: 0,
+                width: layout.window.width,
+                height: layout.window.height,
+            },
+            false => layout.page,
+        };
+        let size = layout.sizing.font_size;
+        self.prompt.sync(self.snapshot.prompt.as_ref(), page, size);
+    }
+
     /// Lays the chrome out for a window of `window` size.
     pub fn resize(&mut self, window: LogicalSize) -> Vec<ChromeAction> {
         self.relayout(window);
@@ -516,6 +566,7 @@ impl Model {
         if colors != self.colors {
             self.colors = colors;
             self.damage = Damage::ALL;
+            self.prompt.invalidate();
         }
     }
 
@@ -526,6 +577,7 @@ impl Model {
         self.fonts.set_family(family);
         if self.fonts.family() != before.as_deref() {
             self.damage = Damage::ALL;
+            self.prompt.invalidate();
         }
     }
 
@@ -666,6 +718,8 @@ impl Model {
     /// The window gained or lost keyboard focus.
     pub fn window_focus(&mut self, event: FocusEvent) -> Vec<ChromeAction> {
         self.state.window_active = event == FocusEvent::Activated;
+        // The prompt's caret and selection show only while the window is active.
+        self.prompt.invalidate();
         if !self.state.window_active {
             self.state.pressed = None;
             self.state.selecting = false;
@@ -685,6 +739,11 @@ impl Model {
     /// status line or the page area while the chrome draws it), with the event's positions
     /// local to it. The wheel scrolls the tab list.
     pub fn pointer(&mut self, surface: WindowRect, event: &PointerEvent) -> Vec<ChromeAction> {
+        // The prompt's surface is the panel's, and covers what is under it.
+        if self.prompt.is_open() && surface == self.prompt.rect() {
+            let actions = self.prompt.pointer(surface, event);
+            return self.finish(actions);
+        }
         let layout = &self.layout;
         let listed = layout.surfaces.iter().find(|s| s.rect == surface);
         self.receiving = match listed {
@@ -732,7 +791,9 @@ impl Model {
     /// A key the core didn't bind, while the chrome has logical focus.
     pub fn key(&mut self, event: &KeyEvent) -> Vec<ChromeAction> {
         let mut actions = Vec::new();
-        if self.state.focused && event.state == ButtonState::Pressed {
+        if self.in_prompt_mode() {
+            actions = self.prompt.key(event);
+        } else if self.state.focused && event.state == ButtonState::Pressed {
             let before = self.state.address.clone();
             self.edit_key(event, &mut actions);
             self.edited(&before);
@@ -742,6 +803,10 @@ impl Model {
 
     /// An update from the input method, while the chrome has logical focus.
     pub fn text_input(&mut self, event: &TextInputEvent) -> Vec<ChromeAction> {
+        if self.in_prompt_mode() {
+            let actions = self.prompt.text_input(event);
+            return self.finish(actions);
+        }
         if self.state.focused {
             let before = self.state.address.clone();
             self.state.address.input_method(event);
@@ -754,6 +819,10 @@ impl Model {
     /// is answered, once, and only while the line has kept focus and its tab since it asked: a
     /// late answer for a request the user left behind is ignored.
     pub fn paste(&mut self, request: RequestId, text: &str) -> Vec<ChromeAction> {
+        if self.prompt.expects(request) {
+            let actions = self.prompt.paste(request, text);
+            return self.finish(actions);
+        }
         if self.state.paste == Some(request) {
             self.state.paste = None;
             let before = self.state.address.clone();
@@ -797,6 +866,7 @@ impl Model {
         let layout = Layout::from_tree(window, &tabs, &tree, sizing, self.state.first_row);
         self.state.first_row = layout.first_row;
         if layout == self.layout {
+            self.sync_prompt();
             return;
         }
         let old = std::mem::replace(&mut self.layout, layout);
@@ -815,6 +885,7 @@ impl Model {
         if resized {
             self.damage = Damage::ALL;
         }
+        self.sync_prompt();
     }
 
     /// Scrolls the tab list's first row so the active tab is in view, as after a switch.
@@ -1295,7 +1366,11 @@ impl Model {
         }
 
         let surface = self.editor_surface();
-        let field = (self.state.focused).then(|| TextField::new(surface, self.text_input_state()));
+        // While a question is open the keyboard is its: its input's field, or none.
+        let field = match self.in_prompt_mode() {
+            true => self.prompt.text_field(&mut self.fonts),
+            false => (self.state.focused).then(|| TextField::new(surface, self.text_input_state())),
+        };
         if field != self.text_input {
             self.text_input = field.clone();
             actions.push(ChromeAction::TextInput(field));
@@ -1304,7 +1379,7 @@ impl Model {
         let on_button = self.state.label_hover && idle_button == Some(true);
         let on_link = self.state.link_hover.is_some();
         let cursor = match self.state.hover {
-            _ if on_button || on_link => Cursor::Pointer,
+            _ if on_button || on_link || self.prompt.hovering() => Cursor::Pointer,
             Some(Target::Address) => Cursor::Text,
             Some(_) => Cursor::Pointer,
             None => Cursor::Default,
@@ -1821,7 +1896,7 @@ fn cut(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
-fn shortcut_letter(event: &KeyEvent) -> Option<char> {
+pub(crate) fn shortcut_letter(event: &KeyEvent) -> Option<char> {
     if let Key::Character(text) = &event.key {
         let mut chars = text.chars();
         if let (Some(c), None) = (chars.next(), chars.next()) {

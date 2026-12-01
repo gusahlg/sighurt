@@ -88,6 +88,7 @@ fn fuzz_snapshot_contain() {
                 keymap: rng.one_in(2).then(|| text(rng)),
                 fullscreen: rng.one_in(2),
                 commands: Vec::new(),
+                prompt: None,
                 labels: Vec::new(),
                 find: rng.one_in(2).then(|| FindSnapshot {
                     text: text(rng),

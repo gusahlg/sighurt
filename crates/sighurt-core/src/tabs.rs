@@ -241,6 +241,8 @@ pub struct View {
     /// Its engine said an element is fullscreen and has not been told to leave it since
     /// (`ExitFullscreen`), nor said it left.
     pub(crate) fullscreen: bool,
+    /// The dialogs its document opened: the prompt's loop guard.
+    pub(crate) dialogs: crate::state::Dialogs,
     /// `page.copy` asked its engine to copy `document`'s selection: the clipboard write the
     /// document asks for next is the user's ([`crate::actions`]).
     pub(crate) copy: bool,
@@ -280,6 +282,7 @@ impl View {
             find: None,
             visit: None,
             fullscreen: false,
+            dialogs: Default::default(),
             copy: false,
             pointer: None,
         }

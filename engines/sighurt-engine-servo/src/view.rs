@@ -63,6 +63,9 @@ pub(crate) enum Pending {
     },
     Permission(PermissionRequest),
     Files(FilePicker),
+    /// A question for the user ([`crate::ask`]): a dialog, a `<select>`, `beforeunload` or
+    /// HTTP authentication.
+    Ask(crate::ask::Held),
 }
 
 /// How long text a paste was answered with waits for Servo's own read of it (`get_text`).

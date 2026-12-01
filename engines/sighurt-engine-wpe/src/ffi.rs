@@ -44,7 +44,10 @@ opaque!(
     WebKitFileChooserRequest,
     WebKitFindController,
     WebKitHitTestResult,
+    WebKitCredential,
     WebKitNavigationAction,
+    WebKitOptionMenu,
+    WebKitOptionMenuItem,
     WebKitPermissionRequest,
     WebKitPolicyDecision,
     WebKitScriptDialog,
@@ -254,7 +257,13 @@ pub const WEBKIT_NAVIGATION_TYPE_LINK_CLICKED: c_uint = 0;
 pub const WEBKIT_NAVIGATION_TYPE_FORM_SUBMITTED: c_uint = 1;
 
 // WebKitScriptDialogType
+pub const WEBKIT_SCRIPT_DIALOG_ALERT: c_uint = 0;
+pub const WEBKIT_SCRIPT_DIALOG_CONFIRM: c_uint = 1;
+pub const WEBKIT_SCRIPT_DIALOG_PROMPT: c_uint = 2;
 pub const WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM: c_uint = 3;
+
+// WebKitCredentialPersistence
+pub const WEBKIT_CREDENTIAL_PERSISTENCE_NONE: c_uint = 0;
 
 // WebKitCacheModel
 pub const WEBKIT_CACHE_MODEL_DOCUMENT_BROWSER: c_uint = 2;
@@ -685,6 +694,48 @@ functions! {
     pub fn webkit_hit_test_result_context_is_link(result: *mut WebKitHitTestResult) -> gboolean;
     pub fn webkit_hit_test_result_get_link_uri(result: *mut WebKitHitTestResult) -> *const c_char;
     pub fn webkit_authentication_request_cancel(request: *mut WebKitAuthenticationRequest);
+    pub fn webkit_authentication_request_get_host(
+        request: *mut WebKitAuthenticationRequest,
+    ) -> *const c_char;
+    pub fn webkit_authentication_request_get_realm(
+        request: *mut WebKitAuthenticationRequest,
+    ) -> *const c_char;
+    pub fn webkit_authentication_request_is_for_proxy(
+        request: *mut WebKitAuthenticationRequest,
+    ) -> gboolean;
+    pub fn webkit_authentication_request_authenticate(
+        request: *mut WebKitAuthenticationRequest,
+        credential: *mut WebKitCredential,
+    );
+    pub fn webkit_credential_new(
+        username: *const c_char,
+        password: *const c_char,
+        persistence: c_uint,
+    ) -> *mut WebKitCredential;
+    pub fn webkit_credential_free(credential: *mut WebKitCredential);
+    pub fn webkit_script_dialog_ref(dialog: *mut WebKitScriptDialog) -> *mut WebKitScriptDialog;
+    pub fn webkit_script_dialog_unref(dialog: *mut WebKitScriptDialog);
+    pub fn webkit_script_dialog_get_message(dialog: *mut WebKitScriptDialog) -> *const c_char;
+    pub fn webkit_script_dialog_prompt_get_default_text(
+        dialog: *mut WebKitScriptDialog,
+    ) -> *const c_char;
+    pub fn webkit_script_dialog_prompt_set_text(
+        dialog: *mut WebKitScriptDialog,
+        text: *const c_char,
+    );
+    pub fn webkit_script_dialog_close(dialog: *mut WebKitScriptDialog);
+    pub fn webkit_option_menu_get_n_items(menu: *mut WebKitOptionMenu) -> c_uint;
+    pub fn webkit_option_menu_get_item(
+        menu: *mut WebKitOptionMenu,
+        index: c_uint,
+    ) -> *mut WebKitOptionMenuItem;
+    pub fn webkit_option_menu_activate_item(menu: *mut WebKitOptionMenu, index: c_uint);
+    pub fn webkit_option_menu_close(menu: *mut WebKitOptionMenu);
+    pub fn webkit_option_menu_item_get_label(item: *mut WebKitOptionMenuItem) -> *const c_char;
+    pub fn webkit_option_menu_item_is_group_label(item: *mut WebKitOptionMenuItem) -> gboolean;
+    pub fn webkit_option_menu_item_is_group_child(item: *mut WebKitOptionMenuItem) -> gboolean;
+    pub fn webkit_option_menu_item_is_enabled(item: *mut WebKitOptionMenuItem) -> gboolean;
+    pub fn webkit_option_menu_item_is_selected(item: *mut WebKitOptionMenuItem) -> gboolean;
     pub fn webkit_script_dialog_get_dialog_type(dialog: *mut WebKitScriptDialog) -> c_uint;
     pub fn webkit_script_dialog_confirm_set_confirmed(
         dialog: *mut WebKitScriptDialog,

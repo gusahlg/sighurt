@@ -73,7 +73,9 @@ pub fn experience() -> Experience {
         .bind("g $", "tab.last")
         .bind("g h", "browser.home")
         .bind("p", "page.open-clipboard")
-        .bind("P", "tab.open-clipboard");
+        .bind("P", "tab.open-clipboard")
+        // The tabs as a list to choose from: typing filters it.
+        .bind("b", "tab.pick");
     keys.tables(["normal", "line"])
         .bind("ctrl-r", "page.reload")
         .bind("f11", "browser.fullscreen");

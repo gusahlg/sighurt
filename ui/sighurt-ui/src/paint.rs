@@ -23,6 +23,8 @@
 //! in small text, each in its tone's colour (accent: the links' colour), cut with an ellipsis
 //! where the line ends.
 //!
+//! The prompt's panel on [`PROMPT`] is [`crate::prompt`]'s drawing.
+//!
 //! Must not own: buffers, pixels or how a scene is rendered (the backend's), or page pixels.
 
 use sighurt_api::geometry::WindowRect;
@@ -31,7 +33,7 @@ use sighurt_render::Pen;
 
 use crate::chrome::{
     engine_label, label_top, Colors, EngineButton, Model, Rgba, Tone, BUTTON_ICON, CARET_WIDTH,
-    PAGE, STATUS,
+    PAGE, PROMPT, STATUS,
 };
 use crate::extension::SurfaceName;
 use crate::hit_test::Target;
@@ -69,6 +71,11 @@ fn link_color(colors: &Colors) -> Rgba {
 /// Draws all of `chrome`'s `surface` (one its layout names, or [`PAGE`]) with `pen`.
 /// A surface the chrome doesn't have gets its background. The chrome is opaque.
 pub fn draw(pen: &mut Pen, chrome: &mut Model, surface: SurfaceName) {
+    // The prompt's panel draws itself whole, clear colour first.
+    if surface == PROMPT {
+        chrome.draw_prompt(pen);
+        return;
+    }
     let colors = *chrome.colors();
     let layout = chrome.layout().clone();
     let label = layout

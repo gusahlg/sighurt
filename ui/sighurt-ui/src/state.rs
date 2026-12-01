@@ -13,6 +13,7 @@
 //! command.
 
 use sighurt_api::ids::{RequestId, TabId};
+use sighurt_api::prompt::{Asker, PromptView, MAX_CHOICES, MAX_INPUT, MAX_MESSAGE_LINES};
 use sighurt_api::ui::{Span, MAX_LABEL_CHARS};
 
 use crate::extension::{contained, is_contained, InlineCompletion};
@@ -51,6 +52,13 @@ pub struct Snapshot {
     /// What the tree's labels say, by label id (the core's `BrowserState::labels`): each span's
     /// text contained to 256 characters.
     pub labels: Vec<(u16, Vec<Span>)>,
+    /// The question open to the user (`BrowserState::prompt`), if any. While it is `Some` and
+    /// the chrome has the keyboard, the chrome is in prompt mode (`crate::prompt`). Its message
+    /// keeps its line breaks: each line contained, at most [`MAX_MESSAGE_LINES`] lines and
+    /// [`MAX_PROMPT_MESSAGE`] characters; its title, asker, choices' labels and details each
+    /// contained to [`MAX_TITLE`]; at most [`MAX_CHOICES`] choices; its input's starting text
+    /// contained to [`MAX_INPUT`] (empty when secret).
+    pub prompt: Option<PromptView>,
 }
 
 /// A search in the page (`page.find`), as the chrome shows it.
@@ -129,6 +137,9 @@ impl Snapshot {
         if let Some(find) = &mut self.find {
             contain(&mut find.text, MAX_FIND_TEXT);
         }
+        if let Some(prompt) = &mut self.prompt {
+            contain_prompt(prompt);
+        }
         for (_, spans) in &mut self.labels {
             for span in spans {
                 contain(&mut span.text, MAX_LABEL_CHARS);
@@ -161,6 +172,52 @@ impl Snapshot {
         }
     }
 }
+
+/// Contains every string of `prompt` to its bound (see [`Snapshot::prompt`]).
+fn contain_prompt(prompt: &mut PromptView) {
+    let contain = |text: &mut String, max: usize| {
+        if !is_contained(text, max) {
+            *text = contained(text, max);
+        }
+    };
+    contain(&mut prompt.title, MAX_TITLE);
+    if let Asker::Page(host) = &mut prompt.asker {
+        contain(host, MAX_TITLE);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut left = MAX_PROMPT_MESSAGE;
+    for line in prompt.message.split('\n') {
+        if lines.len() == MAX_MESSAGE_LINES || left == 0 {
+            if let Some(last) = lines.last_mut() {
+                last.push('…');
+            }
+            break;
+        }
+        let line = contained(line.trim_end_matches('\r'), left);
+        left = left.saturating_sub(line.chars().count());
+        lines.push(line);
+    }
+    prompt.message = lines.join("\n");
+    if let Some(input) = &mut prompt.input {
+        if input.secret {
+            input.initial.clear();
+        }
+        contain(&mut input.initial, MAX_INPUT);
+    }
+    prompt.choices.truncate(MAX_CHOICES);
+    for choice in &mut prompt.choices {
+        contain(&mut choice.label, MAX_TITLE);
+        if let Some(detail) = &mut choice.detail {
+            contain(detail, MAX_TITLE);
+        }
+    }
+    if prompt.selected.is_some_and(|at| at >= prompt.choices.len()) {
+        prompt.selected = None;
+    }
+}
+
+/// Characters kept of a prompt's message, all its lines together.
+pub const MAX_PROMPT_MESSAGE: usize = 2000;
 
 /// Characters kept of a title: more than a tab can show.
 const MAX_TITLE: usize = 200;

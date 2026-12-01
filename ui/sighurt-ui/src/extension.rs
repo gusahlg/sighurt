@@ -54,6 +54,16 @@
 //! - **The find field is the chrome's** ([`ChromeEvent::FindField`]): it searches as it is
 //!   edited, with `page.find` commands, and shows [`Snapshot::find`] beside it. The core
 //!   carries the search out and keeps its state.
+//! - **The prompt is the chrome's to show** ([`Snapshot::prompt`]): while it is `Some`, a chrome
+//!   lists a surface for it, last so topmost, in fullscreen too, and takes keys, input-method text
+//!   and pastes for it while it has the keyboard: Enter, Escape, Down and Tab, Up and Shift+Tab
+//!   are `prompt.accept`, `prompt.cancel`, `prompt.next` and `prompt.previous`, any other key
+//!   edits the question's input and each change is [`ChromeAction::PromptText`] with the
+//!   prompt's id; a click on a choice is [`ChromeAction::PromptPick`]. The asker is drawn on a
+//!   line of its own in the chrome's colours, and the question's page text only below it. A
+//!   secret input is drawn masked, never copied, and its [`TextField`] is a
+//!   [`TextPurpose::Password`](sighurt_api::input::TextPurpose::Password). [`crate::prompt`] does
+//!   all of it for a chrome that wants to.
 //! - **Chrome commands:** a chrome offers actions ([`ChromeKind::commands`]) that keys and
 //!   `:commands` run as `chrome.<action>`; `sig` hands each to the chrome as
 //!   [`ChromeEvent::Command`]. They take no argument and carry no identity: like keys, they act
@@ -80,10 +90,11 @@ use std::fmt;
 use sighurt_api::commands::Command;
 use sighurt_api::events::Cursor;
 use sighurt_api::geometry::{LogicalSize, SurfaceRect, WindowRect};
-use sighurt_api::ids::{RequestId, TabId};
+use sighurt_api::ids::{PromptId, RequestId, TabId};
 use sighurt_api::input::{
     FocusEvent, KeyEvent, KeyboardFocus, PointerEvent, TextInputEvent, TextInputState,
 };
+use sighurt_api::prompt::Secret;
 use sighurt_api::settings::Table;
 use sighurt_api::ui::Interface;
 
@@ -97,8 +108,9 @@ use crate::text_edit::TextEditor;
 /// A chrome's own name for one of its surfaces ("chrome", "page").
 pub type SurfaceName = &'static str;
 
-/// The most surfaces a chrome may use. `sig` refuses a ninth name, with a diagnostic.
-pub const MAX_SURFACES: usize = 8;
+/// The most surfaces a chrome may use: the interface's 7, the page area's and the prompt's.
+/// `sig` refuses a tenth name, with a diagnostic.
+pub const MAX_SURFACES: usize = 9;
 
 /// A chrome: the window's tab list, address line and whatever else it shows, drawn as scenes on
 /// the surfaces it lays out.
@@ -116,6 +128,9 @@ pub trait Chrome {
 }
 
 /// What happens to a chrome.
+// A snapshot, which now holds the open prompt, is the one big variant: events are made, handed to
+// the chrome and dropped, never stored, and boxing it would change every frontend's call.
+#[allow(clippy::large_enum_variant)]
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChromeEvent {
@@ -207,6 +222,23 @@ pub enum ChromeAction {
     Cursor(Cursor),
     /// This surface shows something new: draw it again.
     Repaint(SurfaceName),
+    /// The input of prompt `prompt` ([`Snapshot::prompt`]) holds `text` now: reported after
+    /// every edit of it, so the core filters the choices and has the text to accept. A
+    /// password too: the chrome keeps no copy of it outside its editor.
+    PromptText {
+        /// The prompt's id.
+        prompt: PromptId,
+        /// What the input holds.
+        text: Secret,
+    },
+    /// A click on the choice shown at `choice` of prompt `prompt`: the core selects it and
+    /// accepts it, if that prompt is still open.
+    PromptPick {
+        /// The prompt's id.
+        prompt: PromptId,
+        /// Its index among the prompt's choices.
+        choice: usize,
+    },
     /// Ask what the visited pages complete `prefix`, the line's text, to; the answer is
     /// [`ChromeEvent::Completions`] with `request`, which the chrome made with
     /// `RequestId::next`. A newer request makes older ones stale.
