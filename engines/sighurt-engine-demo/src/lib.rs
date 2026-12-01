@@ -27,8 +27,8 @@
 //! - `demo:open-sig`: a click asks to open `sig://help` in the page's own view and in a new
 //!   tab, as a hostile page would: the browser refuses both.
 //! - `demo:ask-alert`, `demo:ask-confirm`, `demo:ask-prompt`, `demo:ask-leave`,
-//!   `demo:ask-select`, `demo:ask-credentials`, `demo:ask-permission`: a click or a fresh key
-//!   press (not a repeat, not Escape) asks the matching question as a `ServiceRequested`
+//!   `demo:ask-select`, `demo:ask-credentials`, `demo:ask-permission`: a click, a fresh key
+//!   press (not a repeat, not Escape) or activating the button in text mode asks the matching question as a `ServiceRequested`
 //!   (`Service::Ask`, or `Service::Permission(Camera)`), at most one in flight per view. The
 //!   answer becomes the page's whole title: `answer: yes`, `answer: no`, `answer: text <t>`,
 //!   `answer: choice <i>`, `answer: credentials <user> <n>` (`n`: the password's length in
@@ -676,10 +676,19 @@ impl<T: CpuTarget> DemoRuntime<T> {
                 return Ok(());
             }
             SemanticAction::Activate(NodeId(NODE_CHECKBOX)) => view.agreed = !view.agreed,
-            SemanticAction::Activate(NodeId(NODE_BUTTON)) => {
-                view.typed = "pressed".into();
-                view.typed_changed(id, &mut self.queue);
-            }
+            // On an `ask-*` page the button asks, as a click in the page does: text mode's way.
+            SemanticAction::Activate(NodeId(NODE_BUTTON)) => match view.page() {
+                Some(Page::AskLater) => {
+                    if view.asking.is_none() && view.ask_at.is_none() {
+                        view.ask_at = Some(Instant::now() + ASK_LATER);
+                    }
+                }
+                Some(page) if page.service().is_some() => view.ask(id, &mut self.queue),
+                _ => {
+                    view.typed = "pressed".into();
+                    view.typed_changed(id, &mut self.queue);
+                }
+            },
             SemanticAction::SetValue {
                 node: NodeId(NODE_FIELD),
                 value,

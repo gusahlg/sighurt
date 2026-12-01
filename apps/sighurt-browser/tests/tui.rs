@@ -4059,3 +4059,291 @@ fn signals_end_sig_and_the_shell_sig_terminal_runs() {
         }
     }
 }
+
+// ── The prompt (docs/rewrite/prompt-2026-11-29.md): the demo engine's ask-* pages ─────────────
+
+const ENTER: &[u8] = b"\r";
+const DOWN: &[u8] = b"\x1b[B";
+const UP: &[u8] = b"\x1b[A";
+const ESCAPE: &[u8] = b"\x1b";
+
+/// What one step of [`ask`] does.
+enum Step {
+    /// Types these bytes.
+    Keys(&'static [u8]),
+    /// Waits until the screen shows this (the prompt's title, the password's dots, a notice).
+    Shows(&'static str),
+    /// Pauses a moment so the next keys are a later read.
+    Pause,
+}
+
+/// Whether `text` is on the screen `got` draws (80 by 24): a diff can leave any cell of it
+/// unchanged, so the raw bytes are not enough.
+fn on_screen(got: &[u8], text: &str) -> bool {
+    screen(got, 80, 24).iter().any(|row| row.contains(text))
+}
+
+/// What makes a demo://ask-* page ask: a click in the page in graphics mode, a click on the
+/// page's button (row 17) in text mode, where a click acts on what it lands on.
+fn ask_trigger(text_mode: bool) -> Vec<u8> {
+    if text_mode {
+        left_click(4, 17)
+    } else {
+        left_click(5, 5)
+    }
+}
+
+/// `page` (a demo://ask-* address) in the terminal's graphics mode and then in text mode: a click
+/// in the page area (Space in text mode) asks, the steps answer, and the page's title says
+/// `answer` (its whole title is the answer). The terminal never wrote `never` (a password).
+fn ask(name: &str, page: &str, steps: &[Step], answer: &str, never: Option<&str>) {
+    for (mode, tui) in [("graphics", ""), ("text", "mode = \"text\"")] {
+        let name = format!("{name}-{mode}");
+        let mut term = Terminal::start_in(&name, &[page], REPLIES, tui);
+        let shown = term.wait(0, Duration::from_secs(15), |got| shows(got, "Demo:"));
+        assert!(shown, "{name}: no page\n{}", term.context());
+        // Graphics mode lays the page over rows 2 to 23; a click near its top-left corner
+        // reaches the page and not the prompt's rows below.
+        term.wait(term.got.len(), Duration::from_millis(300), |_| false);
+        term.type_bytes(&ask_trigger(mode == "text"));
+        for step in steps {
+            match step {
+                Step::Keys(bytes) => {
+                    term.wait(term.got.len(), Duration::from_millis(250), |_| false);
+                    term.type_bytes(bytes);
+                }
+                Step::Shows(text) => {
+                    let found = term.wait(0, Duration::from_secs(10), |got| on_screen(got, text));
+                    assert!(found, "{name}: never showed {text:?}\n{}", term.context());
+                }
+                Step::Pause => {
+                    term.wait(term.got.len(), Duration::from_millis(400), |_| false);
+                }
+            }
+        }
+        let answered = term.wait(0, Duration::from_secs(10), |got| on_screen(got, answer));
+        assert!(
+            answered,
+            "{name}: the title never became {answer:?}\n{}",
+            term.context()
+        );
+        if let Some(never) = never {
+            assert!(!has(&term.got, never.as_bytes()), "{name}: wrote {never:?}");
+        }
+        // The keyboard is the page's again: NORMAL, where q quits.
+        term.wait(term.got.len(), Duration::from_millis(400), |_| false);
+        term.type_bytes(b"q");
+        assert!(term.exit().success(), "{name}: {}", term.context());
+    }
+}
+
+#[test]
+fn prompt_confirm_enter_down_enter_and_escape() {
+    use Step::*;
+    ask(
+        "ask-confirm-yes",
+        "demo://ask-confirm",
+        &[Shows("Confirm"), Keys(ENTER)],
+        "answer: yes",
+        None,
+    );
+    ask(
+        "ask-confirm-no",
+        "demo://ask-confirm",
+        &[Shows("Confirm"), Keys(DOWN), Pause, Keys(ENTER)],
+        "answer: no",
+        None,
+    );
+    ask(
+        "ask-confirm-esc",
+        "demo://ask-confirm",
+        &[Shows("Confirm"), Keys(ESCAPE)],
+        "answer: no",
+        None,
+    );
+}
+
+#[test]
+fn prompt_text_starts_with_the_default_and_alert_is_dismissed_by_enter() {
+    use Step::*;
+    ask(
+        "ask-text",
+        "demo://ask-prompt",
+        &[Pause, Shows("> "), Keys(b"Bo"), Pause, Keys(ENTER)],
+        "answer: text AnnBo",
+        None,
+    );
+    ask(
+        "ask-alert",
+        "demo://ask-alert",
+        &[Pause, Keys(ENTER)],
+        "answer: yes",
+        None,
+    );
+}
+
+#[test]
+fn prompt_select_filters_picks_and_a_click_in_the_page_cancels() {
+    use Step::*;
+    ask(
+        "ask-select-pick",
+        "demo://ask-select",
+        &[
+            Shows("Choose an option"),
+            Keys(b"Option 1"),
+            Pause,
+            Keys(DOWN),
+            Pause,
+            Keys(ENTER),
+        ],
+        "answer: choice 9",
+        None,
+    );
+    for (mode, tui) in [("graphics", ""), ("text", "mode = \"text\"")] {
+        let name = format!("ask-select-click-{mode}");
+        let mut term = Terminal::start_in(&name, &["demo://ask-select"], REPLIES, tui);
+        assert!(
+            term.wait(0, Duration::from_secs(15), |got| shows(got, "Demo:")),
+            "{name}"
+        );
+        term.wait(term.got.len(), Duration::from_millis(300), |_| false);
+        term.type_bytes(&ask_trigger(mode == "text"));
+        assert!(
+            term.wait(0, Duration::from_secs(10), |got| on_screen(
+                got,
+                "Choose an option"
+            )),
+            "{name}: no select\n{}",
+            term.context()
+        );
+        term.type_bytes(&left_click(5, 3));
+        assert!(
+            term.wait(0, Duration::from_secs(10), |got| on_screen(
+                got,
+                "answer: cancelled"
+            )),
+            "{name}: a click in the page did not cancel\n{}",
+            term.context()
+        );
+    }
+}
+
+#[test]
+fn prompt_credentials_hide_the_password() {
+    use Step::*;
+    ask(
+        "ask-credentials",
+        "demo://ask-credentials",
+        &[
+            Shows("user name"),
+            Keys(b"ann"),
+            Pause,
+            Keys(ENTER),
+            Pause,
+            Keys(b"secret"),
+            Shows("••••••"),
+            Keys(ENTER),
+        ],
+        "answer: credentials ann 6",
+        Some("secret"),
+    );
+}
+
+#[test]
+fn prompt_permission_starts_on_refuse() {
+    use Step::*;
+    ask(
+        "ask-permission-no",
+        "demo://ask-permission",
+        &[Pause, Keys(ENTER)],
+        "answer: denied",
+        None,
+    );
+    ask(
+        "ask-permission-yes",
+        "demo://ask-permission",
+        &[Pause, Keys(UP), Pause, Keys(ENTER)],
+        "answer: granted",
+        None,
+    );
+}
+
+#[test]
+fn prompt_loop_guard_dismisses_the_fourth_alert() {
+    use Step::*;
+    ask(
+        "ask-loop",
+        "demo://ask-loop",
+        &[
+            Pause,
+            Keys(ENTER),
+            Pause,
+            Keys(ENTER),
+            Pause,
+            Keys(ENTER),
+            Shows("keeps asking"),
+        ],
+        "answer: cancelled",
+        None,
+    );
+}
+
+#[test]
+fn prompt_asked_while_the_tab_is_away_is_dismissed() {
+    for (mode, tui) in [("graphics", ""), ("text", "mode = \"text\"")] {
+        let name = format!("ask-later-{mode}");
+        let mut term =
+            Terminal::start_in(&name, &["demo://ask-later", "demo://pattern"], REPLIES, tui);
+        assert!(
+            term.wait(0, Duration::from_secs(15), |got| shows(got, "Demo:")),
+            "{name}"
+        );
+        term.wait(term.got.len(), Duration::from_millis(300), |_| false);
+        term.type_bytes(&ask_trigger(mode == "text"));
+        term.wait(term.got.len(), Duration::from_millis(300), |_| false);
+        term.type_bytes(b"J");
+        term.wait(term.got.len(), Duration::from_secs(3), |_| false);
+        term.type_bytes(b"K");
+        assert!(
+            term.wait(0, Duration::from_secs(10), |got| on_screen(
+                got,
+                "it was dismissed"
+            ) && on_screen(
+                got,
+                "answer: cancel"
+            )),
+            "{name}: the later question was not dismissed\n{}",
+            term.context()
+        );
+        assert!(
+            !screen(&term.got, 80, 24)
+                .iter()
+                .any(|row| row.contains("Confirm")),
+            "{name}: a prompt is open\n{}",
+            term.context()
+        );
+    }
+}
+
+#[test]
+fn tab_pick_filters_the_tabs_and_enter_shows_the_pick() {
+    let mut term = Terminal::start(
+        "tab-pick",
+        &["demo://pattern", "demo://animation", "demo://resize"],
+    );
+    assert!(
+        term.wait(0, Duration::from_secs(15), |got| shows(got, "[1/3]")),
+        "{}",
+        term.context()
+    );
+    term.type_bytes(b"b");
+    term.wait(term.got.len(), Duration::from_millis(500), |_| false);
+    term.type_bytes(b"resiz");
+    term.wait(term.got.len(), Duration::from_millis(500), |_| false);
+    term.type_bytes(ENTER);
+    assert!(
+        term.wait(0, Duration::from_secs(10), |got| on_screen(got, "[3/3]")),
+        "the third tab was not shown\n{}",
+        term.context()
+    );
+}

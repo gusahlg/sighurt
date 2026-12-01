@@ -1542,6 +1542,11 @@ impl App {
             return None;
         }
         self.tui.chrome_dirty = true;
+        // A click in the page's text while a prompt is open gives the page the keyboard, which
+        // ends the prompt, as a click in the page does in graphics mode; it acts on nothing.
+        if self.tui.prompt.is_some() {
+            return Some(BrowserEvent::Focus(KeyboardFocus::Page));
+        }
         let act = self.tui.text.click(
             view,
             mouse.column,

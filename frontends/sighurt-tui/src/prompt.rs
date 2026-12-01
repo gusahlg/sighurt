@@ -64,8 +64,8 @@ pub enum Click {
     Inside(Option<BrowserEvent>),
 }
 
-/// The open prompt as this frontend holds it.
-#[derive(Debug)]
+/// The open prompt as this frontend holds it. Its `Debug` leaves out what is typed, which may be
+/// a password.
 pub struct Open {
     view: PromptView,
     editor: LineEditor,
@@ -73,6 +73,17 @@ pub struct Open {
     top: u16,
     rows: u16,
     hits: Vec<(u16, usize)>,
+}
+
+impl std::fmt::Debug for Open {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Open")
+            .field("id", &self.view.id)
+            .field("typed", &self.editor.text().len())
+            .field("top", &self.top)
+            .field("rows", &self.rows)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Open {
