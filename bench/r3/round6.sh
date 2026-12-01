@@ -2,6 +2,9 @@
 # The workspace test line again, with the example guests the Wasm engine's golden tests load
 # built first (round 5's fresh copy had none), every test binary run (--no-fail-fast), and fmt.
 set -u
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 o=$HOME/sig-out/r3-perf/final
 mkdir -p "$o"
 step() { local name=$1; shift; if "$@" > "$o/$name.log" 2>&1; then echo "PASS $name"; else echo "FAIL $name ($?)"; fi; }

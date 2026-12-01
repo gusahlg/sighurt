@@ -698,6 +698,39 @@ pub fn restore_before_forced_exit() {
     }
 }
 
+/// Puts a terminal that a terminal frontend left behind back to normal, from outside the process
+/// that had it (`sig`'s crash supervisor, after the browser died by a signal): writes a string
+/// terminator, which closes a DCS or APC cut off in the middle (an image), then [`LEAVE`].
+/// Only writes: the caller puts back the `termios` and file flags it saved before the frontend
+/// started. Each write waits for room at most 200 ms; a terminal that takes nothing is left.
+/// Allocates nothing and takes no lock.
+pub fn leave(fd: BorrowedFd<'_>) {
+    for bytes in [&b"\x1b\\"[..], LEAVE] {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
+            let ready = rustix::event::poll(
+                &mut fds,
+                Some(&rustix::time::Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 200_000_000,
+                }),
+            );
+            match ready {
+                Ok(n) if n > 0 => {}
+                Err(Errno::INTR) => continue,
+                _ => return,
+            }
+            match rustix::io::write(fd, rest) {
+                Ok(0) => return,
+                Ok(n) => rest = &rest[n..],
+                Err(Errno::INTR | Errno::AGAIN) => {}
+                Err(_) => return,
+            }
+        }
+    }
+}
+
 /// The `SIGWINCH` pipe: close-on-exec and non-blocking.
 #[cfg(not(target_vendor = "apple"))]
 fn winch_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
@@ -1180,7 +1213,9 @@ fn install_panic_hook() {
     let previous: PanicHook = std::panic::take_hook();
     PREV_HOOK.store(Box::into_raw(Box::new(previous)), Ordering::Release);
     std::panic::set_hook(Box::new(|info| {
-        if OWNER.load(Ordering::Acquire) == current_tid() {
+        // A function of the experience that panics in its guard is caught, and the loop goes
+        // on in the terminal as it is (`sighurt_core::guard`).
+        if OWNER.load(Ordering::Acquire) == current_tid() && !sighurt_core::guard::guarded() {
             if let Some(state) = load_state() {
                 let _ = restore_signal_safe(state);
             }

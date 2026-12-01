@@ -47,8 +47,9 @@
 //! **Licence.** This crate's own source is Apache-2.0. It depends on and re-exports
 //! `sighurt-api`, which is AGPL-3.0-or-later, so a configuration built with it today is
 //! combined with AGPL-3.0-or-later code and compiled into `sig`: the Apache licence of this
-//! crate does not let such a configuration be distributed on other terms. A permissively
-//! licensed data crate, with configurations loaded as separate modules, is planned.
+//! crate does not let such a configuration be distributed on other terms. An experience is
+//! compiled into `sig`; loading one as a separate module is not planned
+//! (docs/rewrite/customization-2026-11-29.md, ruling A).
 //!
 //! Must not own: anything at run time (the engine, the mode, the presses taken are the core's),
 //! or a second vocabulary of actions: commands are [`Command`]s.
@@ -56,22 +57,26 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod commands;
 pub mod defaults;
 pub mod ui;
 
 use sighurt_api::commands::{Command, CommandSet};
 use sighurt_api::keymap::{
-    bind, unbind, Action, Binding, Browser, Custom, Frontend, KeySeq, Keys, Mode, Outcome,
-    UrlPattern, When, LINE,
+    bind, unbind, Action, Binding, Browser, Custom, Fallback, Frontend, KeySeq, Keys, Mode,
+    Outcome, UrlPattern, When, LINE,
 };
 use sighurt_api::ui::Interface;
 
+use crate::commands::CommandsBuilder;
 use crate::ui::UiBuilder;
 
 /// What a configuration imports.
 pub mod prelude {
+    pub use crate::commands::{CommandsBuilder, IntoCommands};
+    pub use crate::defaults::{close_other_tabs, copy_address, copy_link};
     pub use crate::ui::UiBuilder;
-    pub use crate::{custom, Experience, IntoAction, KeysBuilder, Tables};
+    pub use crate::{close_tabs_where, custom, Experience, IntoAction, KeysBuilder, Tables};
     pub use sighurt_api::commands::{Command, SentKey};
     pub use sighurt_api::input::KeyEvent;
     pub use sighurt_api::keymap::{
@@ -80,12 +85,15 @@ pub mod prelude {
     pub use sighurt_api::ui::{Anchor, Button, Interface, Kind, Node, Side};
 }
 
-/// The experience a configuration describes: its keys and its interface now, its events later.
+/// The experience a configuration describes: its keys and its interface, as data and functions
+/// that answer the browser's questions (it never reacts to events).
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct Experience {
     /// The keys: modes, the line's table, and the bindings of each.
     pub keys: KeysBuilder,
+    /// Its own commands, as `[commands]` defines them, and computed ones ([`commands`]).
+    pub commands: CommandsBuilder,
     /// The interface: where the window's components go, and the terminal's lines ([`ui`]).
     pub ui: UiBuilder,
 }
@@ -106,6 +114,7 @@ impl Experience {
                 keys: Keys::plain(),
                 problems: Vec::new(),
             },
+            commands: CommandsBuilder::default(),
             ui: UiBuilder::default(),
         }
     }
@@ -119,6 +128,25 @@ impl Experience {
     /// ([`UiBuilder::finish`]).
     pub fn interface(&self) -> (Interface, Vec<String>) {
         self.ui.finish()
+    }
+
+    /// Everything wrong with this experience on its own, one line each; empty if `sig` can use
+    /// it: the problems noted while it was written, its interface's, its keys' in both
+    /// frontends (`Keys::check`) and its commands' (`CommandsBuilder::check`). A command of `[commands]`' form that it names but does not
+    /// define is not a problem here: the configuration file may define it, and is checked
+    /// when it loads.
+    pub fn check(&self) -> Vec<String> {
+        let (_, mut problems) = self.interface();
+        problems.extend(self.keys.problems.iter().cloned());
+        problems.extend(self.commands.check(&self.keys.keys));
+        for frontend in [Frontend::Gui, Frontend::Terminal] {
+            for problem in self.keys.keys.check(&CommandSet::ANY, frontend) {
+                if !problems.contains(&problem) {
+                    problems.push(problem);
+                }
+            }
+        }
+        problems
     }
 }
 
@@ -288,6 +316,71 @@ impl Tables<'_> {
         self.bind(keys, Action::Run(Vec::new()))
     }
 
+    /// Makes each mode of the handle show `indicator` (`Mode::indicator`).
+    pub fn indicator(&mut self, indicator: &str) -> &mut Self {
+        self.each_mode("indicator", |mode| mode.indicator = indicator.into())
+    }
+
+    /// Makes each mode of the handle give the page text or not (`Mode::page_text`).
+    pub fn page_text(&mut self, page_text: bool) -> &mut Self {
+        self.each_mode("page_text", |mode| mode.page_text = page_text)
+    }
+
+    /// Makes each mode of the handle do `unmatched` with a key no binding has
+    /// (`Mode::unmatched`).
+    pub fn unmatched(&mut self, unmatched: Fallback) -> &mut Self {
+        self.each_mode("unmatched", |mode| mode.unmatched = unmatched.clone())
+    }
+
+    /// Makes each mode of the handle start on the addresses `url` matches (`scheme://host` and
+    /// an optional path, `*.` hosts): when the shown tab's committed address comes to match,
+    /// the key engine enters the mode, and when it stops matching goes back to the mode it
+    /// left, unless you switched mode since. The most specific pattern of all modes wins; two
+    /// modes with the same pattern are a problem. It grants the page nothing.
+    pub fn auto_on(&mut self, url: &str) -> &mut Self {
+        let written = format!("auto_on({url:?})");
+        let pattern = match url.parse::<UrlPattern>() {
+            Ok(pattern) => pattern,
+            Err(e) => {
+                self.builder.problems.push(format!("{written}: {e}"));
+                return self;
+            }
+        };
+        self.each_mode(&written, |mode| {
+            if !mode.auto_on.contains(&pattern) {
+                mode.auto_on.push(pattern.clone());
+            }
+        })
+    }
+
+    /// Changes each mode the handle names. The line is no mode, and a mode's properties don't
+    /// depend on an address, a frontend or a field: a handle with either is a problem.
+    fn each_mode(&mut self, written: &str, mut f: impl FnMut(&mut Mode)) -> &mut Self {
+        if self.when != When::default() {
+            self.builder.problems.push(format!(
+                "{written}: a mode's {written} is the same everywhere (not on an address, a \
+                 frontend or in a field)"
+            ));
+            return self;
+        }
+        for target in &self.targets {
+            match target {
+                Target::Line => self
+                    .builder
+                    .problems
+                    .push(format!("{written}: the line is no mode")),
+                Target::Mode(name) => {
+                    let mut modes = self.builder.keys.modes.iter_mut();
+                    // A mode removed since the handle was made gets nothing.
+                    if let Some(mode) = modes.find(|mode| mode.name == *name) {
+                        f(mode);
+                    }
+                }
+            }
+        }
+        self
+    }
+
     /// The same tables, only on the addresses `url` matches (`scheme://host` and an optional
     /// path, `*.` hosts): the shown tab's committed address. It selects shortcuts and grants
     /// nothing; it ignores the port.
@@ -412,6 +505,22 @@ impl<const N: usize> IntoAction for [Command; N] {
     }
 }
 
+/// Commands as the configuration file writes them, run in order
+/// (`["page.open-in servo", "input.mode normal"]`).
+impl<const N: usize> IntoAction for [&str; N] {
+    fn into_action(self) -> Result<Action, String> {
+        self.as_slice().to_vec().into_action()
+    }
+}
+
+/// Commands as the configuration file writes them, run in order.
+impl IntoAction for Vec<&str> {
+    fn into_action(self) -> Result<Action, String> {
+        let commands = self.into_iter().map(|text| CommandSet::ANY.parse(text));
+        Ok(Action::Run(commands.collect::<Result<_, _>>()?))
+    }
+}
+
 /// A command as the configuration file writes it (`"tab.select 3"`, `"help"`). A `[commands]`
 /// alias is checked against the file's table when the keys are loaded.
 impl IntoAction for &str {
@@ -434,12 +543,31 @@ impl IntoAction for Custom {
 
 /// A custom action: `run`, a function of what the browser shows before the press, described
 /// as `describe` on the help page. It does no I/O, reads no clock and logs nothing; what it
-/// reads of a page it passes on only as a command's operand.
-pub fn custom(
+/// reads of a page it passes on only as a command's operand. It returns an [`Outcome`], or
+/// what becomes one: a [`Command`], a `Vec<Command>`, an `Option<Command>` (`None` takes the
+/// key and runs nothing). A panic in it is caught: the key is taken and `sig` says so,
+/// naming `describe`.
+pub fn custom<O: Into<Outcome>>(
     describe: &str,
-    run: impl Fn(&dyn Browser) -> Outcome + Send + Sync + 'static,
+    run: impl Fn(&dyn Browser) -> O + Send + Sync + 'static,
 ) -> Custom {
-    Custom::new(describe, run)
+    Custom::new(describe, move |browser| run(browser).into())
+}
+
+/// `tab.close` of each tab `close` picks, given its index and the selected tab's (from 0),
+/// highest number first so the numbers of the ones still to close don't move:
+/// `close_tabs_where(browser, |index, active| index < active)` closes the tabs to the left.
+pub fn close_tabs_where(
+    browser: &dyn Browser,
+    close: impl Fn(usize, usize) -> bool,
+) -> Vec<Command> {
+    let active = browser.active_tab();
+    (0..browser.tab_count())
+        .rev()
+        .filter(|&index| close(index, active))
+        .filter_map(|index| std::num::NonZeroUsize::new(index + 1))
+        .map(|number| Command::TabClose(Some(number)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -559,6 +687,129 @@ mod tests {
             .collect();
         assert_eq!(q.len(), 2, "the general q, and the window's tombstone");
         assert!(q.iter().any(|b| b.action == Action::Unbound));
+    }
+
+    #[test]
+    fn the_real_files_shapes_need_no_unwrap() {
+        // A user's file (docs/rewrite/customization-2026-11-29.md, C), written with no panic path.
+        fn copy_title(b: &dyn Browser) -> Option<Command> {
+            Some(Command::ClipboardCopy(b.active()?.title?.to_owned()))
+        }
+        let mut sig = Experience::default();
+        sig.keys
+            .add_mode(Mode::strict("engine").indicator("ENGINE"))
+            .add_mode(Mode::new("zoom"));
+        sig.keys
+            .mode("engine")
+            .bind("s", ["page.open-in servo", "input.mode normal"])
+            .bind("w", vec!["page.open-in wpe", "input.mode normal"])
+            .bind("x", ["tab.nope"]);
+        sig.keys
+            .normal()
+            .bind("y t", custom("copy the title", copy_title))
+            .bind(
+                "c h",
+                custom("close the tabs to the left", |b| {
+                    close_tabs_where(b, |index, active| index < active)
+                }),
+            );
+        sig.keys
+            .mode("zoom")
+            .indicator("ZOOM")
+            .page_text(false)
+            .unmatched(Fallback::Take);
+        sig.keys.line().indicator("LINE");
+        sig.keys.mode("zoom").on("https://a.test").page_text(true);
+        let problems = sig.check();
+        let expected = [
+            "bind(\"x\"): unknown command \"tab.nope\"",
+            "indicator: the line is no mode",
+            "page_text: a mode's page_text is the same everywhere",
+        ];
+        assert_eq!(problems.len(), expected.len(), "{problems:#?}");
+        for (problem, part) in problems.iter().zip(expected) {
+            assert!(problem.contains(part), "{part:?} not in {problem:?}");
+        }
+        let (keys, _) = sig.finish();
+        let engine = keys.mode("engine").unwrap();
+        assert_eq!(
+            (
+                engine.page_text,
+                &engine.unmatched,
+                engine.indicator.as_str()
+            ),
+            (false, &Fallback::Take, "ENGINE")
+        );
+        let zoom = keys.mode("zoom").unwrap();
+        assert_eq!(
+            (zoom.page_text, &zoom.unmatched, zoom.indicator.as_str()),
+            (false, &Fallback::Take, "ZOOM"),
+            "the mode as `strict` and `indicator` make it; the scoped change did nothing"
+        );
+        let s = table(&keys, "engine")
+            .iter()
+            .find(|b| b.keys.to_string() == "s")
+            .unwrap();
+        assert_eq!(
+            s.action,
+            Action::Run(vec![
+                Command::PageOpenIn {
+                    engine: "servo".into(),
+                    address: None
+                },
+                Command::InputMode("normal".into())
+            ])
+        );
+        assert_eq!(Experience::default().check(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn outcomes_convert_and_the_view_has_the_selected_tab() {
+        struct Two;
+        impl Browser for Two {
+            fn frontend(&self) -> Frontend {
+                Frontend::Gui
+            }
+            fn context(&self) -> sighurt_api::keymap::KeyContext {
+                sighurt_api::keymap::KeyContext::new(sighurt_api::input::KeyboardFocus::Page, false)
+            }
+            fn tab_count(&self) -> usize {
+                3
+            }
+            fn active_tab(&self) -> usize {
+                1
+            }
+            fn tab(&self, index: usize) -> Option<sighurt_api::keymap::TabInfo<'_>> {
+                let id = sighurt_api::ids::TabId::next();
+                let title = ["a", "b", "c"].get(index).copied();
+                (index < 3).then(|| {
+                    sighurt_api::keymap::TabInfo::new(
+                        id, title, None, false, None, 1.0, false, false, None, false,
+                    )
+                })
+            }
+        }
+        assert_eq!(Two.active().unwrap().title, Some("b"));
+        assert_eq!(Two.mode(), "", "a view with no key engine");
+        let none: Option<Command> = None;
+        assert_eq!(Outcome::from(none), Outcome::take());
+        assert_eq!(
+            Outcome::from(Command::PageReload),
+            Outcome::run(vec![Command::PageReload])
+        );
+        let close = |n| Command::TabClose(std::num::NonZeroUsize::new(n));
+        assert_eq!(close_tabs_where(&Two, |i, a| i != a), [close(3), close(1)]);
+        let action = custom("titled", |b| {
+            b.active()
+                .map(|t| Command::PageFind(t.title.map(str::to_owned)))
+        });
+        let Action::Custom(action) = action.into_action().unwrap() else {
+            panic!("a custom action");
+        };
+        assert_eq!(
+            (action.run)(&Two),
+            Outcome::run(vec![Command::PageFind(Some("b".into()))])
+        );
     }
 
     const PLAIN: &str = sighurt_api::keymap::PLAIN_MODE;

@@ -86,6 +86,8 @@ pub struct DumpOptions {
     pub width: u16,
     /// How long to wait for the page before giving up (exit code 2).
     pub timeout: Duration,
+    /// The experience `sig` runs, built and checked once by the executable.
+    pub experience: sighurt_runtime::registry::Checked,
 }
 
 /// Wakes the loop from engine and service threads.
@@ -282,6 +284,7 @@ fn dump(options: DumpOptions, signals: &Signals) -> Result<ExitCode, String> {
         session: None,
     };
     let mut registry = crate::engines::build();
+    registry.use_experience(options.experience.clone());
     let mut env = registry.environment(chrome_checks(), COLOR_NAMES);
     env.frontend = FrontendKind::Terminal;
     // A configuration file that can't be used stops the dump; its lines become one.

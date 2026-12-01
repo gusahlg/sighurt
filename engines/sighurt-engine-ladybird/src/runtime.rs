@@ -50,6 +50,8 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     semantics: false,
     site_data: sighurt_api::engine::SiteDataKinds::NONE,
     fullscreen: false,
+    copy: false,
+    reload_bypass_cache: false,
 };
 
 /// Most events one pump hands over.
@@ -1204,7 +1206,7 @@ impl<T: CpuTarget> EngineRuntime for LadybirdRuntime<T> {
                 let url = c_string(&url);
                 unsafe { ffi::lb_navigate(lb, url.as_ptr()) };
             }
-            EngineCommand::Reload { navigation } => {
+            EngineCommand::Reload { navigation, .. } => {
                 view.pending = Some((navigation, Pend::Reload));
                 view.stopped = false;
                 unsafe { ffi::lb_reload(lb) };
@@ -1301,6 +1303,7 @@ impl<T: CpuTarget> EngineRuntime for LadybirdRuntime<T> {
                 }
             }
             EngineCommand::ExitFullscreen => return Err(EngineError::Unsupported("fullscreen")),
+            EngineCommand::Copy => return Err(EngineError::Unsupported("copying the selection")),
         }
         Ok(())
     }
@@ -1400,6 +1403,16 @@ impl<T: CpuTarget> EngineRuntime for LadybirdRuntime<T> {
                     return Err("the frame is for another size".into());
                 }
                 let row = 4 * lb.width as usize;
+                // The shim's frame, checked before it is read: a bad one is refused, not copied.
+                if lb.pixels.is_null()
+                    || lb.width < 0
+                    || lb.height < 0
+                    || lb.stride < row
+                    || out.stride < row
+                    || out.pixels.len() < out.stride * lb.height as usize
+                {
+                    return Err("the frame does not fit its buffer".into());
+                }
                 for y in 0..lb.height as usize {
                     // The frame is BGRA premultiplied, as the target wants it.
                     let source =

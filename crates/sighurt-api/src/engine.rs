@@ -179,6 +179,10 @@ pub struct EngineCapabilities {
     /// A document can show an element fullscreen inside the view, reported as
     /// [`EngineEvent::FullscreenChanged`] and left with [`EngineCommand::ExitFullscreen`].
     pub fullscreen: bool,
+    /// Copying the document's selection with the engine's own copy ([`EngineCommand::Copy`]).
+    pub copy: bool,
+    /// Reloading past the engine's HTTP cache ([`EngineCommand::Reload`] with `bypass_cache`).
+    pub reload_bypass_cache: bool,
 }
 
 /// Which kinds of site data an engine keeps, and can list or forget.
@@ -298,6 +302,10 @@ pub enum EngineCommand {
     Reload {
         /// Identifies the reload in the events it causes.
         navigation: NavigationId,
+        /// Fetch the document and what it loads again from the network, past the engine's
+        /// cache ([`EngineCapabilities::reload_bypass_cache`]). The core sets it only for an
+        /// engine that declares it; one that gets it anyway reloads normally.
+        bypass_cache: bool,
     },
     /// Stop loading.
     Stop,
@@ -368,6 +376,11 @@ pub enum EngineCommand {
     /// [`EngineEvent::FullscreenChanged`] with `fullscreen: false` follows. An engine without
     /// the capability refuses it.
     ExitFullscreen,
+    /// Copy the document's selection as the engine's own copy does: the page's `copy` event,
+    /// then its clipboard write, asked for as a [`Service::ClipboardWrite`](crate::services::Service::ClipboardWrite)
+    /// like any of the page's ([`EngineCapabilities::copy`]). With nothing selected the engine
+    /// writes nothing. An engine without the capability refuses it.
+    Copy,
 }
 
 /// What [`EngineCommand::Find`] does. Each names the search it belongs to, so the engine can

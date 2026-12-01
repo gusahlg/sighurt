@@ -66,6 +66,8 @@
 //!   held as the view's pending choice, `crate::state`) with the path, which the executable
 //!   checks ([`Effect::ChooseFiles`]); with none open it is a notice. Any other command
 //!   dismisses a chooser whose line was left (Enter and Escape both leave it).
+//! - `page.reload hard`, `page.copy`, `page.scroll`, `page.open-clipboard` and
+//!   `tab.open-clipboard` are [`crate::actions`]'.
 //! - `chrome.<action>` is the chrome's own: the core hands it on (`Effect::ChromeCommand`).
 //! - A command of `[commands]` (`Command::Custom`, such as `help`) runs the built-in commands
 //!   the configuration defines for it, in order, as a key that runs several does. One the
@@ -78,11 +80,12 @@
 
 use std::num::NonZeroUsize;
 
-use sighurt_api::commands::{Command, TabMove, MAX_FIND};
+use sighurt_api::commands::{Command, Definition, TabMove, MAX_COMPUTED, MAX_FIND};
 use sighurt_api::engine::FindCommand;
 use sighurt_api::ids::{DocumentGeneration, RequestId, TabId, ViewId};
 use sighurt_api::input::KeyboardFocus;
 
+use crate::guard::guard;
 use crate::navigation::Segment;
 use crate::state::{BrowserState, By, Effect, Fx};
 use crate::tabs::{Find, MAX_CLOSED};
@@ -119,7 +122,7 @@ impl BrowserState {
         }
         if !matches!(
             command,
-            Command::FileChoose(_) | Command::Custom(_) | Command::LocationFocus(_)
+            Command::FileChoose(_) | Command::Custom(..) | Command::LocationFocus(_)
         ) {
             self.dismiss_choice(fx);
         }
@@ -128,8 +131,8 @@ impl BrowserState {
             // typing back (docs/rewrite/experience-2026-11-15.md, §1.1).
             Command::InputMode(name) => return self.input_mode(&name, fx),
             // Each of its commands in its place, so its mode switches lift no hold either.
-            Command::Custom(name) => {
-                for command in self.expand(&name, fx) {
+            Command::Custom(name, argument) => {
+                for command in self.resolve_custom(&name, argument.as_deref(), fx) {
                     self.run_command(command, fx);
                     self.settle_engines(fx);
                 }
@@ -182,6 +185,10 @@ impl BrowserState {
                 }
                 Some(KeyboardFocus::Page)
             }
+            Command::TabUnload(n) => {
+                self.unload_tabs(n.map(|n| n.get() - 1), fx);
+                None
+            }
             Command::TabNext => self.select((active + 1) % count, fx),
             Command::TabPrevious => self.select((active + count - 1) % count, fx),
             Command::TabSelect(n) => self.select(tab_number(n).unwrap_or(active), fx),
@@ -208,8 +215,28 @@ impl BrowserState {
                 self.reload(active, fx);
                 None
             }
+            Command::PageReloadHard => {
+                self.reload_hard(active, fx);
+                None
+            }
             Command::PageStop => {
                 self.stop(active, fx);
+                None
+            }
+            Command::PageCopy => {
+                self.page_copy(fx);
+                None
+            }
+            Command::PageScroll(scroll) => {
+                self.page_scroll(scroll, fx);
+                None
+            }
+            Command::PageOpenClipboard => {
+                self.open_clipboard(Some(active), fx);
+                None
+            }
+            Command::TabOpenClipboard => {
+                self.open_clipboard(None, fx);
                 None
             }
             Command::PageBack | Command::PageForward => {
@@ -285,7 +312,7 @@ impl BrowserState {
                 fx.push(Effect::ChromeCommand(action));
                 None
             }
-            Command::InputMode(_) | Command::Custom(_) => unreachable!("handled above"),
+            Command::InputMode(_) | Command::Custom(..) => unreachable!("handled above"),
         };
         if let Some(focus) = focus {
             self.move_focus(focus, fx);
@@ -304,20 +331,54 @@ impl BrowserState {
         }
     }
 
-    /// The built-in commands `[commands]` defines for `name`, to run in order as a key that
-    /// runs several does; none, with a notice, for a name it doesn't define (a configuration
-    /// reloaded since the command was typed).
-    pub(crate) fn expand(&self, name: &str, fx: &mut Fx) -> Vec<Command> {
+    /// Whether `name` is a computed command of the configuration's own now.
+    pub(crate) fn is_computed(&self, name: &str) -> bool {
+        self.config
+            .command(name)
+            .is_some_and(Definition::takes_argument)
+    }
+
+    /// The built-in commands the configuration's own command `name` runs with `argument`, to
+    /// run in order as a key that runs several does: an alias's, or what a computed command
+    /// returns now, seeing the browser as it is (guarded: a panic is a notice). None, with a
+    /// notice, for a name the configuration doesn't define or an argument it doesn't take (a
+    /// configuration reloaded since the command was typed), and for a computed result that is
+    /// not 0 to [`MAX_COMPUTED`] built-in commands: such a result runs nothing at all.
+    pub(crate) fn resolve_custom(
+        &self,
+        name: &str,
+        argument: Option<&str>,
+        fx: &mut Fx,
+    ) -> Vec<Command> {
+        let mut say = |message: String| fx.push(Effect::Notice { tab: None, message });
         match self.config.command(name) {
-            Some(commands) => commands.to_vec(),
-            None => {
-                fx.push(Effect::Notice {
-                    tab: None,
-                    message: format!("unknown command {name:?}"),
-                });
-                Vec::new()
+            None => say(format!("unknown command {name:?}")),
+            Some(Definition::Alias(_)) if argument.is_some() => {
+                say(format!("{name} takes no argument"))
+            }
+            Some(Definition::Alias(commands)) => return commands.clone(),
+            Some(Definition::Computed { describe, run }) => {
+                let browser = self.browser();
+                match guard(describe, || run(argument.unwrap_or(""), &browser)) {
+                    Err(panicked) => say(panicked.to_string()),
+                    Ok(commands) if commands.len() > MAX_COMPUTED => say(format!(
+                        "the command {name} computed {} commands, more than {MAX_COMPUTED}; \
+                         none ran",
+                        commands.len()
+                    )),
+                    Ok(commands) => {
+                        match commands.iter().find(|c| matches!(c, Command::Custom(..))) {
+                            Some(custom) => say(format!(
+                                "the command {name} computed {custom}, which is no built-in \
+                             command; none ran"
+                            )),
+                            None => return commands,
+                        }
+                    }
+                }
             }
         }
+        Vec::new()
     }
 
     /// Opens tab `tab`'s committed address in a new tab right after it, at its zoom and in the

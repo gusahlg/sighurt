@@ -20,6 +20,9 @@
 # records the process tree's RSS and the idle CPU of the whole tree over 10 s.
 # Screenshots and logs go to OUT; look at the screenshots. Exits with the number of failed checks.
 set -u
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$repo"
 tdir=$(realpath -m "${CARGO_TARGET_DIR:-target}")
@@ -55,6 +58,8 @@ export XDG_CONFIG_HOME=$out/config XDG_STATE_HOME=$out/state XDG_DATA_HOME=$out/
 export XDG_CACHE_HOME=$out/cache XDG_DOWNLOAD_DIR=$out/downloads HOME=$out/home
 export FONTCONFIG_FILE=${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}
 export SIG_DIAG=1 RUST_LOG=${RUST_LOG:-warn}
+# sig's crash supervisor off: these tests signal and measure the pid they start (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 sig=${SIG_BIN:-$tdir/debug/sig}
 vptr=$tdir/debug/examples/virtual-pointer
 probe=apps/sighurt-browser/tests/probe.py

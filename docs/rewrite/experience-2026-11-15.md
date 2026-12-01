@@ -402,7 +402,15 @@ extended and are a separate decision. Open questions that need a prototype: how 
 size is negotiated without a general constraint solver; how one tree degrades in the terminal;
 the 8-surface bound; hit testing and focus between components.
 
-## 5. Proposal: configurations as modules (not decided)
+## 5. Proposal: configurations as modules (withdrawn)
+
+**Withdrawn on 29 November 2026** (`customization-2026-11-29.md`, ruling A). The user wants a
+configuration written in Rust and compiled into `sig`, for performance and for the whole
+language; a Wasm module of it would be a second, slower way to say the same thing, with a third
+import module to secure. The purity rules this part motivated stay, justified now by the pure
+core rather than a Wasm boundary: an experience is data and pure functions of a bounded
+read-only view, and nothing in it holds a reference into the core. The text below is kept as it
+was proposed.
 
 A configuration compiled apart from `sig`, to Wasm, loaded and reloaded while it runs. What
 Parts 1 to 3 do to keep that open: an experience is data but for `Custom` functions; those

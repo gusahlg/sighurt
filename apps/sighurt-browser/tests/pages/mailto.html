@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>actions: mailto</title>
+<!-- A mailto: link to click; with ?auto the page navigates to a mailto: address by script, with
+     no click. -->
+<style>body { margin: 0; font: 24px sans-serif; }
+a { position: fixed; left: 20px; top: 100px; width: 400px; height: 60px; display: block;
+    background: #36c; color: #fff; }</style>
+<a id="link" href="mailto:someone@example.com">mail someone</a>
+<script>
+  addEventListener("load", () => {
+    history.replaceState(null, "", location.pathname + location.search + "#load");
+    if (new URLSearchParams(location.search).has("auto")) {
+      setTimeout(() => { location.href = "mailto:auto@example.com"; }, 1500);
+    }
+  });
+</script>

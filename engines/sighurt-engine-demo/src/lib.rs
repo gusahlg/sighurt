@@ -27,6 +27,16 @@
 //! - `demo:open-sig`: a click asks to open `sig://help` in the page's own view and in a new
 //!   tab, as a hostile page would: the browser refuses both.
 //!
+//! `page.copy` (`EngineCommand::Copy`) asks for a `ClipboardWrite` of the text `demo selection`
+//! when the view has a document; a reload that bypasses the cache sets the status text to
+//! `reloaded past the cache`; and a wheel or pixel scroll over `demo:resize` sets the status
+//! text to `scroll wheel <x>,<y> at <px>,<py>` or `scroll pixels <x>,<y> at <px>,<py>` (every
+//! number `{:.0}`), so a test can see what reached the page.
+//!
+//! With `SIG_DEMO_STATUS_LOG` set in the environment, each of those three also prints a line
+//! `demo-status: <text>` on stderr (`copy requested` for a copy), so an end-to-end test can read
+//! what the engine received where the diagnostics never show page text.
+//!
 //! Both `demo:page` and `demo://page` name a page; the address bar keeps only the second form as
 //! typed (it reads `demo:pattern` as a search, as it does any text without `://`), and routing
 //! needs `[routing.demo] schemes = ["demo"]` in the configuration.
@@ -69,9 +79,21 @@ use sighurt_api::events::{
 };
 use sighurt_api::geometry::{Metrics, SurfacePoint, SurfaceRect};
 use sighurt_api::ids::{DocumentGeneration, LayoutEpoch, NavigationId, RequestId, ViewId};
-use sighurt_api::input::{ButtonState, InputKind, Key, PointerEvent, TextInputState, TextPurpose};
+use sighurt_api::input::{
+    ButtonState, InputKind, Key, PointerEvent, ScrollDelta, TextInputState, TextPurpose,
+};
 use sighurt_api::present::CpuTarget;
 use sighurt_api::semantic::{NodeId, NodeKind, SemanticAction, SemanticNode, SemanticSnapshot};
+use sighurt_api::services::{ClipboardData, Selection, Service, ServiceRequest};
+
+/// Prints `demo-status: <text>` on stderr when `SIG_DEMO_STATUS_LOG` is set: what the engine
+/// received from the three actions the end-to-end tests check. Test-only, and the text is the
+/// demo engine's own, never a page's.
+fn note(text: &str) {
+    if std::env::var_os("SIG_DEMO_STATUS_LOG").is_some() {
+        eprintln!("demo-status: {text}");
+    }
+}
 
 /// The engine's name in the configuration and the registry.
 pub const NAME: &str = "demo";
@@ -99,6 +121,8 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
         hsts: false,
     },
     fullscreen: true,
+    copy: true,
+    reload_bypass_cache: true,
 };
 
 /// How long `demo:slow` takes to have a frame for a new layout: longer than the host's resize
@@ -543,6 +567,7 @@ impl<T: CpuTarget> DemoRuntime<T> {
         let queue = &mut self.queue;
         let mut activated = false;
         let (mut enter, mut pressed) = (false, false);
+        let mut scrolled = None;
         match kind {
             InputKind::Pointer(pointer) => match pointer {
                 PointerEvent::Enter { position } | PointerEvent::Motion { position, .. } => {
@@ -558,7 +583,23 @@ impl<T: CpuTarget> DemoRuntime<T> {
                     activated = true;
                     pressed = true;
                 }
-                PointerEvent::Button { .. } | PointerEvent::Scroll { .. } => {}
+                PointerEvent::Button { .. } => {}
+                PointerEvent::Scroll {
+                    delta, position, ..
+                } => {
+                    if view.page() == Some(Page::Resize) {
+                        let (kind, x, y) = match delta {
+                            ScrollDelta::Wheel { x, y } => ("wheel", f64::from(x), f64::from(y)),
+                            ScrollDelta::Pixels { x, y } => ("pixels", x, y),
+                        };
+                        let text = format!(
+                            "scroll {kind} {x:.0},{y:.0} at {:.0},{:.0}",
+                            position.x, position.y
+                        );
+                        note(&text);
+                        scrolled = Some(text);
+                    }
+                }
             },
             InputKind::Key(key) if key.state == ButtonState::Pressed => {
                 // An Alt shortcut nobody bound types nothing, as in the chrome's address line,
@@ -591,7 +632,7 @@ impl<T: CpuTarget> DemoRuntime<T> {
         match view.page() {
             Some(Page::Resize) => {
                 view.dirty = true;
-                let text = view.status();
+                let text = scrolled.or_else(|| view.status());
                 queue.push(EngineEvent::StatusTextChanged { view: id, text });
             }
             Some(Page::Slow) if activated => view.start_slow_frame(Instant::now()),
@@ -799,8 +840,20 @@ impl<T: CpuTarget> EngineRuntime for DemoRuntime<T> {
             .ok_or(EngineError::UnknownView(id))?;
         match command {
             EngineCommand::Navigate { navigation, url } => self.navigate(id, navigation, url),
-            EngineCommand::Reload { navigation } => match view.page.clone() {
-                Some((_, url)) => self.navigate(id, navigation, url),
+            EngineCommand::Reload {
+                navigation,
+                bypass_cache,
+            } => match view.page.clone() {
+                Some((_, url)) => {
+                    self.navigate(id, navigation, url);
+                    if bypass_cache {
+                        note("reloaded past the cache");
+                        self.queue.push(EngineEvent::StatusTextChanged {
+                            view: id,
+                            text: Some("reloaded past the cache".into()),
+                        });
+                    }
+                }
                 None => self.queue.push(EngineEvent::NavigationFailed {
                     view: id,
                     navigation,
@@ -827,8 +880,8 @@ impl<T: CpuTarget> EngineRuntime for DemoRuntime<T> {
                 view.focused = focused;
             }
             EngineCommand::Input(event) => self.input(id, event.kind),
-            // The demo engine asks for no services and has no links, so there is nothing to
-            // resolve or answer.
+            // The demo engine's one service request, the copy's, needs no answer; it has no
+            // links either, so there is nothing to resolve.
             EngineCommand::ResolveServiceRequest { .. }
             | EngineCommand::AnswerNavigation { .. } => {}
             EngineCommand::SetSemantics(on) => {
@@ -842,6 +895,25 @@ impl<T: CpuTarget> EngineRuntime for DemoRuntime<T> {
                 }
             }
             EngineCommand::Find(command) => view.find(id, command, &mut self.queue),
+            EngineCommand::Copy => {
+                if let Some(document) = view.document {
+                    note("copy requested");
+                    self.queue
+                        .push(EngineEvent::ServiceRequested(ServiceRequest {
+                            id: RequestId::next(),
+                            view: id,
+                            document,
+                            origin: None,
+                            service: Service::ClipboardWrite {
+                                selection: Selection::Clipboard,
+                                items: vec![ClipboardData {
+                                    mime_type: "text/plain;charset=utf-8".into(),
+                                    data: b"demo selection".to_vec(),
+                                }],
+                            },
+                        }));
+                }
+            }
             EngineCommand::ExitFullscreen => {
                 if std::mem::take(&mut view.fullscreen) {
                     self.queue.push(EngineEvent::FullscreenChanged {
@@ -1509,6 +1581,137 @@ mod tests {
                 [EngineEvent::SitesListed { sites, more: false, .. }] if sites.is_empty()
             ),
             "{events:?}"
+        );
+    }
+
+    /// A runtime with one view showing `url`, its events drained.
+    fn shown(url: &str) -> (DemoRuntime<Mem>, ViewId) {
+        use sighurt_api::geometry::{Scale, WindowRect};
+
+        let mut runtime = DemoRuntime::new();
+        let view = ViewId::next();
+        let metrics = Metrics::new(
+            LayoutEpoch::next(),
+            WindowRect {
+                x: 0,
+                y: 0,
+                width: 80,
+                height: 40,
+            },
+            Scale::ONE,
+        );
+        runtime
+            .open_view(view, ViewOptions::default(), Mem { metrics })
+            .unwrap();
+        if !url.is_empty() {
+            runtime
+                .command(
+                    view,
+                    EngineCommand::Navigate {
+                        navigation: NavigationId::next(),
+                        url: url.into(),
+                    },
+                )
+                .unwrap();
+        }
+        pump_all(&mut runtime);
+        (runtime, view)
+    }
+
+    fn last_status(events: &[EngineEvent]) -> Option<String> {
+        events.iter().rev().find_map(|event| match event {
+            EngineEvent::StatusTextChanged { text, .. } => text.clone(),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn copy_asks_for_a_clipboard_write_of_the_demo_selection() {
+        let (mut runtime, view) = shown("demo://pattern");
+        runtime.command(view, EngineCommand::Copy).unwrap();
+        let events = pump_all(&mut runtime);
+        let [EngineEvent::ServiceRequested(request)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(request.view, view);
+        assert!(matches!(
+            &request.service,
+            Service::ClipboardWrite { selection: Selection::Clipboard, items }
+                if items.len() == 1
+                    && items[0].mime_type == "text/plain;charset=utf-8"
+                    && items[0].data == b"demo selection"
+        ));
+        runtime
+            .command(
+                view,
+                EngineCommand::ResolveServiceRequest {
+                    request: request.id,
+                    result: Ok(sighurt_api::services::ServiceReply::Done),
+                },
+            )
+            .unwrap();
+        // No document, nothing to copy.
+        let (mut empty, view) = shown("");
+        empty.command(view, EngineCommand::Copy).unwrap();
+        assert!(pump_all(&mut empty).is_empty());
+    }
+
+    #[test]
+    fn a_reload_past_the_cache_says_so() {
+        let (mut runtime, view) = shown("demo://pattern");
+        let reload = |runtime: &mut DemoRuntime<Mem>, bypass_cache| {
+            runtime
+                .command(
+                    view,
+                    EngineCommand::Reload {
+                        navigation: NavigationId::next(),
+                        bypass_cache,
+                    },
+                )
+                .unwrap();
+            pump_all(runtime)
+        };
+        let events = reload(&mut runtime, true);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::NavigationCommitted { .. })));
+        assert_eq!(
+            last_status(&events).as_deref(),
+            Some("reloaded past the cache")
+        );
+        let events = reload(&mut runtime, false);
+        assert_eq!(last_status(&events), None);
+    }
+
+    #[test]
+    fn scrolling_the_resize_page_shows_what_arrived() {
+        use sighurt_api::ids::SeatId;
+        use sighurt_api::input::{InputEvent, Modifiers};
+
+        let (mut runtime, view) = shown("demo://resize");
+        let mut scroll = |delta| {
+            runtime
+                .command(
+                    view,
+                    EngineCommand::Input(InputEvent {
+                        seat: SeatId::next(),
+                        kind: InputKind::Pointer(PointerEvent::Scroll {
+                            delta,
+                            position: SurfacePoint { x: 10.4, y: 20.6 },
+                            modifiers: Modifiers::default(),
+                        }),
+                    }),
+                )
+                .unwrap();
+            last_status(&pump_all(&mut runtime))
+        };
+        assert_eq!(
+            scroll(ScrollDelta::Wheel { x: -40, y: 0 }).as_deref(),
+            Some("scroll wheel -40,0 at 10,21")
+        );
+        assert_eq!(
+            scroll(ScrollDelta::Pixels { x: 0.0, y: 20.0 }).as_deref(),
+            Some("scroll pixels 0,20 at 10,21")
         );
     }
 }

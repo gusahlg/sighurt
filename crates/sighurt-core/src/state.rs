@@ -86,7 +86,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use sighurt_api::commands::{Command, SentKey};
+use sighurt_api::commands::{Command, ScrollAmount, ScrollDirection, SentKey};
 use sighurt_api::engine::{
     EngineCapabilities, EngineCommand, EngineError, FindCommand, SiteDataKinds, SiteDataRequest,
     SiteKey, ViewOptions,
@@ -95,6 +95,7 @@ use sighurt_api::events::{
     Cursor, EngineEvent, HistoryEffect, NavigationError, OpenDisposition, PasteOutcome,
     SiteDataOutcome,
 };
+use sighurt_api::geometry::SurfacePoint;
 use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, SeatId, TabId, ViewId};
 use sighurt_api::input::{
     ButtonState, FocusEvent, InputEvent, InputKind, Key, KeyCode, KeyEvent, KeyboardFocus,
@@ -160,6 +161,10 @@ pub struct Environment {
     /// checked whole (`Interface::check`) and which `[chrome.standard]`, `[ui.layout]` and
     /// `[tui.layout]` are applied over. The standard one when left out.
     pub interface: Interface,
+    /// The experience's own commands, by name ([`sighurt_api::commands::Definition`]): the
+    /// file's `[commands]` override them, and they override the built-in file's. None when
+    /// left out.
+    pub commands: BTreeMap<String, sighurt_api::commands::Definition>,
     /// The build's chromes, as the core checks them.
     pub chromes: Vec<ChromeChecks>,
     /// The color names `[ui.colors]` takes: the chrome's (`sighurt_ui::Colors::NAMES`).
@@ -180,6 +185,25 @@ pub struct Environment {
     /// opens these in the wasm engine; the core grants a page's requests from this and its own
     /// record of which page a view is.
     pub pages: BTreeMap<String, &'static [PageGrant]>,
+    /// Set when this browser follows one that crashed: `sig`'s supervisor started it again
+    /// (`docs/rewrite/recover-2026-11-29.md`). [`BrowserEvent::Start`] then says so, opens the
+    /// command line's addresses only when no tab was restored, and when the crashed browser
+    /// lived less than 10 seconds loads no page at all.
+    pub after_crash: Option<AfterCrash>,
+}
+
+/// What a browser started after a crash knows of it ([`Environment::after_crash`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AfterCrash {
+    /// The signal that killed the previous browser, by name ("SIGSEGV").
+    pub signal: String,
+    /// Which restart this is: 1 for the first since `sig` was started.
+    pub restart: u32,
+    /// The previous browser lived less than 10 seconds: the crash may be the page it opened
+    /// first, so this one opens none (the crash-loop guard).
+    pub quick: bool,
+    /// Where the crash is recorded (`crashes.log`), if `sig` has a state directory.
+    pub log: Option<PathBuf>,
 }
 
 /// What the core needs of a chrome of the build: its name, the check of its
@@ -339,6 +363,17 @@ pub enum BrowserEvent {
         link: Option<String>,
         /// When the user acted.
         at: Instant,
+    },
+    /// A frontend that shows `view`'s page as text moved its focus onto the link `link` (its
+    /// node's address in `document`'s snapshot), or off links (`None`): the link a keymap reads
+    /// as the one under the pointer ([`crate::actions`]).
+    LinkFocused {
+        /// The view.
+        view: ViewId,
+        /// The document of the snapshot.
+        document: DocumentGeneration,
+        /// The link, if the focus is on one.
+        link: Option<String>,
     },
     /// What a search ([`Effect::Find`]) found, from whoever searched: a frontend that shows the
     /// page as text and searched it itself ([`Effect::Find`]), or the runtime saying that
@@ -540,6 +575,31 @@ pub enum Effect {
     /// Put `text` on the clipboard (`clipboard.copy`). The runtime carries it out and
     /// refuses text over its own limit.
     ClipboardWrite(String),
+    /// Read the clipboard's text, at most `limit` bytes, for the user (`page.open-clipboard`,
+    /// [`crate::actions`]), and answer with [`BrowserEvent::ServiceDone`] for `request`: a
+    /// `ServiceReply::Clipboard`, or why there is no text.
+    ReadClipboard {
+        /// The request, to answer with.
+        request: RequestId,
+        /// The most bytes to read.
+        limit: usize,
+    },
+    /// Scroll `view`'s page (`page.scroll`, [`crate::actions`]): offer it to the frontend first
+    /// (one that shows the page as text scrolls that), then send the engine, as input of
+    /// `seat`, a wheel event sized from the page area ([`crate::actions::scroll_delta`]) at
+    /// `at`, the pointer's last position over the view, or the area's centre.
+    Scroll {
+        /// The view.
+        view: ViewId,
+        /// The seat whose input it is.
+        seat: SeatId,
+        /// Which way.
+        direction: ScrollDirection,
+        /// How far.
+        amount: ScrollAmount,
+        /// Where the pointer was over the view, if it is over it.
+        at: Option<SurfacePoint>,
+    },
     /// Tell the user something: a blocked pop-up, a configuration error or notice.
     Notice {
         /// The tab it is about, if any.
@@ -619,7 +679,7 @@ pub(crate) enum By<'a> {
 /// What the core asks a view to load.
 enum Request {
     Navigate(String),
-    Reload,
+    Reload { bypass_cache: bool },
     Traverse(i32),
 }
 
@@ -639,7 +699,7 @@ pub struct BrowserState {
     /// The side buttons `[input.buttons]` took, whose releases the core owes nobody.
     buttons: HashSet<(SeatId, PointerButton)>,
     /// The seat whose keyboard the core heard last: the one `page.send-key` presses keys on.
-    seat: SeatId,
+    pub(crate) seat: SeatId,
     /// What the keymap said about itself after the last update.
     indicator: Option<String>,
     /// The chrome `sig` runs: the configuration's when it started.
@@ -690,6 +750,8 @@ pub struct BrowserState {
     /// only these can need hiding or blurring, so settling does not visit every view of every
     /// background tab.
     engaged: BTreeSet<ViewId>,
+    /// What [`crate::actions`] keeps.
+    pub(crate) actions: crate::actions::Actions,
 }
 
 /// Applies `event` to `state` and returns what the executable should do.
@@ -753,6 +815,11 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
             link,
             at,
         } => state.semantic(view, document, action, link, at, &mut fx),
+        BrowserEvent::LinkFocused {
+            view,
+            document,
+            link,
+        } => state.link_focused(view, document, link, &mut fx),
         BrowserEvent::ChromePagePress if state.chrome_page_shown() => state.release_input(),
         BrowserEvent::ChromePagePress => {}
         BrowserEvent::Focus(focus) => {
@@ -797,6 +864,8 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
         BrowserEvent::ServiceDone { request, result } if state.ptys.get(request).is_some() => {
             state.pty_answered(request, result, &mut fx)
         }
+        BrowserEvent::ServiceDone { request, result }
+            if state.action_answered(request, &result, &mut fx) => {}
         BrowserEvent::ServiceDone { request, result } => {
             if state.choice.as_ref().is_some_and(|c| c.request == request) {
                 state.choice = None;
@@ -1177,9 +1246,10 @@ fn engine_capabilities(env: &Environment, engine: &str) -> EngineCapabilities {
     env.engines.get(engine).copied().unwrap_or_default()
 }
 
-/// The browser a keymap reads for one key press. Borrowed from the state before the press is
-/// applied, and dropped before any command runs (guarantee 7).
-struct CoreBrowser<'a> {
+/// The browser a keymap reads for one key press, borrowed from the state before the press is
+/// applied and dropped before any command runs (guarantee 7); and what a computed command
+/// reads when it runs ([`BrowserState::browser`]).
+pub(crate) struct CoreBrowser<'a> {
     tabs: &'a [Tab],
     views: &'a BTreeMap<ViewId, View>,
     active: usize,
@@ -1187,9 +1257,15 @@ struct CoreBrowser<'a> {
     env: &'a Environment,
     /// The view whose element is fullscreen, if any.
     fullscreen: Option<ViewId>,
+    /// The key engine's mode.
+    mode: &'a str,
 }
 
 impl Browser for CoreBrowser<'_> {
+    fn mode(&self) -> &str {
+        self.mode
+    }
+
     fn frontend(&self) -> Frontend {
         self.env.frontend
     }
@@ -1264,6 +1340,7 @@ impl BrowserState {
             ptys: Ptys::default(),
             choice: None,
             engaged: BTreeSet::new(),
+            actions: Default::default(),
         }
     }
 
@@ -1386,6 +1463,7 @@ impl BrowserState {
         TabSummary {
             id: tab.id,
             title: display_title(shown.title, shown.url.or(shown.requested)),
+            page_title: shown.title,
             url: shown.url,
             requested: shown.requested,
             loading: shown.loading,
@@ -1440,9 +1518,10 @@ impl BrowserState {
                 false
             }
         });
+        let after_crash = self.env.after_crash.clone();
+        let first = self.tabs.len();
         if let Some(session) = session {
             notify(session.notices, fx);
-            let first = self.tabs.len();
             for saved in session.tabs {
                 self.tabs.push(restored(saved));
                 if self.tabs[self.tabs.len() - 1].segments.is_empty() {
@@ -1453,6 +1532,13 @@ impl BrowserState {
                 self.active = first + session.active;
             }
         }
+        let restored = self.tabs.len() - first;
+        // After a crash the command line's addresses are tabs of the restored session already;
+        // after a quick one they may be what crashed it.
+        let open = match &after_crash {
+            Some(crash) if crash.quick || restored > 0 => Vec::new(),
+            _ => open,
+        };
         let mut opened = None;
         for request in open {
             if let Some(tab) = self.open_tab(request, false, fx) {
@@ -1462,9 +1548,27 @@ impl BrowserState {
         if let Some(tab) = opened {
             self.active = tab;
         }
+        // The crash-loop guard: the restored tab that would be shown is not loaded; a tab on
+        // sig://home, which no engine draws, is shown instead.
+        let guarded = after_crash.as_ref().is_some_and(|crash| crash.quick) && restored > 0;
+        // A shown tab with no engine's page (sig://home after an earlier guard) loads nothing.
+        let loads = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| matches!(tab.current(), Some(Segment::Record(_))));
+        if guarded && loads {
+            if let Some(tab) = self.new_tab(false, fx) {
+                let home = self.fixup(HOME);
+                self.navigate(tab, home, By::User(None), fx);
+                self.active = tab;
+            }
+        }
         if self.tabs.is_empty() {
             self.new_tab(false, fx);
             self.open_home(0, fx);
+        }
+        if let Some(crash) = after_crash {
+            notice(crash_notice(&crash, restored, guarded), fx);
         }
         notify(self.config.notices().to_vec(), fx);
         fx.chrome = true;
@@ -1749,10 +1853,13 @@ impl BrowserState {
                 Some(url.clone()),
                 EngineCommand::Navigate { navigation, url },
             ),
-            Request::Reload => (
+            Request::Reload { bypass_cache } => (
                 NavigationKind::Reload,
                 None,
-                EngineCommand::Reload { navigation },
+                EngineCommand::Reload {
+                    navigation,
+                    bypass_cache,
+                },
             ),
             Request::Traverse(delta) => (
                 NavigationKind::Traverse,
@@ -1941,6 +2048,61 @@ impl BrowserState {
         self.close_view(view, fx);
     }
 
+    /// `tab.unload [n]`: turns the live views of tab `only` (index), or of every tab but the
+    /// shown one, into records and closes them. Tabs that would lose something with their view
+    /// (the shown one, a switch in flight, a terminal program, a request waiting, a page's
+    /// fullscreen) are skipped, and one notice says which.
+    pub(crate) fn unload_tabs(&mut self, only: Option<usize>, fx: &mut Fx) {
+        let indexes: Vec<usize> = match only {
+            Some(i) if i < self.tabs.len() => vec![i],
+            Some(_) => return,
+            None => (0..self.tabs.len()).filter(|&i| i != self.active).collect(),
+        };
+        let mut skipped = Vec::new();
+        for i in indexes {
+            let views: Vec<(usize, ViewId)> = self.tabs[i]
+                .segments
+                .iter()
+                .enumerate()
+                .filter_map(|(s, segment)| match segment {
+                    Segment::View(view) => Some((s, *view)),
+                    _ => None,
+                })
+                .collect();
+            let busy = i == self.active
+                || self.tabs[i].switch.is_some()
+                || views.iter().any(|&(_, view)| {
+                    self.ptys.any(view)
+                        || self.requests.count(view) > 0
+                        || self.page_fullscreen() == Some(view)
+                });
+            if busy {
+                skipped.push(i + 1);
+                continue;
+            }
+            for (s, _) in views {
+                self.evict(i, s, fx);
+            }
+        }
+        if !skipped.is_empty() {
+            let list: Vec<String> = skipped.iter().map(usize::to_string).collect();
+            let message = match only {
+                Some(n) if n == self.active => "The shown tab stays loaded.".to_owned(),
+                Some(n) => format!(
+                    "Tab {} stays loaded: it is switching, running a program or waiting for an answer.",
+                    n + 1
+                ),
+                _ => format!(
+                    "Tabs {} stay loaded: they are shown, switching, running a program or waiting for an answer.",
+                    list.join(", ")
+                ),
+            };
+            notice(message, fx);
+        }
+        fx.chrome = true;
+        fx.session = true;
+    }
+
     fn close_segments(&mut self, segments: Vec<Segment>, fx: &mut Fx) {
         for segment in segments {
             if let Segment::View(view) = segment {
@@ -2040,6 +2202,12 @@ impl BrowserState {
 
     /// Tries a failed address again, or reloads what tab `tab` shows.
     pub(crate) fn reload(&mut self, tab: usize, fx: &mut Fx) {
+        self.reload_with(tab, false, fx);
+    }
+
+    /// [`Self::reload`], past the engine's cache if `bypass_cache` (`page.reload hard`, which
+    /// checked that the engine can).
+    pub(crate) fn reload_with(&mut self, tab: usize, bypass_cache: bool, fx: &mut Fx) {
         if let Some(LoadError { url: Some(url), .. }) = self.tabs[tab].error.take() {
             return self.navigate(tab, url, By::User(None), fx);
         }
@@ -2047,7 +2215,7 @@ impl BrowserState {
         match self.tabs[tab].current() {
             Some(Segment::View(view)) => {
                 let view = *view;
-                self.request(view, Request::Reload, fx);
+                self.request(view, Request::Reload { bypass_cache }, fx);
             }
             Some(Segment::Record(_)) => {
                 self.cancel_switch(tab, fx);
@@ -2226,7 +2394,7 @@ impl BrowserState {
                 let message = format!("The {engine} engine doesn't support {what}.");
                 match command {
                     EngineCommand::Navigate { navigation, .. }
-                    | EngineCommand::Reload { navigation }
+                    | EngineCommand::Reload { navigation, .. }
                     | EngineCommand::Traverse { navigation, .. } => {
                         self.navigation_failed(view, navigation, NavigationError::Load(message), fx)
                     }
@@ -2601,6 +2769,7 @@ impl BrowserState {
             view.launch = None;
             view.link = None;
             view.hovered = None;
+            view.copy = false;
             self.end_find(id, fx);
             self.cancel_requests(id, Some(document), fx);
         }
@@ -2787,7 +2956,7 @@ impl BrowserState {
             return;
         };
         let tab_id = Some(self.tabs[tab].id);
-        if self.refused(id, &url, fx) {
+        if self.refused(id, &url, fx) || self.open_elsewhere(id, &url, at, fx) {
             return;
         }
         let by = self.by_page(id);
@@ -2961,6 +3130,14 @@ impl BrowserState {
             Requirement::Refused => false,
             Requirement::Activation { consume: true } => {
                 permissions::take_activation(&mut v.activation, at)
+            }
+            // The write `page.copy` makes is the user's, once; a clear before it (a page's own
+            // copy handler) leaves that.
+            Requirement::Activation { consume: false } if v.copy => {
+                if matches!(&service, Service::ClipboardWrite { items, .. } if !items.is_empty()) {
+                    v.copy = false;
+                }
+                true
             }
             Requirement::Activation { consume: false } => permissions::is_active(v.activation, at),
             Requirement::Throttle => permissions::throttle(&mut self.tabs[tab].last_download, at),
@@ -3379,7 +3556,7 @@ impl BrowserState {
     }
 
     /// The view that has the keyboard, if the page has it.
-    fn focused_view(&self) -> Option<ViewId> {
+    pub(crate) fn focused_view(&self) -> Option<ViewId> {
         self.shown_view()
             .filter(|_| self.focus == KeyboardFocus::Page)
     }
@@ -3415,6 +3592,8 @@ impl BrowserState {
                 // ends before any command of this press changes them.
                 let context = self.key_context();
                 let outcome = {
+                    // Owned: the engine below is borrowed mutably while the view is read.
+                    let mode = self.keys.mode_name().to_owned();
                     let browser = CoreBrowser {
                         tabs: &self.tabs,
                         views: &self.views,
@@ -3422,11 +3601,15 @@ impl BrowserState {
                         context,
                         env: &self.env,
                         fullscreen: self.page_fullscreen(),
+                        mode: &mode,
                     };
                     let aliases = self.config.commands();
                     self.keys
                         .handle(context, event.seat, key, &browser, aliases)
                 };
+                for panicked in self.keys.take_panics() {
+                    notice(panicked.to_string(), fx);
+                }
                 let (commands, pass) = match outcome {
                     KeyOutcome::Consumed => return,
                     KeyOutcome::Deliver => (Vec::new(), true),
@@ -3508,12 +3691,27 @@ impl BrowserState {
         }
     }
 
-    /// Runs the commands a key press came to, in order, through one runner: a command of
-    /// `[commands]` runs its built-in commands in its place, `input.mode` switches the mode at
-    /// once, and `page.send-key` sends a repeat for a repeat. The list gives a page that came
-    /// to the front by itself its typing back only if it runs some command other than
-    /// `input.mode`. Returns `origin`, the page and document the press was made in, if it
-    /// still has the keyboard: what the press may still let start a program.
+    /// What the browser shows now, as a computed command reads it when it runs.
+    pub(crate) fn browser(&self) -> CoreBrowser<'_> {
+        CoreBrowser {
+            tabs: &self.tabs,
+            views: &self.views,
+            active: self.active,
+            context: self.key_context(),
+            env: &self.env,
+            fullscreen: self.page_fullscreen(),
+            mode: self.keys.mode_name(),
+        }
+    }
+
+    /// Runs the commands a key press came to, in order, through one runner: a command of the
+    /// configuration's own runs its built-in commands in its place (an alias's now, a computed
+    /// command's when its turn comes, so it sees what the commands before it did),
+    /// `input.mode` switches the mode at once, and `page.send-key` sends a repeat for a
+    /// repeat. The list gives a page that came to the front by itself its typing back only if
+    /// it runs some command other than `input.mode`, just before the first. Returns `origin`,
+    /// the page and document the press was made in, if it still has the keyboard: what the
+    /// press may still let start a program.
     fn run_key_commands(
         &mut self,
         commands: Vec<Command>,
@@ -3522,25 +3720,34 @@ impl BrowserState {
         at: Instant,
         fx: &mut Fx,
     ) -> Option<(ViewId, DocumentGeneration)> {
-        let mut expanded = Vec::new();
+        let mut queue = std::collections::VecDeque::new();
         for command in commands {
             match command {
-                Command::Custom(name) => expanded.extend(self.expand(&name, fx)),
-                command => expanded.push(command),
+                Command::Custom(name, argument) if !self.is_computed(&name) => {
+                    queue.extend(self.resolve_custom(&name, argument.as_deref(), fx));
+                }
+                command => queue.push_back(command),
             }
-        }
-        if expanded
-            .iter()
-            .any(|command| !matches!(command, Command::InputMode(_)))
-        {
-            self.release_input();
         }
         // `settle` runs once, after this press. When several commands run, tell the engines
         // which view is shown after each one, so a later `page.send-key` follows that view's
         // focus and visibility, as when the commands run one by one. One command is left
         // entirely to `settle`.
-        let between = expanded.len() > 1;
-        for command in expanded {
+        let between = queue.len() > 1 || queue.iter().any(|c| matches!(c, Command::Custom(..)));
+        let mut released = false;
+        while let Some(command) = queue.pop_front() {
+            // A computed command, at its turn: what it returns runs in its place.
+            if let Command::Custom(name, argument) = command {
+                let run = self.resolve_custom(&name, argument.as_deref(), fx);
+                for command in run.into_iter().rev() {
+                    queue.push_front(command);
+                }
+                continue;
+            }
+            if !released && !matches!(command, Command::InputMode(_)) {
+                self.release_input();
+                released = true;
+            }
             // A command before this one that moved the keyboard to another page, or away and
             // back, keeps the press from starting a program.
             origin = origin.filter(|&o| Some(o) == self.keyboard_document());
@@ -3589,7 +3796,7 @@ impl BrowserState {
 
     /// Whether the page shown gets no typing: its tab came to the front by itself and the user
     /// has not taken it since.
-    fn input_held(&self) -> bool {
+    pub(crate) fn input_held(&self) -> bool {
         self.held.is_some() && self.held == self.tabs.get(self.active).map(|tab| tab.id)
     }
 
@@ -3790,6 +3997,13 @@ impl BrowserState {
         if moved && self.input_held() && self.runs_program(view) {
             return;
         }
+        self.views
+            .get_mut(&view)
+            .expect("shown")
+            .pointer_moved(&event);
+        if self.ctrl_wheel(&event, fx) {
+            return;
+        }
         match &mut event.kind {
             InputKind::Pointer(PointerEvent::Button {
                 state: ButtonState::Pressed,
@@ -3882,7 +4096,8 @@ impl BrowserState {
     /// the page has it), at the tab's zoom, the host knows the page's cursor and text field (if
     /// the keymap gives the page text), and the keymap knows the context and what is shown (the
     /// tab, its view and document: an unfinished sequence ends when that changes); a changed
-    /// keymap indicator redraws the chrome.
+    /// keymap indicator redraws the chrome. The mode the shown tab's committed address starts in
+    /// is settled first (`Mode::auto_on`).
     fn settle(&mut self, fx: &mut Fx) {
         self.settle_choice(fx);
         self.settle_fullscreen(fx);
@@ -3895,6 +4110,12 @@ impl BrowserState {
             self.cursor = cursor;
             fx.push(Effect::PageCursor(cursor));
         }
+        // The modes by address, before what follows from the mode: the page's text input here
+        // and the indicator below describe the mode this update ends in. The engine's own
+        // switch: no hold lifted, no file choice dismissed, nothing granted.
+        let tab = self.tabs.get(self.active);
+        let address = tab.and_then(|tab| self::shown(tab, &self.views, &self.env).url);
+        self.keys.reconcile(tab.map(|tab| tab.id), address);
         let text_input = focused
             .filter(|_| self.page_typing && self.keys.page_takes_text())
             .and_then(|id| self.views[&id].text_input.clone());
@@ -4005,6 +4226,38 @@ fn notify(notices: Vec<String>, fx: &mut Fx) {
             message: notices.join("\n"),
         });
     }
+}
+
+/// The home page the crash-loop guard shows: the chrome draws it, with no engine.
+const HOME: &str = "sig://home";
+
+/// What a browser started after a crash tells the user: what happened, where it is recorded,
+/// and whether the crash-loop guard left the `restored` tabs unloaded.
+fn crash_notice(crash: &AfterCrash, restored: usize, guarded: bool) -> String {
+    let mut message = format!("sig crashed ({}) and started again", crash.signal);
+    if crash.restart > 1 {
+        message.push_str(&format!(" (restart {})", crash.restart));
+    }
+    message.push('.');
+    if guarded {
+        let tabs = match restored {
+            1 => "Your tab is".to_owned(),
+            n => format!("Your {n} tabs are"),
+        };
+        message.push_str(&format!(
+            " It crashed within 10 seconds of starting, so no page was loaded: {tabs} there, \
+             each loading when you show it."
+        ));
+    } else if crash.quick {
+        message.push_str(
+            " It crashed within 10 seconds of starting, so the pages it was asked to open were \
+             not opened again.",
+        );
+    }
+    if let Some(log) = &crash.log {
+        message.push_str(&format!(" The crash is recorded in {}.", log.display()));
+    }
+    message
 }
 
 /// A saved tab, restored with a new id, its own zoom and its engine segments as records.

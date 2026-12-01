@@ -22,19 +22,22 @@
 /// Disambiguate, event types, alternate keys, all keys as escapes, associated text.
 pub const KITTY_KEYBOARD_FLAGS: u32 = 1 | 2 | 4 | 8 | 16;
 
-/// Alternate screen, hidden cursor, bracketed paste, kitty keyboard push,
+/// Push the terminal's title on its stack (`CSI 22 ; 0 t`), so [`LEAVE`] can give the title
+/// back after `sig` set its own; a terminal with no title stack ignores it. Then alternate
+/// screen, hidden cursor, bracketed paste, kitty keyboard push,
 /// SGR mouse with button-event tracking, focus events, numeric keypad
 /// (DECKPNM, `ESC >`), cursor home, clear screen.
 pub const ENTER: &[u8] =
-    b"\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[>31u\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1004h\x1b>\x1b[H\x1b[2J";
+    b"\x1b[22;0t\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[>31u\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1004h\x1b>\x1b[H\x1b[2J";
 
 /// Synchronized output off, then focus off, mouse off, kitty keyboard pop,
-/// bracketed paste off, cursor shown, leave the alternate screen. The reverse
+/// bracketed paste off, cursor shown, leave the alternate screen, pop the title (`CSI 23 ; 0 t`).
+/// The reverse
 /// of [`ENTER`] apart from the clear. Numeric keypad (`ESC >` in [`ENTER`])
 /// is left as it is. `CSI ? 2026 l` is first so a frame that
 /// was cut off cannot leave the terminal inside a synchronized update.
 pub const LEAVE: &[u8] =
-    b"\x1b[?2026l\x1b[?1004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[<u\x1b[?2004l\x1b[?25h\x1b[?1049l";
+    b"\x1b[?2026l\x1b[?1004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[<u\x1b[?2004l\x1b[?25h\x1b[?1049l\x1b[23;0t";
 
 /// Begin a synchronized frame (`CSI ? 2026 h`).
 pub const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";

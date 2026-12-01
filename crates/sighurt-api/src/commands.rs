@@ -9,15 +9,17 @@
 //!
 //! A configuration's commands are parsed with a [`CommandSet`]: the built-in commands, the
 //! `chrome.<action>` commands of the chrome the configuration selects, and the configuration's
-//! own commands (`[commands]`), which are bare kebab-case words such as `help`
-//! ([`Command::Custom`]). The core resolves a configuration's command into the built-in
-//! commands it stands for; the browser itself defines none.
+//! own commands, which are bare kebab-case words such as `help` ([`Command::Custom`]): the
+//! `[commands]` aliases of the file and the commands of the experience ([`Definition`]). An
+//! alias takes no argument; a computed command takes one, the rest of the line
+//! ([`CustomCommand`]). The core resolves a configuration's command into the built-in commands
+//! it stands for when it runs; the browser itself defines none.
 //!
 //! [`DOCS`] says what each built-in command does, for help pages; a test holds it to
 //! [`Command::NAMES`].
 
 use std::fmt;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::str::FromStr;
 
 use crate::input::{ButtonState, Key, KeyCode, KeyEvent, KeyLocation, Modifiers};
@@ -43,6 +45,9 @@ pub enum Command {
     TabReopen,
     /// `tab.close [n]`: close tab `n`, or the selected tab.
     TabClose(Option<NonZeroUsize>),
+    /// `tab.unload [n]`: close the pages of tab `n`, or of every tab but the selected one, and
+    /// load them again when shown. Their history, titles and zoom stay.
+    TabUnload(Option<NonZeroUsize>),
     /// `tab.next`: select the next tab, wrapping around.
     TabNext,
     /// `tab.previous`: select the previous tab, wrapping around.
@@ -70,6 +75,10 @@ pub enum Command {
     PageSwitchEngine,
     /// `page.reload`.
     PageReload,
+    /// `page.reload hard`: reload the page and everything it loads from the network, past the
+    /// engine's cache. An engine that can't bypass its cache reloads it normally and the user is
+    /// told.
+    PageReloadHard,
     /// `page.stop`: stop loading.
     PageStop,
     /// `page.back`.
@@ -86,6 +95,18 @@ pub enum Command {
     /// `page.send-key <key>`: press and release a named key in the page, while the page has
     /// the keyboard: `down`, `pageup`, `shift-space`, ...
     PageSendKey(SentKey),
+    /// `page.copy`: copy what is selected in the page shown, as the engine's own copy does (the
+    /// page's `copy` event included), in any mode.
+    PageCopy,
+    /// `page.scroll <direction> [amount]`: scroll the page shown, while the page has the
+    /// keyboard: `up`, `down`, `left` or `right` by lines (1 when no amount is given), `half` a
+    /// page or a `page`; or to its `top` or `bottom`.
+    PageScroll(Scroll),
+    /// `page.open-clipboard`: open the clipboard's text in the selected tab as `page.open`
+    /// would (an address, or a search).
+    PageOpenClipboard,
+    /// `tab.open-clipboard`: open the clipboard's text in a new tab as `tab.new <text>` would.
+    TabOpenClipboard,
     /// `location.focus [text]`: focus the address line with its address selected; with
     /// `text`, the line holds `text` instead, the caret at its end (`location.focus :` opens
     /// the command line). The text is kept as given (trimmed, never empty).
@@ -133,26 +154,31 @@ pub enum Command {
     /// `chrome.<action>`: one of the chrome's own commands, such as `chrome.toggle-tabs`. Holds
     /// the action. Each chrome has its own ([`CommandSet`]); they take no argument.
     Chrome(String),
-    /// `<name>`: a command of the configuration's `[commands]` table, a bare word of 1 to 32
-    /// lower-case letters, digits and dashes with no dot, such as `help`. Only a
-    /// [`CommandSet`] that knows the table's names makes one ([`CommandSet::with_custom`]);
+    /// `<name> [argument]`: a command of the configuration's own (a `[commands]` alias, or a
+    /// command of the experience, [`Definition`]), a bare word of 1 to 32 lower-case letters,
+    /// digits and dashes with no dot, such as `help`, and its argument: the rest of the line,
+    /// its edges trimmed and its inside kept, never empty (`None` when there is none). Only a
+    /// [`CommandSet`] that knows the names makes one ([`CommandSet::with_custom`],
+    /// [`CommandSet::with_custom_commands`]), and only a computed command takes an argument;
     /// parsing a string alone ([`FromStr`]) calls a bare word unknown, as it always did. The
-    /// core runs the built-in commands it stands for, in order. It takes no argument.
-    Custom(String),
+    /// core runs the built-in commands it stands for, in order, when it gets to it.
+    Custom(String, Option<String>),
 }
 
 impl Command {
     /// Every command name. The chrome's commands, `chrome.<action>`, depend on the chrome.
-    pub const NAMES: [&'static str; 35] = [
+    pub const NAMES: [&'static str; 40] = [
         "tab.new",
         "tab.duplicate",
         "tab.move",
         "tab.reopen",
         "tab.close",
+        "tab.unload",
         "tab.next",
         "tab.previous",
         "tab.select",
         "tab.last",
+        "tab.open-clipboard",
         "page.open",
         "page.open-in",
         "page.switch-engine",
@@ -164,6 +190,9 @@ impl Command {
         "page.zoom-out",
         "page.zoom-reset",
         "page.send-key",
+        "page.copy",
+        "page.scroll",
+        "page.open-clipboard",
         "page.find",
         "page.find-next",
         "page.find-previous",
@@ -190,14 +219,16 @@ impl Command {
             Self::TabMove(_) => "tab.move",
             Self::TabReopen => "tab.reopen",
             Self::TabClose(_) => "tab.close",
+            Self::TabUnload(_) => "tab.unload",
             Self::TabNext => "tab.next",
             Self::TabPrevious => "tab.previous",
             Self::TabSelect(_) => "tab.select",
             Self::TabLast => "tab.last",
+            Self::TabOpenClipboard => "tab.open-clipboard",
             Self::PageOpen(_) => "page.open",
             Self::PageOpenIn { .. } => "page.open-in",
             Self::PageSwitchEngine => "page.switch-engine",
-            Self::PageReload => "page.reload",
+            Self::PageReload | Self::PageReloadHard => "page.reload",
             Self::PageStop => "page.stop",
             Self::PageBack => "page.back",
             Self::PageForward => "page.forward",
@@ -205,6 +236,9 @@ impl Command {
             Self::PageZoomOut => "page.zoom-out",
             Self::PageZoomReset => "page.zoom-reset",
             Self::PageSendKey(_) => "page.send-key",
+            Self::PageCopy => "page.copy",
+            Self::PageScroll(_) => "page.scroll",
+            Self::PageOpenClipboard => "page.open-clipboard",
             Self::PageFind(_) => "page.find",
             Self::PageFindNext => "page.find-next",
             Self::PageFindPrevious => "page.find-previous",
@@ -221,7 +255,7 @@ impl Command {
             Self::ClipboardCopy(_) => "clipboard.copy",
             Self::FileChoose(_) => "file.choose",
             Self::Chrome(_) => "chrome",
-            Self::Custom(_) => "custom",
+            Self::Custom(..) => "custom",
         }
     }
 }
@@ -269,7 +303,7 @@ const fn doc(name: &'static str, argument: &'static str, description: &'static s
 }
 
 /// Every built-in command, in [`Command::NAMES`] order, with what it does.
-pub const DOCS: [CommandDoc; 35] = [
+pub const DOCS: [CommandDoc; 40] = [
     doc(
         "tab.new",
         "[address]",
@@ -287,10 +321,20 @@ pub const DOCS: [CommandDoc; 35] = [
     ),
     doc("tab.reopen", "", "Open the tab closed last again"),
     doc("tab.close", "[n]", "Close tab n, or the selected tab"),
+    doc(
+        "tab.unload",
+        "[n]",
+        "Unload tab n, or every tab but the selected one: its page closes and loads again when shown",
+    ),
     doc("tab.next", "", "Select the next tab"),
     doc("tab.previous", "", "Select the previous tab"),
     doc("tab.select", "<n>", "Select tab n (tabs count from 1)"),
     doc("tab.last", "", "Select the last tab"),
+    doc(
+        "tab.open-clipboard",
+        "",
+        "Open the clipboard's text (an address, or a search) in a new tab",
+    ),
     doc(
         "page.open",
         "<address>",
@@ -306,7 +350,11 @@ pub const DOCS: [CommandDoc; 35] = [
         "",
         "Open this page again in the next web engine",
     ),
-    doc("page.reload", "", "Reload the page"),
+    doc(
+        "page.reload",
+        "[hard]",
+        "Reload the page (hard: past the engine's cache)",
+    ),
     doc("page.stop", "", "Stop loading"),
     doc("page.back", "", "Go back"),
     doc("page.forward", "", "Go forward"),
@@ -317,6 +365,17 @@ pub const DOCS: [CommandDoc; 35] = [
         "page.send-key",
         "<key>",
         "Press a named key in the page: down, pageup, shift-space, ...",
+    ),
+    doc("page.copy", "", "Copy what is selected in the page"),
+    doc(
+        "page.scroll",
+        "<up|down|left|right [n|half|page]|top|bottom>",
+        "Scroll the page by n lines (1), half a page or a page, or to its top or bottom",
+    ),
+    doc(
+        "page.open-clipboard",
+        "",
+        "Open the clipboard's text (an address, or a search) in this tab",
     ),
     doc(
         "page.find",
@@ -397,6 +456,8 @@ impl FromStr for Command {
             "" => return Err(CommandError::Empty),
             "tab.close" if argument.is_empty() => return Ok(Self::TabClose(None)),
             "tab.close" => return Ok(Self::TabClose(Some(tab_number()?))),
+            "tab.unload" if argument.is_empty() => return Ok(Self::TabUnload(None)),
+            "tab.unload" => return Ok(Self::TabUnload(Some(tab_number()?))),
             "site.forget" if argument.is_empty() => return Ok(Self::SiteForget(None)),
             "site.forget" => return Ok(Self::SiteForget(Some(argument.to_owned()))),
             "tab.new" if argument.is_empty() => return Ok(Self::TabNew(None)),
@@ -455,11 +516,24 @@ impl FromStr for Command {
                 let key = required("page.send-key")?.parse();
                 return key.map(Self::PageSendKey).map_err(CommandError::InvalidKey);
             }
+            "page.scroll" => {
+                let scroll = required("page.scroll")?.parse();
+                return scroll
+                    .map(Self::PageScroll)
+                    .map_err(CommandError::InvalidScroll);
+            }
+            "page.reload" if argument == "hard" => return Ok(Self::PageReloadHard),
+            "page.reload" if !argument.is_empty() => {
+                return Err(CommandError::InvalidReload(argument.to_owned()))
+            }
             "tab.duplicate" => Self::TabDuplicate,
             "tab.reopen" => Self::TabReopen,
             "tab.next" => Self::TabNext,
             "tab.previous" => Self::TabPrevious,
             "tab.last" => Self::TabLast,
+            "tab.open-clipboard" => Self::TabOpenClipboard,
+            "page.copy" => Self::PageCopy,
+            "page.open-clipboard" => Self::PageOpenClipboard,
             "page.reload" => Self::PageReload,
             "page.stop" => Self::PageStop,
             "page.back" => Self::PageBack,
@@ -489,12 +563,18 @@ impl FromStr for Command {
 
 impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Self::Custom(name) = self {
-            return f.write_str(name);
+        if let Self::Custom(name, argument) = self {
+            f.write_str(name)?;
+            return match argument {
+                Some(argument) => write!(f, " {argument}"),
+                None => Ok(()),
+            };
         }
         f.write_str(self.name())?;
         match self {
-            Self::TabClose(Some(n)) | Self::TabSelect(n) => write!(f, " {n}"),
+            Self::TabClose(Some(n)) | Self::TabUnload(Some(n)) | Self::TabSelect(n) => {
+                write!(f, " {n}")
+            }
             Self::PageOpen(input)
             | Self::ClipboardCopy(input)
             | Self::FileChoose(input)
@@ -508,6 +588,8 @@ impl fmt::Display for Command {
                 None => write!(f, " {engine}"),
             },
             Self::PageSendKey(key) => write!(f, " {key}"),
+            Self::PageScroll(scroll) => write!(f, " {scroll}"),
+            Self::PageReloadHard => f.write_str(" hard"),
             Self::SiteForget(Some(host)) => write!(f, " {host}"),
             Self::Chrome(action) => write!(f, ".{action}"),
             _ => Ok(()),
@@ -562,6 +644,10 @@ pub enum CommandError {
     InvalidKey(String),
     /// `page.open-in`'s engine is not an engine's name.
     InvalidEngine(String),
+    /// `page.scroll`'s argument is not a direction and amount; says why.
+    InvalidScroll(String),
+    /// `page.reload`'s argument is not `hard`.
+    InvalidReload(String),
     /// `input.mode`'s argument is not a mode's name.
     InvalidMode(String),
     /// A `chrome.<action>` command whose action isn't 1 to 32 lower-case letters, digits and
@@ -586,7 +672,10 @@ impl fmt::Display for CommandError {
             Self::TooLong { command, max } => {
                 write!(f, "{command} takes at most {max} bytes of text")
             }
-            Self::InvalidKey(why) => f.write_str(why),
+            Self::InvalidKey(why) | Self::InvalidScroll(why) => f.write_str(why),
+            Self::InvalidReload(argument) => {
+                write!(f, "page.reload takes nothing or hard, not {argument:?}")
+            }
             Self::InvalidEngine(name) => write!(
                 f,
                 "{name:?} is not an engine's name (lower-case letters, digits and dashes, \
@@ -739,6 +828,118 @@ impl fmt::Display for SentKey {
     }
 }
 
+/// Where `page.scroll` scrolls the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Scroll {
+    /// `up`, `down`, `left` or `right`, by `amount`.
+    By {
+        /// Which way.
+        direction: ScrollDirection,
+        /// How far.
+        amount: ScrollAmount,
+    },
+    /// `top`: to the start of the page.
+    Top,
+    /// `bottom`: to its end.
+    Bottom,
+}
+
+/// A way `page.scroll` scrolls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScrollDirection {
+    /// `up`.
+    Up,
+    /// `down`.
+    Down,
+    /// `left`.
+    Left,
+    /// `right`.
+    Right,
+}
+
+/// How far `page.scroll` scrolls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScrollAmount {
+    /// `<n>` lines, 1 to [`MAX_SCROLL_LINES`]: a third of a wheel notch each in a page shown as
+    /// pixels, a row in a page shown as text.
+    Lines(NonZeroU16),
+    /// `half`: half the page area's height (or width, scrolling sideways).
+    Half,
+    /// `page`: the page area's height (or width).
+    Page,
+}
+
+/// The most lines one `page.scroll` scrolls.
+pub const MAX_SCROLL_LINES: u16 = 1000;
+
+impl FromStr for Scroll {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let mut words = text.split_whitespace();
+        let (direction, amount) = (words.next().unwrap_or(""), words.next());
+        let direction = match direction {
+            "top" | "bottom" if amount.is_some() => {
+                return Err(format!("page.scroll {direction} takes no amount"))
+            }
+            "top" => return Ok(Self::Top),
+            "bottom" => return Ok(Self::Bottom),
+            "up" => ScrollDirection::Up,
+            "down" => ScrollDirection::Down,
+            "left" => ScrollDirection::Left,
+            "right" => ScrollDirection::Right,
+            other => {
+                return Err(format!(
+                    "page.scroll scrolls up, down, left, right, top or bottom, not {other:?}"
+                ))
+            }
+        };
+        if words.next().is_some() {
+            return Err(format!(
+                "page.scroll takes a direction and an amount, not {text:?}"
+            ));
+        }
+        let amount = match amount {
+            None => ScrollAmount::Lines(NonZeroU16::MIN),
+            Some("half") => ScrollAmount::Half,
+            Some("page") => ScrollAmount::Page,
+            Some(n) => match n.parse::<NonZeroU16>() {
+                Ok(n) if n.get() <= MAX_SCROLL_LINES => ScrollAmount::Lines(n),
+                _ => {
+                    return Err(format!(
+                        "page.scroll scrolls 1 to {MAX_SCROLL_LINES} lines, half or page, not \
+                         {n:?}"
+                    ))
+                }
+            },
+        };
+        Ok(Self::By { direction, amount })
+    }
+}
+
+impl fmt::Display for Scroll {
+    /// `down`, `down 3`, `left half`, `top`: one line is written without its amount.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (direction, amount) = match self {
+            Self::Top => return f.write_str("top"),
+            Self::Bottom => return f.write_str("bottom"),
+            Self::By { direction, amount } => (direction, amount),
+        };
+        f.write_str(match direction {
+            ScrollDirection::Up => "up",
+            ScrollDirection::Down => "down",
+            ScrollDirection::Left => "left",
+            ScrollDirection::Right => "right",
+        })?;
+        match amount {
+            ScrollAmount::Lines(n) if n.get() == 1 => Ok(()),
+            ScrollAmount::Lines(n) => write!(f, " {n}"),
+            ScrollAmount::Half => f.write_str(" half"),
+            ScrollAmount::Page => f.write_str(" page"),
+        }
+    }
+}
+
 /// The commands a configuration may bind: every built-in command, the `chrome.<action>`
 /// commands of the chrome the configuration selects, and the configuration's own
 /// (`[commands]`, [`Command::Custom`]).
@@ -748,9 +949,114 @@ pub struct CommandSet<'a> {
     chrome: &'a str,
     /// The chrome's actions; `None` leaves them unchecked.
     actions: Option<&'a [&'static str]>,
-    /// The names of `[commands]`; `None` takes any name of their form unchecked.
-    custom: Option<&'a [String]>,
+    /// The configuration's own commands; `None` takes any name of their form, with or without
+    /// an argument, unchecked.
+    custom: Option<Customs<'a>>,
 }
+
+/// The configuration's own commands a [`CommandSet`] knows.
+#[derive(Clone, Copy, Debug)]
+enum Customs<'a> {
+    /// Names, each taking no argument (`[commands]` aliases, as they always were).
+    Names(&'a [String]),
+    /// Names, each saying whether it takes an argument.
+    Described(&'a [CustomCommand]),
+}
+
+/// A command of the configuration's own as a parser knows it: its name, and whether it takes
+/// an argument (a computed command of the experience does; an alias does not).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CustomCommand {
+    /// Its name.
+    pub name: String,
+    /// Whether it takes an argument.
+    pub argument: bool,
+}
+
+/// The most commands an experience defines ([`Definition`]), as `[commands]` may.
+pub const MAX_DEFINED: usize = 64;
+/// The most built-in commands a [`Definition::Alias`] runs, as a `[commands]` alias.
+pub const MAX_ALIAS_STEPS: usize = 8;
+/// The most built-in commands a [`Definition::Computed`] may return.
+pub const MAX_COMPUTED: usize = 64;
+
+/// The function of a [`Definition::Computed`]: the built-in commands to run for the argument
+/// (empty when none was given), from what the browser shows when the command runs.
+pub type CommandFn = dyn Fn(&str, &dyn crate::keymap::Browser) -> Vec<Command> + Send + Sync;
+
+/// What a command of the configuration's own runs.
+#[derive(Clone)]
+pub enum Definition {
+    /// These built-in commands, in order (1 to [`MAX_ALIAS_STEPS`]): what a `[commands]` alias
+    /// writes. It takes no argument.
+    Alias(Vec<Command>),
+    /// Built-in commands computed when the command runs, from its argument and what the
+    /// browser shows then: a question the browser asks, answered with data. Described as
+    /// `describe` on the help page. It does no I/O; a panic in it is a notice.
+    Computed {
+        /// What it does, for the help page.
+        describe: String,
+        /// The function.
+        run: std::sync::Arc<CommandFn>,
+    },
+}
+
+impl Definition {
+    /// A computed command described as `describe`.
+    pub fn computed(
+        describe: impl Into<String>,
+        run: impl Fn(&str, &dyn crate::keymap::Browser) -> Vec<Command> + Send + Sync + 'static,
+    ) -> Self {
+        Self::Computed {
+            describe: describe.into(),
+            run: std::sync::Arc::new(run),
+        }
+    }
+
+    /// Whether it takes an argument.
+    pub fn takes_argument(&self) -> bool {
+        matches!(self, Self::Computed { .. })
+    }
+
+    /// What it runs, for the help page: the commands as written, or the description.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Alias(commands) => {
+                let texts: Vec<String> = commands.iter().map(ToString::to_string).collect();
+                texts.join(" ; ")
+            }
+            Self::Computed { describe, .. } => describe.clone(),
+        }
+    }
+}
+
+impl fmt::Debug for Definition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Alias(commands) => f.debug_tuple("Alias").field(commands).finish(),
+            Self::Computed { describe, .. } => write!(f, "Computed({describe:?})"),
+        }
+    }
+}
+
+/// Equal when they run the same commands, or are the same function with the same description.
+impl PartialEq for Definition {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Alias(a), Self::Alias(b)) => a == b,
+            (
+                Self::Computed { describe, run },
+                Self::Computed {
+                    describe: other_describe,
+                    run: other_run,
+                },
+            ) => describe == other_describe && std::sync::Arc::ptr_eq(run, other_run),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Definition {}
 
 impl<'a> CommandSet<'a> {
     /// Every command, with no chrome and no `[commands]` to check against: for reading a table
@@ -768,15 +1074,26 @@ impl<'a> CommandSet<'a> {
         Self {
             chrome,
             actions: Some(actions),
-            custom: Some(&[]),
+            custom: Some(Customs::Names(&[])),
         }
     }
 
-    /// This set, with the configuration's own commands (`[commands]`) named `names`: a bare
-    /// word among them is a [`Command::Custom`]; any other stays an unknown command.
+    /// This set, with the configuration's own commands named `names`, none taking an argument
+    /// (`[commands]` aliases): a bare word among them is a [`Command::Custom`]; any other stays
+    /// an unknown command.
     pub fn with_custom(self, names: &'a [String]) -> Self {
         Self {
-            custom: Some(names),
+            custom: Some(Customs::Names(names)),
+            ..self
+        }
+    }
+
+    /// This set, with the configuration's own commands `commands`, each saying whether it
+    /// takes an argument: a word among them is a [`Command::Custom`], with the rest of the text
+    /// as its argument where it takes one; any other stays an unknown command.
+    pub fn with_custom_commands(self, commands: &'a [CustomCommand]) -> Self {
+        Self {
+            custom: Some(Customs::Described(commands)),
             ..self
         }
     }
@@ -786,10 +1103,14 @@ impl<'a> CommandSet<'a> {
     /// chrome.toggle-tab; it has chrome.toggle-tabs"), or a name `[commands]` doesn't have.
     pub fn parse(&self, text: &str) -> Result<Command, String> {
         let command = match text.parse() {
-            Err(CommandError::Unknown(name)) if self.is_custom(&name) => {
-                return match text.trim() == name {
-                    true => Ok(Command::Custom(name)),
-                    false => Err(format!("{name} takes no argument")),
+            Err(CommandError::Unknown(name)) if self.custom_command(&name).is_some() => {
+                let takes_argument = self.custom_command(&name) == Some(true);
+                // The argument as `FromStr` takes one: after the name, edges trimmed.
+                let argument = text.trim()[name.len()..].trim();
+                return match (argument, takes_argument) {
+                    ("", _) => Ok(Command::Custom(name, None)),
+                    (argument, true) => Ok(Command::Custom(name, Some(argument.to_owned()))),
+                    (_, false) => Err(format!("{name} takes no argument")),
                 };
             }
             parsed => parsed.map_err(|error: CommandError| error.to_string())?,
@@ -809,12 +1130,20 @@ impl<'a> CommandSet<'a> {
         Ok(command)
     }
 
-    /// Whether `name` is a command of `[commands]` here.
-    fn is_custom(&self, name: &str) -> bool {
-        is_custom_name(name)
-            && self
-                .custom
-                .is_none_or(|names| names.iter().any(|known| known == name))
+    /// Whether `name` is a command of the configuration's own here, and if so whether it
+    /// takes an argument.
+    fn custom_command(&self, name: &str) -> Option<bool> {
+        if !is_custom_name(name) {
+            return None;
+        }
+        match self.custom {
+            None => Some(true),
+            Some(Customs::Names(names)) => names.iter().any(|known| known == name).then_some(false),
+            Some(Customs::Described(commands)) => commands
+                .iter()
+                .find(|command| command.name == name)
+                .map(|command| command.argument),
+        }
     }
 }
 
@@ -844,6 +1173,8 @@ mod tests {
     fn arguments() {
         assert_eq!(parse("tab.close"), Ok(Command::TabClose(None)));
         assert_eq!(parse("tab.close 2"), Ok(Command::TabClose(Some(tab(2)))));
+        assert_eq!(parse("tab.unload"), Ok(Command::TabUnload(None)));
+        assert_eq!(parse("tab.unload 3"), Ok(Command::TabUnload(Some(tab(3)))));
         assert_eq!(parse("tab.select 3"), Ok(Command::TabSelect(tab(3))));
         assert_eq!(
             parse(" page.open \t https://a.b "),
@@ -888,6 +1219,8 @@ mod tests {
             "tab.new",
             "tab.close",
             "tab.close 4",
+            "tab.unload",
+            "tab.unload 4",
             "file.choose /tmp/a b.txt",
             "tab.select 12",
             "page.open https://example.com/a b",
@@ -898,6 +1231,17 @@ mod tests {
             "page.send-key ArrowDown",
             "page.send-key shift-space",
             "page.send-key ctrl-alt-F5",
+            "page.reload",
+            "page.reload hard",
+            "page.copy",
+            "page.scroll down",
+            "page.scroll up 3",
+            "page.scroll left half",
+            "page.scroll right page",
+            "page.scroll top",
+            "page.scroll bottom",
+            "page.open-clipboard",
+            "tab.open-clipboard",
             "location.focus",
             "location.focus :",
             "location.focus /",
@@ -1100,8 +1444,14 @@ mod tests {
         assert_eq!(parse("help"), Err(CommandError::Unknown("help".into())));
         let names = ["help".to_owned(), "open-2".to_owned()];
         let set = CommandSet::new("standard", &[]).with_custom(&names);
-        assert_eq!(set.parse(" help "), Ok(Command::Custom("help".into())));
-        assert_eq!(set.parse("open-2"), Ok(Command::Custom("open-2".into())));
+        assert_eq!(
+            set.parse(" help "),
+            Ok(Command::Custom("help".into(), None))
+        );
+        assert_eq!(
+            set.parse("open-2"),
+            Ok(Command::Custom("open-2".into(), None))
+        );
         assert_eq!(set.parse("help").unwrap().name(), "custom");
         assert_eq!(set.parse("help").unwrap().to_string(), "help");
         assert_eq!(set.parse("help keys"), Err("help takes no argument".into()));
@@ -1113,7 +1463,7 @@ mod tests {
         // Unchecked: any name of the form, for tables checked at load.
         assert_eq!(
             CommandSet::ANY.parse("nope"),
-            Ok(Command::Custom("nope".into()))
+            Ok(Command::Custom("nope".into(), None))
         );
         // Areas, dots, upper case and other forms are never one.
         for bad in [
@@ -1123,6 +1473,66 @@ mod tests {
         }
         assert!(CommandSet::ANY.parse(&"a".repeat(33)).is_err());
         assert!(CommandSet::ANY.parse(&"a".repeat(32)).is_ok());
+    }
+
+    #[test]
+    fn a_computed_command_takes_the_rest_of_the_line_an_alias_nothing() {
+        let custom = |name: &str, argument| CustomCommand {
+            name: name.into(),
+            argument,
+        };
+        let known = [custom("help", false), custom("gh", true)];
+        let set = CommandSet::new("standard", &[]).with_custom_commands(&known);
+        let gh =
+            |argument: Option<&str>| Ok(Command::Custom("gh".into(), argument.map(Into::into)));
+        assert_eq!(set.parse("gh"), gh(None));
+        assert_eq!(set.parse(" gh   "), gh(None), "an empty argument is none");
+        assert_eq!(
+            set.parse("gh  a/b  c "),
+            gh(Some("a/b  c")),
+            "the inside is kept"
+        );
+        assert_eq!(
+            set.parse("gh räksmörgås ; tab.new"),
+            gh(Some("räksmörgås ; tab.new"))
+        );
+        assert_eq!(set.parse("help"), Ok(Command::Custom("help".into(), None)));
+        assert_eq!(set.parse("help keys"), Err("help takes no argument".into()));
+        assert_eq!(set.parse("nope x"), Err("unknown command \"nope\"".into()));
+        // Built-ins first, and areas are never one, whatever the set says.
+        let shadow = [custom("tab", true)];
+        let set = CommandSet::ANY.with_custom_commands(&shadow);
+        assert_eq!(set.parse("tab.new"), Ok(Command::TabNew(None)));
+        assert!(set.parse("tab x").is_err());
+        // Round trip through `Display` with the same set: what `Keys::check` does.
+        let set = CommandSet::ANY.with_custom_commands(&known);
+        for text in ["gh", "gh a  b", "gh ä", "help"] {
+            let command = set.parse(text).unwrap();
+            assert_eq!(command.to_string(), text);
+            assert_eq!(set.parse(&command.to_string()), Ok(command));
+        }
+        // Unchecked, any name of the form takes an argument.
+        assert_eq!(
+            CommandSet::ANY.parse("up 2"),
+            Ok(Command::Custom("up".into(), Some("2".into())))
+        );
+    }
+
+    #[test]
+    fn a_definition_says_what_it_runs_and_whether_it_takes_an_argument() {
+        let alias = Definition::Alias(vec![Command::TabNew(Some("sig://help".into()))]);
+        assert!(!alias.takes_argument());
+        assert_eq!(alias.describe(), "tab.new sig://help");
+        let computed = Definition::computed("a repository", |argument, _| {
+            vec![Command::PageOpen(argument.into())]
+        });
+        assert!(computed.takes_argument());
+        assert_eq!(computed.describe(), "a repository");
+        assert_eq!(computed, computed.clone());
+        assert_ne!(
+            computed,
+            Definition::computed("a repository", |_, _| Vec::new())
+        );
     }
 
     #[test]
@@ -1211,6 +1621,76 @@ mod tests {
         assert_eq!(
             parse("page.send-key"),
             Err(CommandError::MissingArgument("page.send-key"))
+        );
+    }
+
+    #[test]
+    fn scroll_takes_a_direction_and_an_amount() {
+        let by = |direction, amount| Command::PageScroll(Scroll::By { direction, amount });
+        let lines = |n| ScrollAmount::Lines(NonZeroU16::new(n).unwrap());
+        use ScrollDirection::*;
+        assert_eq!(parse("page.scroll down"), Ok(by(Down, lines(1))));
+        assert_eq!(parse(" page.scroll  up  12 "), Ok(by(Up, lines(12))));
+        assert_eq!(
+            parse("page.scroll down half"),
+            Ok(by(Down, ScrollAmount::Half))
+        );
+        assert_eq!(
+            parse("page.scroll right page"),
+            Ok(by(Right, ScrollAmount::Page))
+        );
+        assert_eq!(
+            parse("page.scroll top"),
+            Ok(Command::PageScroll(Scroll::Top))
+        );
+        assert_eq!(
+            parse("page.scroll bottom"),
+            Ok(Command::PageScroll(Scroll::Bottom))
+        );
+        assert_eq!(
+            parse("page.scroll down 1").unwrap().to_string(),
+            "page.scroll down"
+        );
+        assert_eq!(parse("page.scroll down 1000"), Ok(by(Down, lines(1000))));
+        assert_eq!(
+            parse("page.scroll"),
+            Err(CommandError::MissingArgument("page.scroll"))
+        );
+        for bad in [
+            "sideways",
+            "Down",
+            "down 0",
+            "down -1",
+            "down 1001",
+            "down two",
+            "down 3 4",
+            "top 2",
+            "bottom page",
+            "half",
+        ] {
+            let error = parse(&format!("page.scroll {bad}")).unwrap_err();
+            assert!(
+                matches!(error, CommandError::InvalidScroll(_)),
+                "{bad}: {error:?}"
+            );
+            assert!(error.to_string().starts_with("page.scroll"), "{error}");
+        }
+    }
+
+    #[test]
+    fn reload_may_be_hard() {
+        assert_eq!(parse("page.reload"), Ok(Command::PageReload));
+        assert_eq!(parse(" page.reload  hard "), Ok(Command::PageReloadHard));
+        assert_eq!(parse("page.reload hard").unwrap().name(), "page.reload");
+        for bad in ["Hard", "soft", "hard now"] {
+            assert_eq!(
+                parse(&format!("page.reload {bad}")),
+                Err(CommandError::InvalidReload(bad.into()))
+            );
+        }
+        assert_eq!(
+            parse("page.copy x"),
+            Err(CommandError::UnexpectedArgument("page.copy"))
         );
     }
 

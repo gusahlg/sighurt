@@ -364,7 +364,13 @@ impl State {
 
     pub fn reload(&mut self, view: ViewId) -> NavigationId {
         let navigation = NavigationId::next();
-        self.command(view, EngineCommand::Reload { navigation });
+        self.command(
+            view,
+            EngineCommand::Reload {
+                navigation,
+                bypass_cache: false,
+            },
+        );
         navigation
     }
 

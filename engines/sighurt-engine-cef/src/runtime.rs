@@ -64,6 +64,8 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
         hsts: true,
     },
     fullscreen: true,
+    copy: true,
+    reload_bypass_cache: true,
 };
 
 /// The most events one `pump` hands over.
@@ -472,10 +474,16 @@ impl<T: CpuTarget> EngineRuntime for CefRuntime<T> {
                 self.shared.push_all(superseded);
                 shared.run(Action::Load(url));
             }
-            EngineCommand::Reload { navigation } => {
+            EngineCommand::Reload {
+                navigation,
+                bypass_cache,
+            } => {
                 let superseded = lock(&shared.nav).request_reload(navigation);
                 self.shared.push_all(superseded);
-                shared.run(Action::Reload);
+                shared.run(match bypass_cache {
+                    true => Action::ReloadIgnoreCache,
+                    false => Action::Reload,
+                });
             }
             EngineCommand::Stop => shared.run(Action::Stop),
             EngineCommand::Traverse { navigation, delta } => {
@@ -519,6 +527,10 @@ impl<T: CpuTarget> EngineRuntime for CefRuntime<T> {
                 return Err(EngineError::Unsupported("semantics"));
             }
             EngineCommand::Find(find) => shared.find(find),
+            // As Ctrl+C would: the selection Chromium reported, asked for as a clipboard write.
+            EngineCommand::Copy => {
+                view.clipboard(ClipboardOp::Copy, &self.shared);
+            }
             EngineCommand::ExitFullscreen => {
                 // Chromium's page leaves it and `OnFullscreenModeChange` says so; with nothing
                 // fullscreen, nothing to do.

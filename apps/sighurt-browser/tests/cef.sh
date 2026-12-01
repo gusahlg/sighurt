@@ -11,6 +11,9 @@
 #
 #   apps/sighurt-browser/tests/cef.sh [OUT]       (default /data/sig-builds/test-out/cef/e2e)
 set -uo pipefail
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 cd "$(dirname "$0")/../../.."
 export SIGHURT_CEF_PREFIX=${SIGHURT_CEF_PREFIX:-/data/sig-builds/deps/cef-150.0.22}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/data/sig-builds/targets/cef}
@@ -35,6 +38,8 @@ mkdir -p "$out/config/sighurt" "$out/state" "$out/data" "$out/cache" "$out/downl
 export XDG_CONFIG_HOME=$out/config XDG_STATE_HOME=$out/state XDG_DATA_HOME=$out/data
 export XDG_CACHE_HOME=$out/cache XDG_DOWNLOAD_DIR=$out/downloads
 export SIG_DIAG=1 RUST_LOG=${RUST_LOG:-warn}
+# sig's crash supervisor off: these tests signal and measure the pid they start (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 export PATH="$(nix-build nix/nixpkgs.nix -A wl-clipboard --no-out-link 2>/dev/null)/bin:$PATH"
 sig=$CARGO_TARGET_DIR/debug/sig-cef
 vptr=$CARGO_TARGET_DIR/debug/examples/virtual-pointer

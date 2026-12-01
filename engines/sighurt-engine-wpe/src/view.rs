@@ -84,9 +84,8 @@ pub enum Note {
     /// Loading started (`true`) or stopped, with the address and list then (only when it
     /// stopped: nothing reads them for a start).
     Loading(bool, String, Snapshot<glib::Object>),
-    /// A navigation to a URL WebKit doesn't load: the browser's, or the page's, and whether
-    /// the user started it (WebKit's user gesture).
-    Elsewhere(String, bool),
+    /// A navigation to a URL WebKit doesn't load: the browser's, or the page's.
+    Elsewhere(String),
     /// A navigation the page asks for, held for the browser's answer, to this URL.
     Navigation(PageNavigation, String),
     /// WebKit's web process ended, for this reason.
@@ -666,11 +665,9 @@ pub fn connect(web_view: &glib::Object, inbox: &Shared, view: ViewId) {
                 let url = unsafe { ffi::string(ffi::webkit_uri_request_get_uri(request)) }
                     .unwrap_or_default();
                 if !loads_itself(&url) {
-                    // Noted first: ignoring it may end the browser's request at once. WebKit
-                    // doesn't say which frame navigates: whether the user started it decides.
-                    let gesture =
-                        unsafe { ffi::webkit_navigation_action_is_user_gesture(action) } != 0;
-                    n(Note::Elsewhere(url, gesture));
+                    // Noted first: ignoring it may end the browser's request at once. The
+                    // browser's activation rule decides what becomes of the page's.
+                    n(Note::Elsewhere(url));
                     unsafe { ffi::webkit_policy_decision_ignore(decision) };
                     return Some(true.to_value());
                 }

@@ -86,6 +86,9 @@
 # the pinned nixpkgs' one; tmux is the one on PATH (the nix-shell's). Exits with the number of
 # failed checks.
 set -u
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$repo"
 tdir=$(realpath -m "${CARGO_TARGET_DIR:-target}")
@@ -133,6 +136,9 @@ home=$out/home
 mkdir -p "$home/config/sighurt" "$home/config/rio" "$home/state" "$home/data" "$home/cache"
 export XDG_CONFIG_HOME=$home/config XDG_STATE_HOME=$home/state XDG_DATA_HOME=$home/data
 export XDG_CACHE_HOME=$home/cache
+# sig's crash supervisor off: these tests signal and measure the pid they start (docs/rewrite/recover-2026-11-29.md)
+# (the terminal, and tmux's server, inherit it from here)
+export SIG_NO_RESTART=1
 # Rio shows a welcome screen instead of the command when it has no configuration.
 if [[ -f $HOME/.config/rio/config.toml ]]; then
   cp "$HOME/.config/rio/config.toml" "$home/config/rio/"

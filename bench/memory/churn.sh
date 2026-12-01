@@ -10,6 +10,8 @@
 #
 # SIG is a `sig` built with --features engine-demo,engine-wasm. Prints one line per sample.
 set -u
+# sig's crash supervisor off: this script samples and signals the pid it starts (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 sig=$(realpath "${1:?usage: churn.sh SIG WASM OUT [REPS] [CYCLES]}")
 wasm=$(realpath "${2:?usage: churn.sh SIG WASM OUT [REPS] [CYCLES]}")
 out=$(realpath -m "${3:?usage: churn.sh SIG WASM OUT [REPS] [CYCLES]}")

@@ -3,7 +3,7 @@
 This directory is the crates.io source of servo-script 0.7.0 (the version in `Cargo.lock`),
 with its MPL-2.0 notices. The workspace uses it through `[patch.crates-io]`.
 
-The patch has two parts.
+The patch has three parts.
 
 ## WebGL buffer bookkeeping (`dom/webgl/webglbuffer.rs`)
 
@@ -44,5 +44,31 @@ sway (research note `window_frontend_and_engines_latency.md`, 6 Nov 2026).
 Servo coalesces pending wheel events, so a wheel flood makes at most one update per 4 ms. The
 host paces painting by frame callbacks, so faster updates show up only as far as the display
 allows.
+
+## Timer callbacks kept reachable while timers fire (`event_loop/timers.rs`, `dom/globalscope/globalscope.rs`)
+
+sig died with SIGSEGV on a Servo script thread in `JS::GetNonCCWObjectGlobal`, called from
+`GlobalScope::from_object` in `script_bindings::callback::call_setup` for a timer's function
+(`OneshotTimers::fire_timer`): twice on the user's machine (22 Nov 2026 with sig 1.0.0, 28 Nov
+with 1.1.0, systemd-coredump stack traces in the round's crash directory). Upstream issue
+servo/servo#48538, the same stack. Servo 0.7 includes servo/servo#48315 ("Stop rooting
+TracedCallback"): a stored callback is kept alive only by being traced. `fire_timer` moves every
+timer that is due into a local `Vec`, which nothing traces, and runs them one after the other.
+While the first runs JavaScript, a garbage collection frees the functions of the others that
+nothing but their timer held (an anonymous `setTimeout(() => …, 0)`); calling the next one
+then reads the realm of a freed object. A page that schedules timers together and allocates in
+the first one is enough.
+
+The fix is upstream's servo/servo#48548 (commit 3ae0049380, "script: Ensure pending timer
+callbacks are always reachable from GC roots", 3 Oct 2026, after 0.7's branch), ported as it
+is: a timer taken out of the list is rooted (`OneshotTimer::root`: its function a
+`RootedCallback`, its arguments a `RootedTraceableBox`) for as long as it is out, through its
+call and an interval's rescheduling, and the JS timers are split from the others
+(`OneshotTimerOrJsCallback`, `GlobalScope::schedule_js_callback`). The one hunk that did not
+apply is the collection loop, because 0.7 lacks the earlier #48558 (which only preallocates
+that `Vec`); it takes the rooted timer the same way. The regression pages are
+`apps/sighurt-browser/tests/pages/timers-gc.html` (the shape of upstream's crashtest
+`pending-timer-crash.html`, in rounds), `interval-gc.html` and `foreign-callbacks.html`, run by
+`apps/sighurt-browser/tests/engines.sh OUT crash`.
 
 Changing this crate rebuilds servo-script and everything above it.

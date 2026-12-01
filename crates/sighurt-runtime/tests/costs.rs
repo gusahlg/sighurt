@@ -30,7 +30,12 @@ fn median_us(mut f: impl FnMut()) -> f64 {
 }
 
 fn env() -> Environment {
-    let (keys, interface, notices) = sighurt_runtime::registry::experience();
+    let checked = sighurt_runtime::registry::Checked::default();
+    let (keys, interface, notices) = (
+        checked.keys().clone(),
+        checked.interface().clone(),
+        checked.notices(),
+    );
     let engines =
         ["servo", "wpe", "wasm", "demo"].map(|e| (e.to_owned(), EngineCapabilities::default()));
     Environment {
@@ -76,7 +81,7 @@ remember = true
 #[ignore = "a timing, run by hand"]
 fn experience_and_config_costs() {
     let experience = median_us(|| {
-        std::hint::black_box(sighurt_runtime::registry::experience());
+        std::hint::black_box(sighurt_runtime::registry::Checked::default());
     });
     let env = env();
     let defaults = median_us(|| {

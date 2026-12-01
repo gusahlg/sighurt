@@ -414,6 +414,8 @@ def main():
     cache.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     env.update(build.get("env", {}))
+    # sig's crash supervisor off: this run samples and signals the pid it starts (docs/rewrite/recover-2026-11-29.md)
+    env["SIG_NO_RESTART"] = "1"
     # Fresh configuration, data (Servo's profile) and state (the rewrite's saved tabs, which it
     # restores beside the ones it is asked to open) every run; caches kept per build.
     env.update({"XDG_CONFIG_HOME": str(home / "config"), "XDG_DATA_HOME": str(home / "data"),

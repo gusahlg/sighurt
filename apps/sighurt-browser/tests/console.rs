@@ -396,7 +396,9 @@ fn sig_in_a_console_shows_the_page_opens_an_address_and_quits_restoring_the_cons
     console.start(
         OsStr::new(env!("CARGO_BIN_EXE_sig")),
         &["demo://pattern"],
-        &[],
+        // sig's crash supervisor off (Unix only, harmless here): the report event is named by the pid
+        // started (docs/rewrite/recover-2026-11-29.md).
+        &[("SIG_NO_RESTART", "1")],
     );
     let shown = console.wait(Duration::from_secs(30), |text| {
         text.contains("Demo") && text.contains("Animation page")
@@ -503,7 +505,9 @@ fn sig_help_runs_its_guest_and_the_report_event_asks_for_a_report() {
     console.start(
         OsStr::new(env!("CARGO_BIN_EXE_sig")),
         &["--diagnostics", path, "sig://help"],
-        &[],
+        // sig's crash supervisor off (Unix only, harmless here): the report event is named by the pid
+        // started (docs/rewrite/recover-2026-11-29.md).
+        &[("SIG_NO_RESTART", "1")],
     );
     let log = || fs::read_to_string(dir.join("tui.log")).unwrap_or_default();
     let name: Vec<u16> = format!("Local\\sighurt-report-{}", console.pid())

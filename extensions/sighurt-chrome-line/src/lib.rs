@@ -502,7 +502,7 @@ impl Line {
         }
         let line = self.editor.text().trim().to_owned();
         if let Some(command) = line.strip_prefix(':') {
-            let commands = CommandSet::ANY.with_custom(&self.snapshot.commands);
+            let commands = CommandSet::ANY.with_custom_commands(&self.snapshot.commands);
             match commands.parse(command) {
                 Ok(command) => {
                     self.unfocus();

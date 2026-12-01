@@ -8,6 +8,9 @@
 # light-lto: light with fat LTO and one codegen unit (an experiment, not the release profile)
 # Copies the binaries to ~/sig-out/r3-perf/bin/LABEL-{light,full}/.
 set -euo pipefail
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 label=${1:?label} kind=${2:?light|full}
 cfg=(--config 'profile.release.debug="line-tables-only"' --config 'profile.release.package."*".debug=false')
 case $kind in

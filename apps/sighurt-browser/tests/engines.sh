@@ -86,14 +86,30 @@
 #           relative path is refused and the line opens again holding it; Escape then a key in the
 #           page cancels (the page hears it); Escape then the line again (ctrl-l) and file.choose
 #           still picks the file
+#   crash   pages that killed sig through Servo stay harmless: timers due together whose
+#           callbacks a GC collected while the first ran (servo/servo#48538, the user's SIGSEGV in
+#           JS::GetNonCCWObjectGlobal), intervals under collections, callbacks from other realms
+#           whose frames are removed or navigated (timers, animation frames, microtasks,
+#           promises, observers, listeners) and WebGL buffer churn: each page in its own sig,
+#           which must report the page's result in its title and still be running
 #   fullscreen  a page's element fullscreen in Servo and in WPE: a click on the page's button
 #           makes the page and the window fullscreen (the page fills the output, the chrome
 #           hides); Escape (unbound: the core's own) leaves both and the page sees it; a click
 #           enters again; tab.next leaves; f11 during it leaves both; a page asking at load is
 #           refused; in WPE, the window losing the keyboard (another workspace) leaves it
+#   actions  the browser actions, in Servo and in WPE: :page.copy puts the page's selection on the
+#           clipboard (read back with wl-paste) while a page's own writeText from a timer does
+#           not; :page.scroll down half, down 3, right, bottom and top move the page by the
+#           amounts the page reports; :page.reload revalidates and :page.reload hard doesn't
+#           in WPE (the server logs conditional requests), in Servo it shows the notice that it
+#           can't and reloads; a click on a mailto: link hands the address to xdg-open (a fake
+#           one first on sig's PATH) and a script's navigation to mailto: doesn't
 #
 # Exits with the number of failed checks.
 set -u
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$repo"
 tdir=$(realpath -m "${CARGO_TARGET_DIR:-target}")
@@ -105,7 +121,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: engines.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo wasm cross settings links wpe showcase labels switch find fullscreen paste choose downloads)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo crash wasm cross settings links wpe showcase labels switch find fullscreen paste choose actions downloads)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (the demo engine's tests build it with other
   # features); this link keeps the binary these runs use. It is made under the same hold of the
@@ -141,6 +157,8 @@ mkdir -p "$out/config/sighurt" "$out/state" "$out/data" "$out/cache" "$out/downl
 export XDG_CONFIG_HOME=$out/config XDG_STATE_HOME=$out/state XDG_DATA_HOME=$out/data
 export XDG_CACHE_HOME=$out/cache XDG_DOWNLOAD_DIR=$out/downloads
 export SIG_DIAG=1 SIG_AUDIT_GL=1 RUST_LOG=${RUST_LOG:-warn}
+# sig's crash supervisor off: these tests signal and measure the pid they start (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 export PATH="$(nix-build nix/nixpkgs.nix -A wl-clipboard --no-out-link 2>/dev/null)/bin:$PATH"
 sig=$tdir/debug/sig-engines-e2e
 probe=apps/sighurt-browser/tests/probe.py
@@ -314,6 +332,23 @@ finish() {
 check "the compositor renders with the GPU" "$(answer "$([[ $SIG_SWAY_RENDERER == gles2 ]]; echo $?)" "sway's renderer: $SIG_SWAY_RENDERER")"
 
 case $scenario in
+crash)
+  # page:title the page reaches when its work is done
+  for item in timers-gc:"timers-gc ok" interval-gc:"interval-gc ok" \
+    foreign-callbacks:"foreign-callbacks ok" webgl-buffers:"webgl-buffers done"; do
+    page=${item%%:*} want=${item#*:}
+    step "$page in Servo"
+    # A fresh session: a sig that crashed left its tabs to restore.
+    rm -f "$session"
+    start_sig "$base/$page.html"
+    check "$page: the page finishes in Servo" \
+      "$(sess 90 "url(1)=='$base/$page.html' and seg(1)['engine']=='servo' and (seg(1).get('title') or '').startswith('$want'), (url(1), seg(1).get('title'))")"
+    check "$page: sig is still running" "$(answer "$(kill -0 "$sig_pid" 2>/dev/null; echo $?)" "pid $sig_pid")"
+    key -M ctrl q -m ctrl
+    wait_sig
+    check "$page: sig quits cleanly afterwards" "$(answer $? "exit status")"
+  done
+  ;;
 servo)
   step "two tabs: a local page, and a WebGL page in the background"
   start_sig "$base/input.html" "$base/animated.html"
@@ -1587,6 +1622,126 @@ CONF
   }
   choose_checks servo "$base/choose.html"
   choose_checks wpe "$lh/choose.html"
+  ;;
+
+actions)
+  lh=http://localhost:$(cat "$out/port")
+  cat >> "$out/config/sighurt/config.toml" <<CONF
+[routing.wpe]
+hosts = ["localhost"]
+CONF
+  # A fake xdg-open first on sig's PATH: it appends its argument to a file.
+  mkdir -p "$out/bin"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/xdg-open.log"\n' "$out" > "$out/bin/xdg-open"
+  chmod +x "$out/bin/xdg-open"
+  export PATH="$out/bin:$PATH"
+  # clip_is WANT SECONDS: the clipboard's text becomes WANT within SECONDS (or it is its last).
+  clip_is() {
+    local end=$((SECONDS + $2)) got
+    while :; do
+      got=$(timeout 3 wl-paste --no-newline 2>/dev/null)
+      [[ $got == "$1" || $SECONDS -ge $end ]] && break
+      sleep 0.3
+    done
+    answer "$([[ $got == "$1" ]]; echo $?)" "clipboard: '$got'"
+  }
+  # pos: "x y innerHeight maxY" as scroll.html says them.
+  pos() { python3 "$probe" session "$session" "True, ' '.join(url(1).split('#')[1].split(','))" | cut -c3-; }
+  # moved EXPR: waits for EXPR over p (the page's four numbers).
+  moved() { sess 10 "(lambda p: ($1, p))(list(map(int, url(1).split('#')[1].split(','))))"; }
+  actions_checks() {
+    local engine=$1 b=$2 want='The quick brown fox jumps over the lazy dog 42' x y ih maxy y0
+    rm -f "$session" "$out/xdg-open.log"
+    step "$engine: actions.html?sneak, with another text on the clipboard"
+    wl-copy -n 'seed text'
+    sleep 0.3
+    start_sig "$b/actions.html?sneak"
+    check "$engine: actions.html opens in $engine" "$(sess 30 "url(1).startswith('$b/actions.html?sneak#') and seg(1)['engine']=='$engine', (seg(1)['engine'], url(1))")"
+    check "$engine: the page selected its paragraph" "$(sess 10 "'selected The quick brown fox' in url(1), url(1)")"
+    check "$engine: the page's writeText from a timer ended (refused, absent or done)" \
+      "$(sess 10 "'#sneak' in url(1), url(1)")"
+    sleep 1
+    check "$engine: that writeText without a click left the clipboard alone" "$(clip_is 'seed text' 1)"
+    open ":page.copy"
+    check "$engine: :page.copy puts exactly the selection on the clipboard" "$(clip_is "$want" 6)"
+    shot "$engine-01-copy"
+
+    step "$engine: scroll.html"
+    open "$b/scroll.html"
+    check "$engine: scroll.html opens" "$(sess 15 "url(1).startswith('$b/scroll.html#'), url(1)")"
+    sleep 1
+    click 600 $((chrome_h + 400))
+    read -r x y ih maxy <<< "$(pos)"
+    info "$engine: at rest: x=$x y=$y innerHeight=$ih maxY=$maxy"
+    open ":page.scroll down half"
+    sleep 1
+    read -r x y ih maxy <<< "$(pos)"
+    check "$engine: scroll down half moves between 30 % and 70 % of the viewport ($ih)" \
+      "$(answer "$([[ $y -ge $((ih * 30 / 100)) && $y -le $((ih * 70 / 100)) ]]; echo $?)" "scrollY=$y of innerHeight=$ih")"
+    y0=$y
+    open ":page.scroll down 3"
+    check "$engine: scroll down 3 moves further down" "$(moved "p[1] > $y0")"
+    open ":page.scroll right"
+    check "$engine: scroll right moves scrollX > 0" "$(moved "p[0] > 0")"
+    open ":page.scroll bottom"
+    check "$engine: scroll bottom reaches the bottom" "$(moved "p[3] > 0 and p[1] >= p[3] - 2")"
+    open ":page.scroll top"
+    check "$engine: scroll top returns to 0" "$(moved "p[1] == 0")"
+    shot "$engine-02-scrolled"
+
+    step "$engine: cached.html reloads"
+    # Counted on the page's script, /cached.js: on any reload WebKit fetches the main document
+    # without its cache (FrameLoader::defaultRequestCachingPolicy: ReloadIgnoringCacheData for
+    # a main resource), so only a subresource tells a reload that revalidates from one past the
+    # cache.
+    open "$b/cached.html"
+    sleep 1.5
+    local u c u2 c2
+    u=$(served /cached.js); c=$(grep -c ' GET /cached.js conditional$' "$out/server.log")
+    info "$engine: after the load: $u unconditional, $c conditional requests (all engines so far)"
+    open ":page.reload"
+    sleep 1.5
+    u2=$(served /cached.js); c2=$(grep -c ' GET /cached.js conditional$' "$out/server.log")
+    info "$engine: after :page.reload: $((u2 - u)) unconditional, $((c2 - c)) conditional"
+    if [[ $engine == wpe ]]; then
+      check "wpe: :page.reload revalidates the page's script (a conditional request)" "$(answer "$([[ $((c2 - c)) == 1 && $u2 == "$u" ]]; echo $?)" "unconditional +$((u2 - u)), conditional +$((c2 - c))")"
+    fi
+    u=$u2 c=$c2
+    open ":page.reload hard"
+    if [[ $engine == servo ]]; then
+      check "servo: :page.reload hard shows a notice (it can't reload past its cache)" "$(dg 5 "d['status']=='notice', d['status']")"
+    fi
+    sleep 1.5
+    u2=$(served /cached.js); c2=$(grep -c ' GET /cached.js conditional$' "$out/server.log")
+    info "$engine: after :page.reload hard: $((u2 - u)) unconditional, $((c2 - c)) conditional"
+    if [[ $engine == wpe ]]; then
+      check "wpe: :page.reload hard fetches the script past the cache (unconditional)" "$(answer "$([[ $((u2 - u)) == 1 && $c2 == "$c" ]]; echo $?)" "unconditional +$((u2 - u)), conditional +$((c2 - c))")"
+    else
+      check "servo: :page.reload hard reloads (a request reaches the server)" "$(answer "$([[ $((u2 - u + c2 - c)) -ge 1 ]]; echo $?)" "unconditional +$((u2 - u)), conditional +$((c2 - c))")"
+    fi
+
+    step "$engine: mailto.html?auto, no click"
+    open "$b/mailto.html?auto"
+    check "$engine: mailto.html?auto opens" "$(sess 15 "url(1).startswith('$b/mailto.html?auto'), url(1)")"
+    check "$engine: a notice shows when the page navigates to mailto: itself" "$(dg 8 "d['status']=='notice', d['status']")"
+    sleep 2
+    check "$engine: that navigation did not reach xdg-open" \
+      "$(answer "$([[ ! -s $out/xdg-open.log ]]; echo $?)" "xdg-open.log: $(cat "$out/xdg-open.log" 2>/dev/null)")"
+    step "$engine: a click on the mailto: link"
+    open "$b/mailto.html"
+    check "$engine: mailto.html opens" "$(sess 15 "url(1)=='$b/mailto.html#load', url(1)")"
+    sleep 1
+    click 100 $((chrome_h + 130))
+    for _ in $(seq 20); do [[ -s $out/xdg-open.log ]] && break; sleep 0.25; done
+    check "$engine: the click hands mailto:someone@example.com to xdg-open" \
+      "$(answer "$([[ $(cat "$out/xdg-open.log" 2>/dev/null) == 'mailto:someone@example.com' ]]; echo $?)" "xdg-open.log: $(cat "$out/xdg-open.log" 2>/dev/null)")"
+    shot "$engine-03-mailto"
+    key -M ctrl q -m ctrl
+    wait_sig; code=$?
+    check "$engine: ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
+  }
+  actions_checks servo "$base"
+  actions_checks wpe "$lh"
   ;;
 
 downloads)

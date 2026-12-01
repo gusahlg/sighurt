@@ -41,6 +41,8 @@ pub const MAX_BINDINGS: usize = 1024;
 pub const MAX_ACTION_COMMANDS: usize = 64;
 /// The most characters of a mode's indicator.
 pub const MAX_INDICATOR: usize = 64;
+/// The most address patterns one mode starts on ([`Mode::auto_on`]).
+pub const MAX_AUTO_ON: usize = 64;
 /// The name [`KeyTable::Line`] goes by where tables are named by text (`tables(["normal",
 /// "line"])`): no mode may have it.
 pub const LINE: &str = "line";
@@ -272,6 +274,27 @@ impl Outcome {
     }
 }
 
+/// Taken, and the command runs.
+impl From<Command> for Outcome {
+    fn from(command: Command) -> Self {
+        Self::run(vec![command])
+    }
+}
+
+/// Taken, and the commands run.
+impl From<Vec<Command>> for Outcome {
+    fn from(commands: Vec<Command>) -> Self {
+        Self::run(commands)
+    }
+}
+
+/// Taken, and the command runs if there is one: `None` takes the key and runs nothing.
+impl From<Option<Command>> for Outcome {
+    fn from(command: Option<Command>) -> Self {
+        Self::run(command.into_iter().collect())
+    }
+}
+
 /// The function of a [`Custom`] action.
 pub type CustomFn = dyn Fn(&dyn Browser) -> Outcome + Send + Sync;
 
@@ -403,6 +426,12 @@ pub struct Mode {
     pub unmatched: Fallback,
     /// Its bindings, in the order they were defined.
     pub bindings: Vec<Binding>,
+    /// The addresses it starts on: when the shown tab's committed address comes to match one
+    /// (the most specific pattern of all modes' wins), the key engine enters this mode, and
+    /// when it stops matching goes back to the mode it left, unless the user switched since
+    /// (docs/rewrite/customization-2026-11-29.md, E). At most [`MAX_AUTO_ON`]; no two modes
+    /// have the same pattern.
+    pub auto_on: Vec<UrlPattern>,
 }
 
 impl Mode {
@@ -415,7 +444,14 @@ impl Mode {
             page_text: true,
             unmatched: Fallback::Pass,
             bindings: Vec::new(),
+            auto_on: Vec::new(),
         }
+    }
+
+    /// A mode called `name` that gives the page no text and takes every key it doesn't bind,
+    /// as normal does: `Mode::new(name).page_text(false).unmatched(Fallback::Take)`.
+    pub fn strict(name: impl Into<String>) -> Self {
+        Self::new(name).page_text(false).unmatched(Fallback::Take)
     }
 
     /// This mode, showing `indicator`.
@@ -578,6 +614,26 @@ impl Keys {
                 ));
             }
         }
+        for (i, mode) in self.modes.iter().enumerate() {
+            if mode.auto_on.len() > MAX_AUTO_ON {
+                problems.push(format!(
+                    "mode {}: it starts on {} addresses; at most {MAX_AUTO_ON}",
+                    mode.name,
+                    mode.auto_on.len()
+                ));
+            }
+            for pattern in &mode.auto_on {
+                let earlier = self.modes[..i]
+                    .iter()
+                    .find(|other| other.auto_on.contains(pattern));
+                if let Some(earlier) = earlier {
+                    problems.push(format!(
+                        "modes {} and {} both start on {pattern}",
+                        earlier.name, mode.name
+                    ));
+                }
+            }
+        }
         if self.mode(&self.initial).is_none() {
             problems.push(format!(
                 "the initial mode {:?} is not one of the modes",
@@ -703,7 +759,8 @@ impl Keys {
     }
 
     /// The bindings that exist in `frontend`, for the help page: each mode's in order (the
-    /// mode as its name in capitals, or empty when there is only one mode), then the line's
+    /// mode as its name in capitals, or empty when there is only one mode; first the addresses
+    /// it starts on, with no keys), then the line's
     /// that no mode has as well. The action is the commands as written (one `input.mode
     /// <name>` alone reads `<NAME> mode`), a custom action's description, "pass to the page"
     /// or "nothing"; where it applies is said from its condition. Tombstones are not listed:
@@ -739,6 +796,14 @@ impl Keys {
         let mut found = Vec::new();
         let mut shown_in_mode: Vec<&Binding> = Vec::new();
         for mode in &self.modes {
+            for pattern in &mode.auto_on {
+                found.push(KeyBinding::new(
+                    label(mode),
+                    "",
+                    format!("{} mode starts here", mode.name.to_uppercase()),
+                    format!("on {pattern}"),
+                ));
+            }
             for binding in mode.bindings.iter().filter(exists) {
                 if hidden(&mode.bindings, binding) {
                     continue;
@@ -1567,5 +1632,48 @@ mod tests {
             Found::Unbound(_)
         ));
         assert_eq!(does(&k, NORMAL, &[plain("x")], &terminal), "tab.new");
+    }
+
+    #[test]
+    fn a_mode_by_address_is_checked_and_listed() {
+        let pattern = |text: &str| text.parse::<UrlPattern>().unwrap();
+        let mut keys = Keys::plain();
+        keys.modes.push(Mode::new("docs"));
+        keys.modes.push(Mode::new("mail"));
+        keys.modes[1].auto_on = vec![pattern("https://docs.example.com")];
+        keys.modes[2].auto_on = vec![pattern("https://*.mail.example.com")];
+        assert!(keys.check(&CommandSet::ANY, Frontend::Gui).is_empty());
+        let rows: Vec<(String, String, String)> = keys
+            .describe(Frontend::Gui)
+            .into_iter()
+            .map(|b| (b.mode, b.action, b.applies))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "DOCS".to_owned(),
+                    "DOCS mode starts here".to_owned(),
+                    "on https://docs.example.com".to_owned()
+                ),
+                (
+                    "MAIL".to_owned(),
+                    "MAIL mode starts here".to_owned(),
+                    "on https://*.mail.example.com".to_owned()
+                ),
+            ]
+        );
+        // The same pattern in two modes: which would start is a problem, not a guess.
+        keys.modes[2]
+            .auto_on
+            .push(pattern("HTTPS://docs.example.com/"));
+        let problems = keys.check(&CommandSet::ANY, Frontend::Gui);
+        assert_eq!(
+            problems,
+            ["modes docs and mail both start on https://docs.example.com"]
+        );
+        keys.modes[2].auto_on = vec![pattern("https://a.test"); MAX_AUTO_ON + 1];
+        let problems = keys.check(&CommandSet::ANY, Frontend::Gui);
+        assert!(problems[0].contains("at most 64"), "{problems:?}");
     }
 }

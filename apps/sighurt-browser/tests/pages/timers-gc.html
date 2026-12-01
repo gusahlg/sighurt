@@ -1,0 +1,31 @@
+<!doctype html><title>timers-gc</title>
+<body>timer callbacks under GC
+<script>
+// Regression page for sig's crash in Servo 0.7 (servo/servo#48538, fixed upstream by #48548):
+// timers due at the same time are taken out of the global's traced timer list together, and
+// while the first runs, a GC frees the others' callbacks, which only the timer held. Calling
+// one then faulted in JS::GetNonCCWObjectGlobal (call_setup) and took sig down. Each round
+// schedules timers together whose closures nothing else holds; the first allocates enough for
+// a full GC. The title becomes "timers-gc ok" when every round's timers have all run.
+const ROUNDS = 12, TIMERS = 40;
+let keep = [], ran = 0, round = 0;
+function churn() {
+  keep = [];
+  for (let i = 0; i < 60000; i++) keep.push(new Array(100));
+  keep = null;
+}
+function start() {
+  round++;
+  document.title = "timers-gc round " + round;
+  setTimeout(churn, 0);
+  for (let i = 0; i < TIMERS; i++) {
+    const tag = { i, pad: new Array(50).fill(i) };
+    setTimeout(function () { ran += tag.pad.length > 0 ? 1 : 0; }, 0);
+  }
+  setTimeout(function () {
+    if (round < ROUNDS) start();
+    else document.title = ran === ROUNDS * TIMERS ? "timers-gc ok" : "timers-gc ran " + ran;
+  }, 0);
+}
+start();
+</script>

@@ -16,6 +16,9 @@
 # changed, and the binary is copied out of it, so no later build or sync (tools/remote's
 # ~/repos/sighurt-rewrite) can change a build that was measured.
 set -euo pipefail
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 here=$(cd "$(dirname "$0")" && pwd)
 root=sighurt-bench
 

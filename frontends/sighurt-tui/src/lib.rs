@@ -49,8 +49,8 @@ pub mod textmode;
 mod unsupported;
 
 #[cfg(any(unix, windows))]
-pub use app::{run, Options};
+pub use app::{environment, run, Options};
 #[cfg(any(unix, windows))]
 pub use dump::{run as dump, DumpOptions};
 #[cfg(not(any(unix, windows)))]
-pub use unsupported::{dump, run, DumpOptions, Options};
+pub use unsupported::{dump, environment, run, DumpOptions, Options};

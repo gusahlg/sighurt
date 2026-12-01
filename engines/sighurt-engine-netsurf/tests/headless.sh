@@ -15,6 +15,9 @@
 # match); and sig --tui in kitty shows the page as a kitty graphics image.
 # Exits with the number of failed checks.
 set -u
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$repo"
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/data/sig-builds/targets/netsurf}
@@ -47,6 +50,8 @@ mkdir -p "$out/config/sighurt" "$out/state" "$out/data" "$out/cache" "$out/downl
 export XDG_CONFIG_HOME=$out/config XDG_STATE_HOME=$out/state XDG_DATA_HOME=$out/data
 export XDG_CACHE_HOME=$out/cache XDG_DOWNLOAD_DIR=$out/downloads HOME=$out
 export SIG_DIAG=1 RUST_LOG=${RUST_LOG:-info}
+# sig's crash supervisor off: these tests signal and measure the pid they start (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 cat > "$out/config/sighurt/config.toml" <<CONF
 version = 1
 [engines]

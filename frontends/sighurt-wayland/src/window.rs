@@ -189,6 +189,12 @@ impl Window {
         }
     }
 
+    /// Sets the toplevel's title. Takes effect with the compositor's next read of the pending
+    /// state; the surface is not committed, so nothing repaints.
+    pub fn set_title(&self, title: &str) {
+        self.xdg.set_title(title);
+    }
+
     /// Updates the background for the window's size, as pending root state for the next root
     /// commit.
     pub fn update_background(&mut self, env: &Env, viewporter: bool) {
@@ -401,6 +407,14 @@ impl Host {
     pub fn set_fullscreen(&mut self, window: WindowId, fullscreen: bool) {
         if let Some(w) = self.windows.get(&window) {
             w.set_fullscreen(fullscreen);
+        }
+    }
+
+    /// Sets `window`'s title; nothing happens for an unknown window. The title is not committed
+    /// with a surface: the connection flush sends it.
+    pub fn set_title(&self, window: WindowId, title: &str) {
+        if let Some(w) = self.windows.get(&window) {
+            w.set_title(title);
         }
     }
 

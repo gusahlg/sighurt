@@ -483,8 +483,13 @@ fn the_page_asks_before_it_navigates(d: &mut Driver, a: ViewId) {
     // The browser's reload, which Servo 0.5 carries out as the page's own navigation, doesn't
     // ask.
     let reload = NavigationId::next();
-    d.state
-        .command(v, EngineCommand::Reload { navigation: reload });
+    d.state.command(
+        v,
+        EngineCommand::Reload {
+            navigation: reload,
+            bypass_cache: false,
+        },
+    );
     assert!(
         d.run_until(WAIT, |s| committed(s, v, reload)),
         "a reload goes ahead"
@@ -657,8 +662,13 @@ fn servo_views_navigate_present_and_fail_distinctly() {
 
     // Reload: a new document in the same entry.
     let reload = NavigationId::next();
-    d.state
-        .command(a, EngineCommand::Reload { navigation: reload });
+    d.state.command(
+        a,
+        EngineCommand::Reload {
+            navigation: reload,
+            bypass_cache: false,
+        },
+    );
     assert!(
         d.run_until(WAIT, |s| committed(s, a, reload)),
         "reload commits"
