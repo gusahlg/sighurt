@@ -88,6 +88,10 @@ Options:
       --timeout SECS       With --dump, give up after SECS seconds (default 30)
       --diagnostics FILE   Write the diagnostics to FILE as JSON at exit and on SIGUSR1
       --engine ENGINE      The engine this run starts with, overriding [engines] default
+      --tab                Hand the addresses to the sig that is already running, which opens
+                           them as tabs (no address: one new tab), and exit; when none is
+                           running, or --engine is given, start a sig as without --tab. For
+                           desktop entries: Exec=sig --tab %U. Not with --dump or --check-config
       --gui                Open a Wayland window, even from a terminal
       --tui                Run in the terminal on stdout. Its log, and anything else written
                            to stderr, goes to $XDG_STATE_HOME/sighurt/tui.log
@@ -877,6 +881,31 @@ Known limits:
   table): a page's copy of anything else, a second picture, bytes that are not a PNG, or file
   names (`text/uri-list`) is dropped, so no page can plant what a later paste would read as
   your own copy.
+
+### Opening links from other programs
+
+`sig --tab ADDRESS...` hands its addresses to the `sig` that is already running, which opens each
+as a tab at the end, shows the first of them and says so in the status strip; `sig --tab` alone
+opens one new tab. The running `sig` is the one that owns the session (the one that holds
+`session.lock` in `~/.local/state/sighurt/`), whichever frontend it is: a `sig --tui` in a
+terminal is the running `sig` too, and a second `sig` started without `--tab` is not (it saves
+nothing and listens to nothing). With no `sig` running (nobody listens on `sig.sock` beside the
+lock, or `--engine` is given, which cannot cross) `sig --tab URL` starts a `sig` like `sig URL`.
+Where the desktop gives the program an activation token (`XDG_ACTIVATION_TOKEN`) and the
+compositor has `xdg_activation_v1`, the window asks to be brought to the front with it.
+Unix only (tested on Linux); Windows has no `--tab`.
+
+[`packaging/sig.desktop`](./packaging/sig.desktop) is a desktop entry for it, with `Exec=sig --tab
+%U` (`sig` must be on the desktop's `PATH`):
+
+```sh
+install -Dm644 packaging/sig.desktop ~/.local/share/applications/sig.desktop
+xdg-settings set default-web-browser sig.desktop
+```
+
+A link clicked in another program then lands in the `sig` you have open. The page input of the
+tab that opens is held until you click it or run a command, as for any tab that comes to the front
+by itself.
 
 ### Downloads and saving pages
 

@@ -131,6 +131,10 @@ Engines report what pages do as events, and the browser core decides. Everything
 - **Ending it.** Closing the tab, navigating away, reloading, turning the page's setting off and quitting send SIGHUP to the program's process group and SIGKILL after 2 seconds, and `sig` reaps the program: no child of `sig` is left. Jobs the shell put in process groups of their own, programs that ignore SIGHUP after `disown`, and detached sessions get the terminal's hang-up and may survive it, as in any terminal. At most eight programs run at once, shells and editors together.
 - **A flood waits.** The program's output is held in a queue of 1 MiB; a program that writes faster than the page reads waits in its `write`.
 
+### `sig --tab` and `sig.sock`
+
+The `sig` that owns the session (holds `session.lock`) listens on a Unix socket, `sig.sock`, in the state directory (mode 0600, in a directory of mode 0700; each peer's user id is checked with `SO_PEERCRED` on Linux). It takes **addresses only**: at most 16 of at most 8 KiB each and an activation token, in a request of at most 64 KiB read within 2 seconds, from at most 4 connections at a time. It is not a command channel: no command, key or setting crosses it, and an address is handled as `tab.new <address>` handles it (the core's own rules; the new tab's page input is held until you take it). A program of the same user could already start `sig` with any address, so it gains nothing it did not have. `sig://terminal` opened this way still needs your own key press or click to start its shell. A stale socket file left by a crash is replaced by the next owner, and a `sig` that cannot bind it says so; `sig --tab` then starts another `sig`. There is no socket on Windows.
+
 ### WASM engine
 
 1. **No WASI**: guests run in Wasmtime with no filesystem, environment or socket access.
