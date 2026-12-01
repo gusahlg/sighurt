@@ -593,6 +593,10 @@ struct View<T: CpuTarget> {
     answer: Option<String>,
     /// `demo:ask-loop`: alerts answered.
     alerts: u32,
+    /// A question of this view ended without an answer since the last pump: the click that
+    /// ended it (the browser hands it on to the page) asks nothing, as a click outside an open
+    /// dropdown does not open it again.
+    dismissed: bool,
     /// `demo:hints`: how often its button was pressed (its checkbox is `agreed`).
     presses: u32,
 }
@@ -623,6 +627,7 @@ impl<T: CpuTarget> View<T> {
             ask_at: None,
             answer: None,
             alerts: 0,
+            dismissed: false,
             presses: 0,
         }
     }
@@ -665,6 +670,7 @@ impl<T: CpuTarget> View<T> {
             return;
         }
         self.asking = None;
+        self.dismissed = result.is_err();
         let permission = self.page() == Some(Page::AskPermission);
         let looping = self.page() == Some(Page::AskLoop);
         let ok = result.is_ok();
@@ -1151,7 +1157,7 @@ impl<T: CpuTarget> DemoRuntime<T> {
                     view.pointer = Some(position);
                     activated = true;
                     pressed = true;
-                    fresh = true;
+                    fresh = !std::mem::take(&mut view.dismissed);
                 }
                 PointerEvent::Button { .. } => {}
                 PointerEvent::Scroll {
@@ -1656,6 +1662,9 @@ impl<T: CpuTarget> EngineRuntime for DemoRuntime<T> {
     fn pump(&mut self, events: &mut Vec<EngineEvent>) -> PumpStatus {
         if self.shut_down {
             return PumpStatus::Idle;
+        }
+        for view in self.views.values_mut() {
+            view.dismissed = false;
         }
         let jobs = std::mem::take(&mut self.site_jobs);
         let mut answers = Vec::with_capacity(jobs.len());
@@ -2398,6 +2407,27 @@ mod tests {
         let mut asked = requests(&pump_all(runtime));
         assert_eq!(asked.len(), 1, "{url}");
         (view, asked.remove(0))
+    }
+
+    #[test]
+    fn the_click_that_dismissed_a_question_asks_nothing() {
+        let mut runtime = DemoRuntime::new();
+        let (view, request) = asked(&mut runtime, "demo:ask-select");
+        // The browser cancels the question for a click in the page, then hands the click on.
+        runtime
+            .command(
+                view,
+                EngineCommand::ResolveServiceRequest {
+                    request: request.id,
+                    result: Err(sighurt_api::services::ServiceError::Cancelled),
+                },
+            )
+            .unwrap();
+        click(&mut runtime, view);
+        assert!(requests(&pump_all(&mut runtime)).is_empty());
+        // A later click asks again.
+        click(&mut runtime, view);
+        assert_eq!(requests(&pump_all(&mut runtime)).len(), 1);
     }
 
     #[test]
