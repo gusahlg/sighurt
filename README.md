@@ -657,6 +657,7 @@ the keys marked "from the address line too" run their commands.
 | `t`, `x` or `d`, `u` | `tab.new`, `tab.close`, `tab.reopen` |
 | `?`, `f1` | `help`: `sig://help` in a new tab (`f1` from the address line too) |
 | `J`, `K` | `tab.next`, `tab.previous` |
+| `b` | `tab.pick`: choose a tab from a list of them; typing filters it ([Questions](#questions-a-page-asks)) |
 | `alt-1` to `alt-9` | `tab.select 1` to `9` (from the address line too) |
 | `H`, `L` | `page.back`, `page.forward` |
 | `r`, `ctrl-r` | `page.reload` (`ctrl-r` from the address line too) |
@@ -966,7 +967,9 @@ keyboard).
   tab, or one asking while you type in the address line, is answered "cancel" at once and a
   notice says so.
 - Anything else you do ends the question with its cancelling answer: another command or key
-  binding, a click in the page, another tab, the page navigating. The window losing the keyboard
+  binding (but `input.mode` and the chrome's own, such as `ctrl-l` redrawing the terminal), a
+  click in the page, another tab, the page navigating. A question ends [link hint](#link-hints)
+  mode, and `f` while a question is open types `f` into it. The window losing the keyboard
   does not: the question waits for you.
 - A page that asks three times within ten seconds (an `alert` loop) gets no more questions until
   it loads another page, with a notice.
@@ -976,6 +979,11 @@ keyboard).
   never logged and kept only until it is handed to the engine.
 - `tab.pick` (`b` in the default keys) asks which tab to show the same way.
 - Dismissing "leave this page?" by any way but Escape leaves the page, as before.
+- Known limits: a sign-in is asked only in a tab that already shows a page (Servo and WPE WebKit
+  ask for a page's document): the first address of a new tab that wants one fails as refused, and
+  loads after a page in that tab is shown. CEF, Ladybird and NetSurf do not ask through it yet:
+  what they do with a page's dialogs and sign-ins is unchanged (CEF suppresses dialogs and
+  cancels sign-ins).
 
 ### The terminal page
 
