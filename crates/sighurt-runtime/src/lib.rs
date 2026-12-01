@@ -27,6 +27,7 @@ pub mod pty;
 #[path = "pty_unsupported.rs"]
 pub mod pty;
 pub mod registry;
+pub mod remote;
 pub mod services;
 pub mod session;
 pub mod signals;

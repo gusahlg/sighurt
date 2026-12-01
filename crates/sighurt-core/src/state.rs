@@ -269,6 +269,16 @@ pub enum BrowserEvent {
     /// Open something in a new tab and select it; with [`session::MAX_TABS`] tabs open, say so
     /// instead.
     Open(OpenRequest),
+    /// Another program handed `sig` these addresses (`sig --tab`, `sighurt_runtime::remote`):
+    /// each becomes a new tab at the end as `tab.new <address>` would make it (no address at all
+    /// is one new tab, as `tab.new`), the first of them is shown, and the status strip says so.
+    /// The front tab changes without the user having chosen it, so the page shown is held
+    /// ([`BrowserState::input_held`]) until the user takes it; hint mode and the like end as for
+    /// any change of tab.
+    Opened {
+        /// What the other program asked for, as given: at most 16.
+        addresses: Vec<String>,
+    },
     /// Keyboard input for the window: a key, input-method text, or window activation.
     Keyboard {
         /// The event.
@@ -823,6 +833,8 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
         state.clock = state.clock.max(Some(*at));
     }
     let front = state.tabs.get(state.active).map(|tab| tab.id);
+    // `opened` holds the input itself, so that its notice is the last one.
+    let from_outside = matches!(event, BrowserEvent::Opened { .. });
     // What the user does: the tab shown may change, and that is what they asked for.
     let by_user = matches!(
         event,
@@ -869,6 +881,7 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
     }
     match event {
         BrowserEvent::Start { session, open } => state.start(session, open, &mut fx),
+        BrowserEvent::Opened { addresses } => state.opened(addresses, &mut fx),
         BrowserEvent::Command(command) => state.run_command(command, &mut fx),
         BrowserEvent::SelectTab(tab) => state.tab_command(tab, Command::TabSelect, &mut fx),
         BrowserEvent::CloseTab(tab) => {
@@ -1004,7 +1017,7 @@ pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
         }
     }
     let now_front = state.tabs.get(state.active).map(|tab| tab.id);
-    if !by_user && now_front != front && now_front.is_some() {
+    if !by_user && !from_outside && now_front != front && now_front.is_some() {
         state.hold_input(now_front, &mut fx);
     }
     state.check_hints(&mut fx);
@@ -1693,6 +1706,55 @@ impl BrowserState {
         notify(self.config.notices().to_vec(), fx);
         fx.chrome = true;
         fx.session = true;
+    }
+
+    /// [`BrowserEvent::Opened`]: a tab for each address (a new tab with none), the first shown
+    /// and held. Stops at [`session::MAX_TABS`], which `new_tab` says.
+    fn opened(&mut self, addresses: Vec<String>, fx: &mut Fx) {
+        let wanted: Vec<Option<String>> = match addresses.is_empty() {
+            true => vec![None],
+            false => addresses.into_iter().map(Some).collect(),
+        };
+        let mut first = None;
+        let mut opened = 0;
+        for address in wanted {
+            let Some(tab) = self.new_tab(false, fx) else {
+                break;
+            };
+            opened += 1;
+            let url = address.map(|address| self.fixup(&address));
+            let loads = match url.filter(|url| !url.is_empty()) {
+                Some(url) => {
+                    self.navigate(tab, url, By::User(None), fx);
+                    true
+                }
+                None => {
+                    self.open_home(tab, fx);
+                    false
+                }
+            };
+            first.get_or_insert((tab, loads));
+        }
+        let Some((tab, loads)) = first else {
+            return;
+        };
+        self.active = tab;
+        let focus = if loads {
+            KeyboardFocus::Page
+        } else {
+            KeyboardFocus::Chrome
+        };
+        self.move_focus(focus, fx);
+        let id = self.tabs.get(tab).map(|tab| tab.id);
+        self.hold_input(id, fx);
+        let what = if opened == 1 && !loads {
+            "a new tab".to_owned()
+        } else if opened == 1 {
+            "1 address".to_owned()
+        } else {
+            format!("{opened} addresses")
+        };
+        notice(format!("Opened {what} from another program."), fx);
     }
 
     /// Takes a reloaded configuration into use. The keymap of the same kind is configured

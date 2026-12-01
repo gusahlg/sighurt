@@ -147,6 +147,13 @@ pub trait Frontend: Clipboard {
         let _ = on;
     }
 
+    /// Another program handed `sig` addresses (`sig --tab`) and an `xdg_activation_v1` token
+    /// from its desktop: ask the compositor to give the window attention with it, if it can.
+    /// Called before the tabs open. The terminal has no window and ignores it.
+    fn activate(&mut self, token: &str) {
+        let _ = token;
+    }
+
     /// Something the chrome shows changed.
     fn redraw(&mut self);
 
