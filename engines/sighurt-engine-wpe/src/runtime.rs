@@ -743,6 +743,20 @@ impl<T: WpeTarget> WpeRuntime<T> {
                     },
                 }
             }
+            Note::Ask(question, held) => {
+                // Refused (dropped, so WebKit's own answer) beyond the view's request limit or
+                // without a document.
+                if let Some(requests) =
+                    page.ask(vec![Service::Ask(question)], RequestKind::Ask(held))
+                {
+                    push_requests(events, requests);
+                }
+            }
+            Note::AskEnded(key) => {
+                if let Some(request) = page.ask_ended(key) {
+                    push(events, EngineEvent::ServiceCancelled { view: id, request });
+                }
+            }
             Note::Download(url, suggested_name) => {
                 let service = Service::Download {
                     source: DownloadSource::Url(url),
@@ -2549,7 +2563,10 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                 glib.iterate();
             }
         }
-        *self.inbox.borrow_mut() = view::Inbox::default();
+        // Taken out before it is dropped: a held question's object dropped with a note may
+        // signal WebKit's own end of it, which writes to the inbox.
+        let notes = std::mem::take(&mut *self.inbox.borrow_mut());
+        drop(notes);
         self.events.clear();
         let offscreen = self
             .platform

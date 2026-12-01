@@ -800,10 +800,28 @@ when dropped, which also happens when a new document commits):
   scheme WebKit doesn't load (`mailto:`, `sig:`, a custom one) is `OpenRequested(CurrentView)`
   when the page asks and a failed navigation when the browser does. `window.close()` is
   `CloseRequested` (WebKit allows it only in a tab with one entry).
-- Refused outright: HTTP authentication, context menus. `alert`, `confirm` and `prompt` are closed by WebKit's WPE default (`confirm` and
-  `prompt` cancelled); a page asking to stay when it is left (`beforeunload`) is left, as in
-  Servo, since WebKit's default answer (stay) cancelled the browser's navigation with no event
-  once the user had touched the page (decision 84); `<select>` popups don't open.
+- Questions are the user's (`docs/rewrite/prompt-2026-11-29.md`, section 8). Each of WebKit's
+  `script-dialog`, `show-option-menu` and `authenticate` signals returns TRUE after the adapter
+  took its object (`webkit_script_dialog_ref`; the menu and the request are GObjects, referenced)
+  and reports `ServiceRequested` with `Service::Ask`, held against a `RequestId`
+  (`view::Held`): `alert` is `Alert` (any answer closes it); `confirm` is `Confirm` (`Yes` is
+  `confirm_set_confirmed(TRUE)`, anything else FALSE); `prompt` is `Text` (`Text(t)` is
+  `prompt_set_text`, cut to 4096 bytes at a character and without NUL; anything else leaves the
+  text unset, so the page gets `null`); every dialog then `webkit_script_dialog_close`. A page
+  asking to stay when it is left (`beforeunload`) is `Leave`: `No` stays, `Yes` and every error
+  leave, as in Servo (WebKit's default answer, stay, cancelled the browser's navigation with no
+  event once the user had touched the page, decision 84). An option menu is `Select`: the
+  items in order, a group label naming the group of the items after it and not a choice, at most
+  1024 choices (`Choice(i)` is `webkit_option_menu_activate_item` of that choice's item; anything
+  else only `webkit_option_menu_close`, which is always called); the menu's own `close` signal
+  while held (the page closed it) ends the question with `ServiceCancelled`. `authenticate` is
+  `Credentials` (host, realm, proxy): `Credentials` answers with a `WebKitCredential` of
+  persistence NONE, freed at once, anything else is `webkit_authentication_request_cancel`; its
+  `cancelled` signal while held is `ServiceCancelled`. The password is never logged. What is
+  held when the view closes, a new document commits or the web process ends is dismissed the way
+  WebKit's policy answered before (a dialog is closed unconfirmed, a leave is allowed, a menu
+  closed, authentication cancelled): `Held`'s `Drop`, so every question is answered once. Context
+  menus are refused outright.
 - The views get a `WebKitWebContext` of their own with the document-browser cache model: WebKit's
   default keeps a closed page's web process for up to 30 minutes for its site (WebKit's process
   cache, sized when a context is made), so closing the last WPE tab freed nothing (decision 84).
@@ -1031,9 +1049,7 @@ whole of `engines.sh`, 217 checks, passes with them):
    work); no media without an audio server. Camera and microphone requests are mapped but
    untested: the sandboxed web process saw no capture device on either machine, and WebKit asks
    only when one exists.
-6. **Not supported**: `<select>` popups, context menus, script dialogs (closed; `beforeunload`
-   leaves the page), HTTP
-   authentication (refused), pointer lock, cursor images (names only), touch,
+6. **Not supported**: context menus, pointer lock, cursor images (names only), touch,
    accessibility, screenshots. `TextInputState::multiline` is always `false`
    (WebKit's input-method state doesn't say).
 7. **Wakeups per frame**: 4.0 loop wakeups and 2.1 GLib dispatches per animated frame on DMA-BUF,

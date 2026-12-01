@@ -27,6 +27,7 @@ use sighurt_api::ids::{DocumentGeneration, NavigationId, RequestId, SeatId, View
 use sighurt_api::input::{
     ButtonState, InputEvent, InputKind, Modifiers, PointerButton, PointerEvent,
 };
+use sighurt_api::prompt::{Answer, Question, Secret};
 use sighurt_api::services::{DownloadSource, Permission, Service, ServiceError, ServiceReply};
 use sighurt_engine_wpe::{Transport, WpeConfig, WpeRuntime};
 use sighurt_wayland::PresentMode;
@@ -909,6 +910,119 @@ fn wpe_views_navigate_present_ask_and_fail_distinctly() {
         assert_eq!(service, Service::Permission(Permission::Geolocation));
         assert_eq!(document, commit(&d.state, a).unwrap().2);
     }
+    // Questions are the browser's too: a dialog, an option menu and HTTP authentication are
+    // each held until answered, once, and a refusal is WebKit's own "no".
+    let ask = |s: &State, what: fn(&Question) -> bool| {
+        asked(s, a, |_| true)
+            .into_iter()
+            .filter(|(service, _)| matches!(service, Service::Ask(q) if what(q)))
+            .count()
+    };
+    for (path, answer, title) in [
+        ("/confirm", Answer::Yes, "confirm true"),
+        ("/confirm", Answer::No, "confirm false"),
+        ("/prompt", Answer::Text("Ada".into()), "prompt Ada"),
+        ("/alert", Answer::Yes, "alerted"),
+    ] {
+        d.state.answers.push_back(Ok(ServiceReply::Answer(answer)));
+        let nav = d.state.navigate(a, &url(path));
+        assert!(d.run_until(WAIT, |s| committed(s, a, nav)));
+        assert!(
+            d.run_until(WAIT, |s| titled(s, a, title)),
+            "{path}: {:?}",
+            d.state.title(a)
+        );
+    }
+    d.state.answers.push_back(Err(ServiceError::Cancelled));
+    let nav = d.state.navigate(a, &url("/prompt"));
+    assert!(d.run_until(WAIT, |s| committed(s, a, nav)));
+    assert!(
+        d.run_until(WAIT, |s| titled(s, a, "prompt null")),
+        "a cancelled prompt is null: {:?}",
+        d.state.title(a)
+    );
+    assert_eq!(
+        ask(
+            &d.state,
+            |q| matches!(q, Question::Confirm { message } if message == "Sure?")
+        ),
+        2
+    );
+    assert_eq!(
+        ask(
+            &d.state,
+            |q| matches!(q, Question::Text { message, default } if message == "Name?" && default == "dflt")
+        ),
+        2
+    );
+    assert_eq!(
+        ask(
+            &d.state,
+            |q| matches!(q, Question::Alert { message } if message == "hi")
+        ),
+        1
+    );
+
+    // A <select>: its options, the group named on those inside it, and the chosen one reaches
+    // the page.
+    d.state
+        .answers
+        .push_back(Ok(ServiceReply::Answer(Answer::Choice(1))));
+    let nav = d.state.navigate(a, &url("/select"));
+    assert!(d.run_until(WAIT, |s| committed(s, a, nav) && titled(s, a, "select a")));
+    d.run_for(Duration::from_millis(300));
+    click(&mut d.state, a, 20.0, 80.0);
+    assert!(
+        d.run_until(WAIT, |s| titled(s, a, "select b")),
+        "the chosen option reaches the page: {:?}",
+        d.state.title(a)
+    );
+    let selects = asked(&d.state, a, |s| {
+        matches!(s, Service::Ask(Question::Select { .. }))
+    });
+    let Some((Service::Ask(Question::Select { options, selected }), _)) = selects.last() else {
+        panic!("the select was asked: {selects:?}");
+    };
+    println!("select: {options:?} selected {selected:?}");
+    let labels: Vec<_> = options
+        .iter()
+        .map(|o| (o.label.as_str(), o.group.as_deref()))
+        .collect();
+    assert_eq!(
+        labels,
+        [("A", None), ("B", Some("Group")), ("C", Some("Group"))]
+    );
+    assert_eq!(*selected, Some(0));
+
+    // HTTP authentication: refused (the load is cancelled), then answered with the credentials the user gave.
+    d.state.answers.push_back(Err(ServiceError::Cancelled));
+    let nav = d.state.navigate(a, &url("/auth"));
+    assert!(
+        d.run_until(WAIT, |s| failed(s, a, nav).is_some()),
+        "a refused authentication ends the load"
+    );
+    assert_eq!(failed(&d.state, a, nav), Some(NavigationError::Cancelled));
+    d.state
+        .answers
+        .push_back(Ok(ServiceReply::Answer(Answer::Credentials {
+            user: "user".into(),
+            password: Secret::new("secret".into()),
+        })));
+    let nav = d.state.navigate(a, &url("/auth"));
+    assert!(
+        d.run_until(WAIT, |s| committed(s, a, nav) && titled(s, a, "auth ok")),
+        "{:?}",
+        d.state.title(a)
+    );
+    let credentials = asked(&d.state, a, |s| {
+        matches!(s, Service::Ask(Question::Credentials { .. }))
+    });
+    assert!(
+        matches!(credentials.last(), Some((Service::Ask(Question::Credentials { host, realm, proxy: false }), _))
+            if host == "127.0.0.1" && realm.as_deref() == Some("sig test")),
+        "{credentials:?}"
+    );
+
     // Camera and microphone requests map the same way, but WebKit asks only when a device
     // exists, and the test machines' sandboxed web process sees none.
     d.state.grant = false;
