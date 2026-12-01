@@ -79,13 +79,14 @@ pub fn descriptors() -> Vec<Descriptor> {
             name: "demo",
             web: false,
             // `sighurt_engine_demo::CAPABILITIES`: content as structure, find in page, cookies
-            // and storage in memory, and element fullscreen. Repeated here so this crate does
+            // and storage in memory, element fullscreen and link hints. Repeated here so this crate does
             // not depend on the demo engine: that crate names the host's target types.
             // `Registry::start` warns if a runtime reports otherwise.
             capabilities: EngineCapabilities {
                 semantics: true,
                 find_in_page: true,
                 fullscreen: true,
+                hints: true,
                 copy: true,
                 paste: true,
                 reload_bypass_cache: true,

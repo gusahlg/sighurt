@@ -379,6 +379,8 @@ pub struct Page<T: WpeTarget> {
     pub(crate) epoch: LayoutEpoch,
     /// The buffer size of [`epoch`](Self::epoch).
     pub(crate) buffer: BufferSize,
+    /// The logical size of [`epoch`](Self::epoch): what link hints' rectangles are scaled to.
+    pub(crate) logical: sighurt_api::geometry::LogicalSize,
     /// Wayland surface and shared-memory buffers. None when the target has no display.
     pub(crate) slot: Option<WaylandSlot>,
     /// Dropped after WebKit's objects and, on Wayland, after `slot`.

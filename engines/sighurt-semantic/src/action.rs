@@ -108,6 +108,35 @@ pub fn action_script(action: &SemanticAction) -> String {
     assemble(action.node(), body)
 }
 
+/// Why an action script refused, as one fixed word, from the script's result.
+///
+/// `None` when the result is `{"ok":true}`. Otherwise one of `"missing"`, `"detached"`,
+/// `"disabled"`, `"readonly"`, `"kind"`, `"range"` or `"threw"`: the script's own `why` when it
+/// is one of these, and `"threw"` for anything else, a result that is not the script's JSON, or
+/// an evaluation error (`Err`). The word is fixed, never page text.
+pub fn action_refusal(result: &Result<String, String>) -> Option<&'static str> {
+    let Ok(text) = result else {
+        return Some("threw");
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Some("threw");
+    };
+    if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        return None;
+    }
+    Some(
+        match value.get("why").and_then(|v| v.as_str()).unwrap_or("") {
+            "missing" => "missing",
+            "detached" => "detached",
+            "disabled" => "disabled",
+            "readonly" => "readonly",
+            "kind" => "kind",
+            "range" => "range",
+            _ => "threw",
+        },
+    )
+}
+
 fn set_value(node: NodeId, value: &str) -> String {
     // The literal is already a JavaScript expression. It is inserted into the body before the
     // body is inserted into the template, so a value that happens to contain a template token

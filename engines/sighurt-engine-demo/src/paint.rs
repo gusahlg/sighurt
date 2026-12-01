@@ -13,7 +13,7 @@ use std::time::Duration;
 use sighurt_api::geometry::{BufferPoint, Metrics, SurfacePoint};
 use sighurt_api::present::Frame;
 
-use crate::Page;
+use crate::{many_rect, Page, HINTS_PAGE, MANY_COUNT};
 
 /// What one frame shows.
 pub(crate) struct Scene {
@@ -101,6 +101,8 @@ pub(crate) fn paint(frame: Frame<'_>, scene: &Scene, metrics: Metrics) {
         (_, true) => stripes(&mut canvas, rgb(0x450a0a), rgb(0x7f1d1d)),
         (Page::Pattern, false) => bands(&mut canvas, &PATTERN),
         (Page::Slow, false) => bands(&mut canvas, &SLOW),
+        (Page::Hints, false) => hints(&mut canvas),
+        (Page::HintsMany, false) => hints_many(&mut canvas),
         (Page::Crash | Page::OpenSig | Page::CopyImage, false) => {
             stripes(&mut canvas, rgb(0x1c1917), rgb(0x292524))
         }
@@ -214,4 +216,40 @@ fn resize(canvas: &mut Canvas<'_>, pointer: Option<BufferPoint>) {
             canvas.rect((0, w), (y, y + 1), CROSSHAIR);
         }
     }
+}
+
+/// A flat dark ground with each of [`HINTS_PAGE`]'s items as a flat rectangle of its colour,
+/// at its fixed logical place.
+fn hints(canvas: &mut Canvas<'_>) {
+    let ground = rgb(0x18181b).repeat(canvas.width);
+    canvas.rows(0, canvas.height, &ground);
+    for item in HINTS_PAGE {
+        let r = item.rect;
+        fill(canvas, r, rgb(item.colour));
+    }
+}
+
+/// A flat dark ground with [`MANY_COUNT`] small links in two alternating colours.
+fn hints_many(canvas: &mut Canvas<'_>) {
+    let ground = rgb(0x18181b).repeat(canvas.width);
+    canvas.rows(0, canvas.height, &ground);
+    for n in 0..MANY_COUNT {
+        let colour = if n % 2 == 0 {
+            rgb(0x38bdf8)
+        } else {
+            rgb(0xf472b6)
+        };
+        fill(canvas, many_rect(n), colour);
+    }
+}
+
+/// Fills `r`, in logical pixels from the top-left of the page, with `color`.
+fn fill(canvas: &mut Canvas<'_>, r: sighurt_api::geometry::SurfaceRect, color: [u8; 4]) {
+    let (x, y) = (f64::from(r.x), f64::from(r.y));
+    let (x1, y1) = (x + f64::from(r.width), y + f64::from(r.height));
+    canvas.rect(
+        (canvas.x(x), canvas.x(x1)),
+        (canvas.y(y), canvas.y(y1)),
+        color,
+    );
 }

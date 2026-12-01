@@ -59,6 +59,22 @@ impl Pen {
         };
     }
 
+    /// Starts from transparent black instead: what is drawn is blended over nothing, and what is
+    /// not drawn stays transparent. For the host's own overlays only, which only the CPU backend
+    /// renders (as premultiplied ARGB8888 into shared memory): chrome surfaces are opaque, and
+    /// the native backends' swapchains are too. What was drawn before is gone.
+    pub fn clear_transparent(&mut self) {
+        self.scene = Scene {
+            clear: Rgba {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
+            ..Scene::default()
+        };
+    }
+
     /// Fills `rect` (`[x, y, width, height]`), its edges snapped to the buffer's pixels.
     pub fn fill(&mut self, rect: [f32; 4], color: Rgba) {
         let rect = rect.into();
@@ -187,6 +203,16 @@ mod tests {
         let scene = pen.finish();
         assert_eq!(scene.clear, Rgba::rgb(0x112233));
         assert_eq!(scene.items.len(), 1);
+    }
+
+    #[test]
+    fn a_transparent_clear_stays_transparent_and_starts_over() {
+        let mut pen = Pen::new(WindowRect::default());
+        pen.fill([0.0, 0.0, 4.0, 4.0], Rgba::rgb(0xff0000));
+        pen.clear_transparent();
+        let scene = pen.finish();
+        assert_eq!(scene.clear.a, 0);
+        assert!(scene.items.is_empty());
     }
 
     #[test]

@@ -33,7 +33,9 @@ use crate::text::FontSystemId;
 /// The drawing of one surface for one frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
-    /// What the frame starts from, opaque. Every frame clears: a buffer may hold an older one.
+    /// What the frame starts from: opaque, except for a host overlay's
+    /// [`Pen::clear_transparent`](crate::Pen::clear_transparent), which only the CPU backend renders.
+    /// Every frame clears: a buffer may hold an older one.
     pub clear: Rgba,
     /// What is drawn over it, in order.
     pub items: Vec<Item>,

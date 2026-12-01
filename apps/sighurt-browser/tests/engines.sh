@@ -100,6 +100,13 @@
 #           hides); Escape (unbound: the core's own) leaves both and the page sees it; a click
 #           enters again; tab.next leaves; f11 during it leaves both; a page asking at load is
 #           refused; in WPE, the window losing the keyboard (another workspace) leaves it
+#   hints   link hints in Servo and in WPE (f, F and y l bound in [keys]): f shows the hint
+#           overlay with labels over the page (pixels), a follows the first link; F and s open
+#           the second in a new tab; y l and d copy the third's address and follow nothing; f
+#           and the field's label focus the field, and typing reaches it; Escape ends hint mode;
+#           the link in a same-origin frame is labelled and followed in the frame; on a page
+#           its script scrolled, the first label is the visible link's; 2 000 links are labelled
+#           with a notice that the answer was cut
 #   actions  the browser actions, in Servo and in WPE: :page.copy puts the page's selection on the
 #           clipboard (read back with wl-paste) while a page's own writeText from a timer does
 #           not; :page.scroll down half, down 3, right, bottom and top move the page by the
@@ -124,7 +131,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: engines.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo crash wasm cross settings links wpe showcase labels switch find fullscreen paste choose actions downloads)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo crash wasm cross settings links wpe showcase labels switch find fullscreen paste choose actions downloads hints)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (the demo engine's tests build it with other
   # features); this link keeps the binary these runs use. It is made under the same hold of the
@@ -1931,6 +1938,135 @@ switch)
   key -M ctrl q -m ctrl
   wait_sig; code=$?
   check "ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
+  ;;
+
+hints)
+  lh=http://localhost:$(cat "$out/port")
+  sed -i 's/^"ctrl-q" = "browser.quit"$/&\n"f" = "page.hint"\n"F" = "page.hint tab"\n"y l" = "page.hint copy"/' \
+    "$out/config/sighurt/config.toml"
+  cat >> "$out/config/sighurt/config.toml" <<CONF
+[routing.wpe]
+hosts = ["localhost"]
+CONF
+  hints_up="any(x['role']=='hints' for x in t)"
+  # got PATH: the page's target received PATH (the server logged GET PATH) within 10 s.
+  got() {
+    local i
+    for ((i = 0; i < 40; i++)); do
+      grep -q " GET $1\$" "$out/server.log" && break
+      sleep 0.25
+    done
+    answer "$(grep -q " GET $1\$" "$out/server.log"; echo $?)" "GET $1: $(served "$1") request(s)"
+  }
+  # labels NAME: the label colour's pixels in the page area of a screenshot NAME.
+  labels() {
+    grim -t ppm "$out/$1.ppm"
+    python3 "$probe" png "$out/$1.ppm" "$out/$1.png"
+    python3 "$probe" count "$out/$1.ppm" 0 "$chrome_h" 1280 800 255 215 110
+  }
+  # hints_in ENGINE URL-BASE: the checks in a sig whose tab 1 opens URL-BASE/hints.html in ENGINE.
+  hints_in() {
+    local engine=$1 b=$2 n
+    step "$engine: hints.html"
+    start_sig "$b/hints.html"
+    check "$engine: the page opens in its engine" "$(sess 30 "url(1)=='$b/hints.html' and seg(1)['engine']=='$engine', (seg(1)['engine'], url(1))")"
+    check "$engine: its view is shown" "$(shows_tab 1 "$engine")"
+    check "$engine: the frame has loaded" "$(got /hints-frame.html)"
+    n=$(labels "$engine-01-plain")
+    check "$engine: no label colour before hint mode" "$(answer "$([[ $n == 0 ]]; echo $?)" "$n pixels")"
+
+    step "$engine: f, a: the first link is followed"
+    key f
+    check "$engine: f shows the hint overlay" "$(dg 10 "$hints_up, [x['role'] for x in t]")"
+    sleep 0.5
+    n=$(labels "$engine-02-labels")
+    check "$engine: labels are drawn over the page (see $engine-02-labels.png)" "$(answer "$([[ $n -ge 200 ]]; echo $?)" "$n label pixels")"
+    key a
+    check "$engine: a follows the first link" "$(got /hinted/followed)"
+    check "$engine: and hint mode ends" "$(dg 5 "not ($hints_up), [x['role'] for x in t]")"
+    check "$engine: in the same tab" "$(sess 10 "url(1)=='$b/hinted/followed' and len(s['tabs'])==1, (url(1), len(s['tabs']))")"
+
+    step "$engine: F, s: the second link in a new tab"
+    open "$b/hints.html"
+    check "$engine: hints.html again" "$(sess 30 "url(1)=='$b/hints.html', url(1)")"
+    sleep 1
+    key -M shift f -m shift
+    check "$engine: F shows the hint overlay" "$(dg 10 "$hints_up, [x['role'] for x in t]")"
+    key s
+    check "$engine: s opens the second link in a new tab, selected" \
+      "$(sess 30 "len(s['tabs'])==2 and url(2)=='$b/hinted/tab', (len(s['tabs']), url(2) if len(s['tabs']) > 1 else None)")"
+    check "$engine: the new tab is shown" "$(shows_tab 2)"
+    check "$engine: the first tab still shows hints.html" "$(sess 5 "url(1)=='$b/hints.html', url(1)")"
+    key -M ctrl w -m ctrl
+    check "$engine: back on the first tab" "$(shows_tab 1 "$engine")"
+
+    step "$engine: y l, d: the third link's address is copied"
+    wl-copy sentinel
+    sleep 0.3
+    key y
+    key l
+    check "$engine: y l shows the hint overlay" "$(dg 10 "$hints_up, [x['role'] for x in t]")"
+    key d
+    sleep 0.7
+    clip=$(timeout 3 wl-paste --no-newline 2>&1)
+    check "$engine: the clipboard holds the third link's address" "$(answer "$([[ $clip == "$b/hinted/copied" ]]; echo $?)" "clipboard: $clip")"
+    check "$engine: nothing was followed" "$(answer "$([[ $(served /hinted/copied) == 0 ]]; echo $?)" "$(served /hinted/copied) request(s)")"
+    check "$engine: a notice says so and hint mode ends" "$(dg 5 "d['status']=='notice' and not ($hints_up), (d['status'], $hints_up)")"
+
+    step "$engine: f, f: the field is focused, and typing reaches it"
+    key f
+    check "$engine: f shows the hint overlay" "$(dg 10 "$hints_up, [x['role'] for x in t]")"
+    key f
+    check "$engine: the field's label focuses it" "$(got /hinted/focused)"
+    check "$engine: hint mode ends" "$(dg 5 "not ($hints_up), [x['role'] for x in t]")"
+    key abc
+    check "$engine: what is typed next goes into the field" "$(got /hinted/typed/abc)"
+
+    step "$engine: f, Escape; f, g: the link in the same-origin frame"
+    open "$b/hints.html"
+    check "$engine: hints.html again" "$(sess 30 "url(1)=='$b/hints.html', url(1)")"
+    sleep 1
+    key f
+    check "$engine: f shows the hint overlay" "$(dg 10 "$hints_up, [x['role'] for x in t]")"
+    key -k Escape
+    check "$engine: Escape ends hint mode" "$(dg 5 "not ($hints_up), [x['role'] for x in t]")"
+    key f
+    check "$engine: f again" "$(dg 10 "$hints_up, [x['role'] for x in t]")"
+    key g
+    check "$engine: g follows the link inside the frame" "$(got /hinted/framed)"
+    check "$engine: which navigates the frame, not the tab" "$(sess 5 "url(1)=='$b/hints.html', url(1)")"
+    check "$engine: Escape followed nothing" "$(answer "$([[ $(served /hinted/followed) == 1 ]]; echo $?)" "$(served /hinted/followed) request(s) of the first link")"
+
+    step "$engine: a page scrolled by its script"
+    open "$b/hints-scrolled.html"
+    check "$engine: hints-scrolled.html" "$(sess 30 "url(1)=='$b/hints-scrolled.html', url(1)")"
+    sleep 1.5
+    key f
+    check "$engine: f shows the hint overlay" "$(dg 10 "$hints_up, [x['role'] for x in t]")"
+    key a
+    check "$engine: the first label is the visible link's, far down" "$(got /hinted/bottom)"
+    check "$engine: the link above the viewport got no label" "$(answer "$([[ $(served /hinted/top) == 0 ]]; echo $?)" "$(served /hinted/top) request(s)")"
+
+    step "$engine: 2 000 links"
+    open "$b/hints-many.html"
+    check "$engine: hints-many.html" "$(sess 30 "url(1)=='$b/hints-many.html', url(1)")"
+    sleep 2
+    key f
+    check "$engine: f labels them and a notice says the answer was cut" \
+      "$(dg 15 "$hints_up and d['status']=='notice', (d['status'], $hints_up)")"
+    shot "$engine-03-many" 0.5
+    key -k Escape
+    check "$engine: Escape ends it" "$(dg 5 "not ($hints_up), [x['role'] for x in t]")"
+    check "$engine: nothing was followed" "$(answer "$([[ $(grep -c ' GET /hinted/many/' "$out/server.log") == 0 ]]; echo $?)" "requests of the links")"
+
+    key -M ctrl q -m ctrl
+    wait_sig; code=$?
+    check "$engine: ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
+    rm -f "$session"
+    : > "$out/server.log"
+  }
+  hints_in servo "$base"
+  hints_in wpe "$lh"
   ;;
 esac
 finish

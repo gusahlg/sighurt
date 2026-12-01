@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>hints many</title>
+<!-- Link hints (engines.sh hints): 2 000 links, all on the first screen in tiny type, so the
+     answer is cut at 500. -->
+<body style="font: 6px sans-serif; margin: 4px; background: #fff; line-height: 7px">
+<script>
+for (let i = 0; i < 2000; i++) {
+  const a = document.createElement('a');
+  a.href = '/hinted/many/' + i;
+  a.textContent = i + ' ';
+  document.body.appendChild(a);
+}
+</script>
+</body>

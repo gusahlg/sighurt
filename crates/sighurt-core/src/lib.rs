@@ -35,6 +35,7 @@ pub mod commands;
 pub mod config;
 pub mod fullscreen;
 pub mod guard;
+pub mod hints;
 pub mod interface;
 pub mod keys;
 mod labels;

@@ -185,6 +185,7 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     semantics: true,
     site_data: sighurt_api::engine::SiteDataKinds::NONE,
     fullscreen: true,
+    hints: true,
     copy: true,
     paste: true,
     // Servo 0.7's reload (`WebView::reload`, the constellation's and the script thread's
@@ -1322,12 +1323,49 @@ impl<T: ServoTarget> ServoRuntime<T> {
             let mut deliver = None;
             let mut extract_again = false;
             match tag {
-                Tag::Action(document) => {
-                    if current == Some(document) && on && !crashed {
-                        if result.is_err() {
-                            log::debug!("semantic action failed");
+                Tag::Action(document, node) => {
+                    if current == Some(document) && !crashed {
+                        if let Some(why) = sighurt_semantic::action_refusal(&result) {
+                            log::debug!("semantic action refused: {why}");
+                            push(
+                                &mut self.events,
+                                EngineEvent::SemanticRefused {
+                                    view: id,
+                                    document,
+                                    node,
+                                    why,
+                                },
+                            );
                         }
+                    }
+                    if current == Some(document) && on && !crashed {
                         extract_again = true;
+                    }
+                }
+                Tag::Hints { document, request } => {
+                    // The answer always comes for the current document, empty when the script
+                    // failed: the core then says there is nothing to click.
+                    if current == Some(document) && !crashed {
+                        let size = view.metrics.rect().size();
+                        let targets = result
+                            .map_err(|message| contained(&message, 160))
+                            .and_then(|json| {
+                                sighurt_semantic::parse_hints(&json, size)
+                                    .map_err(|error| error.to_string())
+                            })
+                            .unwrap_or_else(|why| {
+                                log::debug!("link hints failed: {why}");
+                                sighurt_api::hints::HintTargets::default()
+                            });
+                        push(
+                            &mut self.events,
+                            EngineEvent::HintTargets {
+                                view: id,
+                                document,
+                                request,
+                                targets,
+                            },
+                        );
                     }
                 }
                 Tag::Extract { document, token } => {
@@ -1788,10 +1826,11 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                         let script = sighurt_semantic::action_script(&action);
                         let delegate = Rc::clone(&delegate);
                         let webview_id = webview.id();
+                        let node = action.node();
                         webview.evaluate_javascript(&script, move |result| {
                             delegate.script_finished(
                                 webview_id,
-                                Tag::Action(document),
+                                Tag::Action(document, node),
                                 js_outcome(result),
                             );
                         });
@@ -1799,6 +1838,26 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                 }
             }
             EngineCommand::Find(_) => return Err(EngineError::Unsupported("find in page")),
+            EngineCommand::Hints { request, document } => {
+                // A request for another document is dropped: the core has ended its hint mode.
+                // The script runs in the main world, where the extraction keeps its node ids.
+                if view.document() == Some(document) {
+                    if let Some(webview) = view.webview.as_ref() {
+                        let delegate = Rc::clone(&delegate);
+                        let webview_id = webview.id();
+                        webview.evaluate_javascript(
+                            sighurt_semantic::HINTS.as_str(),
+                            move |result| {
+                                delegate.script_finished(
+                                    webview_id,
+                                    Tag::Hints { document, request },
+                                    js_outcome(result),
+                                );
+                            },
+                        );
+                    }
+                }
+            }
             // Servo's own copy: the page's `copy` event, then the selection through the
             // clipboard delegate (`Note::ClipboardWrite`), a request like any of the page's.
             EngineCommand::Copy => {
