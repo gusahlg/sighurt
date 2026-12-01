@@ -125,6 +125,12 @@ url = "2"
 opt-level = 3
 debug = false
 
+# Release builds are optimized across crates. Measured on louise-pc on 1 December 2026
+# (bench/results/R4-PERF.md): real pages load about 5 % sooner and Servo's busy pages use 1 to
+# 3 % less CPU, and the link of a sig with Servo still fits tools/cargo's 9 G cap.
+[profile.release]
+lto = "thin"
+
 # The terminal frontend encodes every page frame (sixel, kitty) on the CPU: unoptimized, a
 # sixel frame takes 8 to 9 times as long (research of 6 November 2026).
 [profile.dev.package.sighurt-tui]
