@@ -547,6 +547,7 @@ command, typed into the address line) all run them.
 | `page.reload`, `page.stop`, `page.back`, `page.forward` | the page's own |
 | `page.reload hard` | reload the page and what it loads past the engine's cache (WPE WebKit, CEF and the demo engine; Servo 0.7 has no way to, so it reloads normally and says so) |
 | `page.copy` | copy what is selected in the page shown, as the engine's own copy (and the page's `copy` event) does, in any mode; an engine that can't (Wasm, Ladybird, NetSurf) says so |
+| `page.paste` | paste the clipboard (text, a picture or copied files) where the page's focus is, as the engine's own paste key does, in any mode; an engine that can't (Wasm, Ladybird, NetSurf) says so ("Copy and paste") |
 | `page.scroll up\|down\|left\|right [n\|half\|page]`, `page.scroll top\|bottom` | scroll the page shown by `n` lines (1 if none; a line is a third of a wheel notch, a row in the terminal's text mode), half a page or a page, at the pointer if it is over the page and else at its centre, or to its top or bottom (Home and End) |
 | `page.open-clipboard`, `tab.open-clipboard` | open the clipboard's text (at most 8 KiB, control characters as spaces, trimmed) as `page.open` and `tab.new <text>` would: an address, or a search; no text is a notice |
 | `page.zoom-in`, `page.zoom-out`, `page.zoom-reset` | page zoom |
@@ -681,6 +682,7 @@ the keys marked "from the address line too" run their commands.
 | `y t` | copy its title |
 | `y f` | copy the link the pointer is over (in the terminal's text mode, the link the focus is on) |
 | `y s`, and in the window `ctrl-c` | `page.copy`: copy what is selected in the page |
+| in the window `ctrl-v` | `page.paste`: paste the clipboard into the page (text, a picture or copied files) |
 | `ctrl-s` | `page.save`: save the page shown into the download folder (NORMAL only: in INSERT a web application's own Ctrl+S gets the key) |
 | `c o` | close every tab but the one shown |
 | terminal only: `ctrl-c` | `browser.quit` (only while the page has the keyboard) |
@@ -820,28 +822,39 @@ keeps its rows.
 
 ### Copy and paste
 
-In INSERT mode pages copy and paste with their own keys (Ctrl+C and Ctrl+V in the window: INSERT
-gives the page every key, so they reach Servo and WPE WebKit, which use the browser's
-clipboard). In NORMAL the page gets no key: `page.copy` (`y s`, and `ctrl-c` in the window)
-copies what is selected in the page there, through the engine's own copy, and `p` and `P`
-(`page.open-clipboard`, `tab.open-clipboard`) open the clipboard's text as an address or a
-search; pasting into a page's field is INSERT's. The address line has Ctrl+A, Ctrl+C, Ctrl+X
-and Ctrl+V. In the terminal, copies go through OSC 52 to the terminal's clipboard, and pastes
+Copying and pasting are commands, so they work in every mode:
+
+| What | NORMAL | INSERT | Notes |
+|---|---|---|---|
+| Copy what is selected in the page (text and HTML) | `page.copy`: `y s`, and in the window `ctrl-c` | the page's own Ctrl+C | the engine's own copy, so the page's `copy` event runs; Wasm, Ladybird and NetSurf pages can't |
+| Paste text, a picture or copied files into the page's focus | `page.paste`: in the window `ctrl-v` (or `:page.paste`) | the page's own paste key (Ctrl+V; also Shift+Insert in WPE WebKit) | the engine's own paste, the same pipeline as its key: Servo, WPE WebKit and CEF (CEF pastes text only); the terminal delivers its own pastes (bracketed paste) |
+| A site's "copy image" button (`navigator.clipboard.write` of an `image/png`) | the click works as in any mode | same | WPE WebKit only: one PNG, kept only if the bytes are a PNG, at most 16 MiB, and only after a click or key press in the page; Servo 0.7 has no `navigator.clipboard.write` at all, so there it is text only (`writeText`) |
+| The address line | Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V | | while the line has the keyboard |
+| Open the clipboard's text as an address or a search | `p` (`page.open-clipboard`), `P` (`tab.open-clipboard`) | | not a paste into the page |
+| Copy text from a binding or the command line | `clipboard.copy <text>` | | `y y`, `y t`, `y f` are bindings of it |
+| The terminal | `page.paste` is not bound (the terminal pastes by itself) | | copies go through OSC 52; a copied picture goes through `wl-copy` when a Wayland session is present, else the text is kept and a notice says the picture was not copied; in text mode the page gets no key, so a paste is text |
+
+`page.paste` asks the engine of the page shown to do what its own paste key does, wherever the
+page's focus is; it moves no focus and changes no mode, though in NORMAL the page gets no key and
+no text. The command stands in for the key press the paste rule below requires, and for nothing
+else. An engine that can't paste (Wasm, Ladybird, NetSurf), a page the chrome draws, an internal
+page and a failed page get a notice and nothing more.
+
+In the terminal, copies go through OSC 52 to the terminal's clipboard, and pastes
 arrive through the terminal's own paste key (bracketed paste) or, where the terminal answers
-OSC 52 reads, from its clipboard. `clipboard.copy <text>` copies text from a binding or the
-command line.
+OSC 52 reads, from its clipboard.
 kitty asks before it answers such a read (its `clipboard_control` default is `read-clipboard-ask`), so
 in kitty a text paste shows kitty's own prompt until you allow it or set `read-clipboard`; pictures
 and files, which `sig` reads with `wl-paste`, do not ask.
 
-The same paste key pastes pictures and files into Servo and WPE WebKit pages (Ctrl+V in both,
-and Shift+Insert in WPE WebKit): with a picture on the clipboard (a screenshot tool's
+The paste (the engine's own paste key, or `page.paste`) puts pictures and files into Servo and
+WPE WebKit pages: with a picture on the clipboard (a screenshot tool's
 `image/png`, or JPEG, WebP or GIF) or copied files (a file manager's `text/uri-list`), the page
 gets a `paste` event whose `clipboardData.files` holds them, as chat sites and editors that take
 pasted images expect. One paste carries files or text, never both: copied files first, then a
 picture, then text. It needs the page in front with the keyboard, in a focused window, and the
-paste key pressed in it within the last 2 seconds; a page's own clipboard read never gets a
-file, and `sig` says when files were pasted (`Pasted image.png (212 KiB) into chatgpt.com`).
+paste key pressed in it (or `page.paste` run) within the last 2 seconds; a page's own clipboard
+read never gets a file, and `sig` says when files were pasted (`Pasted image.png (212 KiB) into chatgpt.com`).
 Known limits:
 
 - The event is a script's (`isTrusted` is false), dispatched at the focused element (through
@@ -858,7 +871,10 @@ Known limits:
 - The notice says what was seen: `(the page did not claim the paste)` when the page did not
   cancel the paste event (it may still have used the files), `was not pasted` when the page had
   changed, `may not have reached` when it did not answer within 10 seconds.
-- Pages write only text and HTML to the clipboard: a page's copy of anything else is dropped.
+- Pages write only text and HTML to the clipboard, and at most one `image/png` picture (see the
+  table): a page's copy of anything else, a second picture, bytes that are not a PNG, or file
+  names (`text/uri-list`) is dropped, so no page can plant what a later paste would read as
+  your own copy.
 
 ### Downloads and saving pages
 

@@ -186,6 +186,7 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     fullscreen: true,
     hints: true,
     copy: true,
+    paste: true,
     // Servo 0.7's reload (`WebView::reload`, the constellation's and the script thread's
     // `Reload`) has no cache mode: a hard reload is a normal one, and the core says so.
     reload_bypass_cache: false,
@@ -1783,23 +1784,8 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
             EngineCommand::Input(event) => {
                 // Servo's paste key starts the user's paste, which may carry files; what
                 // Servo's own paste then reads is held against it.
-                if view.paste.is_none() && crate::input::pastes(&event) {
-                    let service = Service::Paste {
-                        selection: Selection::Clipboard,
-                        limit: MAX_PASTE,
-                        files: true,
-                    };
-                    // The document the files may go to, as the request names it now.
-                    let expect = Expect::of(view.origin(), view.navigator.url());
-                    let asked = expect.and_then(|expect| {
-                        let (request, document) =
-                            ask(view, &mut self.events, service, Pending::Paste)?;
-                        Some(Paste::new(request, document, expect))
-                    });
-                    if let Some(paste) = asked {
-                        log::debug!("servo: the paste key asks for paste {:?}", paste.request);
-                        view.paste = Some(paste);
-                    }
+                if crate::input::pastes(&event) {
+                    start_paste(view, &mut self.events);
                 }
                 let events = view.translate(&event);
                 view.send(events);
@@ -1904,6 +1890,18 @@ impl<T: ServoTarget> EngineRuntime for ServoRuntime<T> {
                 if let Some(webview) = &view.webview {
                     webview.notify_input_event(servo::InputEvent::EditingAction(
                         servo::ClipboardAction::Copy,
+                    ));
+                }
+            }
+            // What Servo's paste key does: the user's paste starts as the key starts it, and
+            // Servo's own paste (the page's `paste` event, then `get_text`) is held against it.
+            EngineCommand::Paste => {
+                if view.webview.is_some() {
+                    start_paste(view, &mut self.events);
+                }
+                if let Some(webview) = &view.webview {
+                    webview.notify_input_event(servo::InputEvent::EditingAction(
+                        servo::ClipboardAction::Paste,
                     ));
                 }
             }
@@ -2356,6 +2354,29 @@ fn pump_status(remaining: usize, deadline: Option<Instant>) -> PumpStatus {
         (0, None) => PumpStatus::Idle,
         (0, deadline) => PumpStatus::Pending { deadline },
         _ => PumpStatus::Pending { deadline: None },
+    }
+}
+
+/// Starts the user's paste in `view` (its paste key's, or `page.paste`), unless one is in flight:
+/// asks the browser for `Service::Paste { files: true }` and holds Servo's own read against it.
+fn start_paste<T: ServoTarget>(view: &mut View<T>, events: &mut Events) {
+    if view.paste.is_some() {
+        return;
+    }
+    let service = Service::Paste {
+        selection: Selection::Clipboard,
+        limit: MAX_PASTE,
+        files: true,
+    };
+    // The document the files may go to, as the request names it now.
+    let expect = Expect::of(view.origin(), view.navigator.url());
+    let asked = expect.and_then(|expect| {
+        let (request, document) = ask(view, events, service, Pending::Paste)?;
+        Some(Paste::new(request, document, expect))
+    });
+    if let Some(paste) = asked {
+        log::debug!("servo: a paste starts as paste {:?}", paste.request);
+        view.paste = Some(paste);
     }
 }
 

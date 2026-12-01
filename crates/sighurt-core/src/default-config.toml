@@ -205,7 +205,8 @@ ctrl-wheel-down = "page.zoom-out"
 # address, y t its title, y f the link the pointer is over (in the terminal's text mode, the
 # link the focus is on), and c o closes the other tabs, highest number first: actions the
 # experience computes from what the browser shows. y s, and ctrl-c in the window, copy what is
-# selected in the page (page.copy). f labels what can be clicked in the visible page and
+# selected in the page (page.copy), and ctrl-v in the window pastes the clipboard into the page
+# (page.paste). f labels what can be clicked in the visible page and
 # follows the label typed, F opens a labelled link in a new tab, y l copies a labelled link's
 # address (page.hint, [hints] below). Other commands are typed after ":": tab.move 3,
 # tab.new <address>, page.scroll down 5.
@@ -305,7 +306,7 @@ ctrl-wheel-down = "page.zoom-out"
 # tab.close [n], tab.unload [n], tab.next, tab.previous, tab.select <n>, tab.last,
 # tab.open-clipboard, page.open <url>, page.open-in <engine> [url], page.switch-engine,
 # page.reload [hard], page.stop, page.back, page.forward, page.zoom-in, page.zoom-out,
-# page.zoom-reset, page.send-key <key>, page.copy, page.scroll up|down|left|right [n|half|page],
+# page.zoom-reset, page.send-key <key>, page.copy, page.paste, page.scroll up|down|left|right [n|half|page],
 # page.scroll top|bottom, page.open-clipboard,
 # page.find [text], page.find-next, page.find-previous, page.find-stop,
 # page.hint [follow|tab|copy], page.exit-fullscreen, clipboard.copy <text>, file.choose <path>, location.focus [text],
@@ -396,7 +397,10 @@ ctrl-wheel-down = "page.zoom-out"
 # when no amount is given; a line is a third of a wheel notch, and a row in the terminal's text
 # mode), half a page or a page, at the pointer if it is over the page and else at its centre;
 # top and bottom press home and end. page.copy copies what is selected in the page, in any mode,
-# as the engine's own copy does (an engine that can't says so). page.reload hard reloads past
+# as the engine's own copy does (an engine that can't says so). page.paste pastes the clipboard
+# where the page's focus is, in any mode, as the engine's own paste key does: text, a picture
+# or copied files (the command counts as the key press a paste of files needs, so only for the
+# page shown, with the keyboard, in a window that has it). page.reload hard reloads past
 # the engine's cache (Servo can't: it reloads normally and says so). page.open-clipboard and
 # tab.open-clipboard open the clipboard's text, at most 8 KiB, as page.open and tab.new would.
 # A link a page hands over whose scheme another program opens (mailto:, tel:, ...) goes to the

@@ -7,6 +7,18 @@
 //!   write the page's document asks for next is allowed once ([`View::copy`]), as a key press in
 //!   the page would allow it; a new document drops that. An engine without
 //!   [`EngineCapabilities::copy`](sighurt_api::engine::EngineCapabilities::copy) is a notice, and so is a page the chrome draws.
+//! - `page.paste` asks the engine of the page shown to paste the clipboard where the page's focus
+//!   is ([`EngineCommand::Paste`]), whatever the mode (the mode's `page_text` keeps typed text
+//!   from the page, not the user's own paste), and moves no focus and changes no mode. The command
+//!   stands in for the key press the paste rule requires and for nothing else: it stamps the
+//!   page's activation with the latest time an event carried ([`BrowserState::clock`]) as a key
+//!   delivered to that document would, so the paste carries files only when the page in the
+//!   front tab has the keyboard, the window has it and the request comes within
+//!   [`permissions::PASTE_KEYS`], and the activation is used up by it as a key's is. A page the
+//!   chrome draws, a view without a committed document, a failed one, an internal page (which
+//!   takes its pastes another way) and an engine without
+//!   [`EngineCapabilities::paste`](sighurt_api::engine::EngineCapabilities::paste) are a notice
+//!   and nothing else.
 //! - `page.scroll` scrolls the page shown while the page has the keyboard, as `page.send-key`
 //!   does. `top` and `bottom` press Home and End, which every engine and the terminal's text
 //!   view take as "to the start" and "to the end" of what scrolls. The rest is
@@ -97,6 +109,35 @@ impl BrowserState {
         fx.push(Effect::Engine {
             view: id,
             command: EngineCommand::Copy,
+        });
+    }
+
+    /// `page.paste`: the engine of the page shown pastes, with the command as the key press. See
+    /// the module documentation.
+    pub(crate) fn page_paste(&mut self, fx: &mut Fx) {
+        let nothing = "This page has nothing to paste into.";
+        let Some(id) = self.shown_view() else {
+            return self.action_notice(nothing, fx);
+        };
+        let v = &self.views[&id];
+        if v.document.is_none() || v.failure.is_some() {
+            return self.action_notice(nothing, fx);
+        }
+        if v.page.is_some() {
+            return self.action_notice("This page takes its pastes another way.", fx);
+        }
+        let engine = v.engine.clone();
+        if !self.capabilities(&engine).paste {
+            return self.action_notice(&format!("{engine} can't paste into the page."), fx);
+        }
+        let clock = self.clock;
+        let v = self.views.get_mut(&id).expect("shown");
+        if let Some(at) = clock {
+            v.key_activated(at);
+        }
+        fx.push(Effect::Engine {
+            view: id,
+            command: EngineCommand::Paste,
         });
     }
 

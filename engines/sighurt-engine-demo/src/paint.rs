@@ -103,7 +103,9 @@ pub(crate) fn paint(frame: Frame<'_>, scene: &Scene, metrics: Metrics) {
         (Page::Slow, false) => bands(&mut canvas, &SLOW),
         (Page::Hints, false) => hints(&mut canvas),
         (Page::HintsMany, false) => hints_many(&mut canvas),
-        (Page::Crash | Page::OpenSig, false) => stripes(&mut canvas, rgb(0x1c1917), rgb(0x292524)),
+        (Page::Crash | Page::OpenSig | Page::CopyImage, false) => {
+            stripes(&mut canvas, rgb(0x1c1917), rgb(0x292524))
+        }
         (Page::Fullscreen | Page::FullscreenUnasked, false) => {
             stripes(&mut canvas, rgb(0x172554), rgb(0x1e3a8a))
         }

@@ -67,6 +67,7 @@ Gui	NORMAL	alt-8	tab.select 8	also in the address line
 Gui	NORMAL	alt-9	tab.select 9	also in the address line
 Gui	NORMAL	ctrl-c	page.copy	in the page
 Gui	NORMAL	y s	page.copy	in the page
+Gui	NORMAL	ctrl-v	page.paste	in the page
 Gui	NORMAL	ctrl-s	page.save	in the page
 Gui	NORMAL	escape	INSERT mode (or leave a page's fullscreen)	in the page
 Gui	NORMAL	y y	copy the page's address	in the page

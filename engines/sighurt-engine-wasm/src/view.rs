@@ -443,6 +443,7 @@ impl View {
             EngineCommand::Hints { .. } => return Err(EngineError::Unsupported("link hints")),
             EngineCommand::ExitFullscreen => return Err(EngineError::Unsupported("fullscreen")),
             EngineCommand::Copy => return Err(EngineError::Unsupported("copying the selection")),
+            EngineCommand::Paste => return Err(EngineError::Unsupported("pasting")),
         }
         Ok(())
     }

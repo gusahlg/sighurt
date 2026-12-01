@@ -52,6 +52,7 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     fullscreen: false,
     hints: false,
     copy: false,
+    paste: false,
     reload_bypass_cache: false,
 };
 
@@ -1306,6 +1307,7 @@ impl<T: CpuTarget> EngineRuntime for LadybirdRuntime<T> {
             EngineCommand::Hints { .. } => return Err(EngineError::Unsupported("link hints")),
             EngineCommand::ExitFullscreen => return Err(EngineError::Unsupported("fullscreen")),
             EngineCommand::Copy => return Err(EngineError::Unsupported("copying the selection")),
+            EngineCommand::Paste => return Err(EngineError::Unsupported("pasting")),
         }
         Ok(())
     }

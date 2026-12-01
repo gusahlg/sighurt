@@ -242,6 +242,9 @@ pub struct Services {
     stopping: Vec<JoinHandle<()>>,
     /// The clipboard program a paste asks when the frontend can't tell what is offered.
     pub(crate) program: Box<dyn Fn() -> Option<PathBuf>>,
+    /// The program that puts a picture on the system clipboard for a frontend that writes text
+    /// only (`wl-copy`).
+    pub(crate) copy_program: Box<dyn Fn() -> Option<PathBuf>>,
 }
 
 impl Services {
@@ -263,6 +266,9 @@ impl Services {
             found: mpsc::channel(),
             stopping: Vec::new(),
             program: Box::new(|| paste::program(&std::env::vars_os().collect::<Vec<_>>())),
+            copy_program: Box::new(|| {
+                paste::copy_program(&std::env::vars_os().collect::<Vec<_>>())
+            }),
         }
     }
 
@@ -335,11 +341,21 @@ impl Services {
                 self.pastes.insert(request, paste);
                 None
             }
-            Service::ClipboardWrite { selection, items } => Some(
-                clipboard
-                    .write(selection, items)
-                    .map(|()| ServiceReply::Done),
-            ),
+            Service::ClipboardWrite { selection, items } => {
+                // A frontend that can't tell what is offered writes text only (a terminal's
+                // OSC 52): a picture goes to the system clipboard through `wl-copy` when there
+                // is a Wayland session, and otherwise the text is kept and the user told.
+                let terminal = items.iter().any(|i| i.mime_type == "image/png")
+                    && clipboard.offered(selection).is_none();
+                if terminal {
+                    return Some(self.write_with_picture(clipboard, selection, items));
+                }
+                Some(
+                    clipboard
+                        .write(selection, items)
+                        .map(|()| ServiceReply::Done),
+                )
+            }
             Service::Download {
                 source,
                 suggested_name,
@@ -358,6 +374,49 @@ impl Services {
             ))),
             Service::Permission(_) | Service::Page(_) => Some(Err(ServiceError::Unsupported)),
         }
+    }
+
+    /// A page's write with a picture (`image/png`, which the core has checked), for a frontend
+    /// that writes text only. With `wl-copy` the picture goes to the clipboard on a service
+    /// thread, alone (one type), and its failure is a line for the status strip; without it
+    /// the text items are written as they are and the strip says the picture was not copied.
+    fn write_with_picture(
+        &mut self,
+        clipboard: &mut impl Clipboard,
+        selection: Selection,
+        items: Vec<ClipboardData>,
+    ) -> ServiceResult {
+        let (pictures, texts): (Vec<_>, Vec<_>) =
+            items.into_iter().partition(|i| i.mime_type == "image/png");
+        let picture = pictures.into_iter().next().expect("one picture");
+        if let Some(program) = (self.copy_program)() {
+            let report = self.reporter();
+            let name = "copy-picture".to_owned();
+            let spawned = std::thread::Builder::new().name(name).spawn(move || {
+                if let Err(error) = paste::program_copy(&program, selection, &picture.data) {
+                    report.send(Completion::Status(format!(
+                        "The picture could not be copied: {error}."
+                    )));
+                }
+            });
+            return match spawned {
+                Ok(_) => Ok(ServiceReply::Done),
+                Err(e) => Err(ServiceError::Failed(format!(
+                    "cannot copy the picture: {e}"
+                ))),
+            };
+        }
+        self.reporter().send(Completion::Status(
+            "The picture could not be copied: a terminal copies text only, and there is no \
+             Wayland session with wl-copy here."
+                .into(),
+        ));
+        if texts.is_empty() {
+            return Err(ServiceError::Unsupported);
+        }
+        clipboard
+            .write(selection, texts)
+            .map(|()| ServiceReply::Done)
     }
 
     /// The frontend finished a clipboard read: the answer for the page, with the request it
@@ -2568,6 +2627,7 @@ mod paste_tests {
         offered: Option<Vec<String>>,
         reads: Vec<(RequestId, Selection, Vec<String>, usize)>,
         cancelled: Vec<RequestId>,
+        written: Vec<(Selection, Vec<ClipboardData>)>,
     }
 
     impl Clipboard for Fake {
@@ -2580,7 +2640,12 @@ mod paste_tests {
         ) {
             self.reads.push((request, selection, types.to_vec(), limit));
         }
-        fn write(&mut self, _: Selection, _: Vec<ClipboardData>) -> Result<(), ServiceError> {
+        fn write(
+            &mut self,
+            selection: Selection,
+            items: Vec<ClipboardData>,
+        ) -> Result<(), ServiceError> {
+            self.written.push((selection, items));
             Ok(())
         }
         fn cancel(&mut self, request: RequestId) {
@@ -2649,6 +2714,112 @@ mod paste_tests {
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    fn picture_write(text: bool) -> Service {
+        let mut items = vec![ClipboardData {
+            mime_type: "image/png".into(),
+            data: b"\x89PNG fake".to_vec(),
+        }];
+        if text {
+            items.push(ClipboardData {
+                mime_type: "text/plain".into(),
+                data: b"alt".to_vec(),
+            });
+        }
+        Service::ClipboardWrite {
+            selection: Selection::Clipboard,
+            items,
+        }
+    }
+
+    #[test]
+    fn a_window_offers_the_picture_beside_the_text() {
+        let mut services = services(None);
+        services.copy_program = Box::new(|| panic!("a window needs no program"));
+        let mut clipboard = window(&[]);
+        let result = services.perform(&mut clipboard, RequestId::next(), picture_write(true), None);
+        assert_eq!(result, Some(Ok(ServiceReply::Done)));
+        let [(Selection::Clipboard, items)] = &clipboard.written[..] else {
+            panic!("{:?}", clipboard.written)
+        };
+        let types: Vec<_> = items.iter().map(|i| i.mime_type.as_str()).collect();
+        assert_eq!(types, ["image/png", "text/plain"]);
+    }
+
+    #[test]
+    fn a_terminal_gives_the_picture_to_wl_copy_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let args = dir.path().join("args");
+        let body = format!(
+            "echo \"$@\" > {args}\ncat > {out}",
+            args = args.display(),
+            out = out.display()
+        );
+        let copy = program(dir.path(), &body);
+        let mut services = services(None);
+        services.copy_program = Box::new(move || Some(copy.clone()));
+        let mut clipboard = Fake::default();
+        let result = services.perform(&mut clipboard, RequestId::next(), picture_write(true), None);
+        assert_eq!(result, Some(Ok(ServiceReply::Done)));
+        // The picture alone: the text is not written over it.
+        assert!(clipboard.written.is_empty(), "{:?}", clipboard.written);
+        let until = Instant::now() + Duration::from_secs(5);
+        while std::fs::read(&out).map_or(true, |data| data.is_empty()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read(&out).unwrap(), b"\x89PNG fake");
+        assert_eq!(
+            std::fs::read_to_string(&args).unwrap().trim(),
+            "--type image/png"
+        );
+    }
+
+    #[test]
+    fn a_terminal_without_wl_copy_keeps_the_text_and_says_so() {
+        let mut services = services(None);
+        services.copy_program = Box::new(|| None);
+        let mut clipboard = Fake::default();
+        let result = services.perform(&mut clipboard, RequestId::next(), picture_write(true), None);
+        assert_eq!(result, Some(Ok(ServiceReply::Done)));
+        let [(_, items)] = &clipboard.written[..] else {
+            panic!("{:?}", clipboard.written)
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].mime_type, "text/plain");
+        let Ok(Completion::Status(line)) = services.receiver.try_recv() else {
+            panic!("no notice")
+        };
+        assert!(line.contains("picture could not be copied"), "{line}");
+        // A picture alone has nothing else to keep.
+        let result = services.perform(
+            &mut clipboard,
+            RequestId::next(),
+            picture_write(false),
+            None,
+        );
+        assert_eq!(result, Some(Err(ServiceError::Unsupported)));
+    }
+
+    #[test]
+    fn a_failing_wl_copy_is_a_line_for_the_status_strip() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = program(dir.path(), "cat > /dev/null\nexit 3");
+        let mut services = services(None);
+        services.copy_program = Box::new(move || Some(copy.clone()));
+        let mut clipboard = Fake::default();
+        services.perform(
+            &mut clipboard,
+            RequestId::next(),
+            picture_write(false),
+            None,
+        );
+        let line = services
+            .receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a notice");
+        assert!(matches!(line, Completion::Status(l) if l.contains("wl-copy failed")));
     }
 
     #[test]

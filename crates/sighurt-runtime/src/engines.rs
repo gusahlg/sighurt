@@ -88,6 +88,7 @@ pub fn descriptors() -> Vec<Descriptor> {
                 fullscreen: true,
                 hints: true,
                 copy: true,
+                paste: true,
                 reload_bypass_cache: true,
                 site_data: SiteDataKinds {
                     cookies: true,
