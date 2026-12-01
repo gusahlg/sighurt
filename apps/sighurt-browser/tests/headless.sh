@@ -118,6 +118,11 @@
 #               (cut at 500), each give a notice; y i and a on demo://picture put its picture on
 #               the clipboard as image/png, byte for byte (wl-paste), with a notice; with hints off no `hints` target exists and an
 #               animating page repaints no chrome
+#   tab         `sig --tab demo://animation` run from the script, as a desktop entry would (with a
+#               made-up XDG_ACTIVATION_TOKEN, which the compositor ignores) while the window sig
+#               runs: it exits 0, the window sig has two tabs, the new one shown, and the
+#               status strip says so (a notice); `sig --tab` with no sig listening starts one
+#               (a stale sig.sock replaced); after a quit sig.sock is gone
 #   supervisor  sig with its crash supervisor (SIG_NO_RESTART unset, core dumps off): two
 #               processes, named sig-supervisor and as sig was started; SIGUSR1 to the
 #               supervisor reaches the browser; the browser killed by SIGSEGV after 10 s comes
@@ -159,7 +164,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: headless.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example commands actions settings history fullscreen pages home config-page terminal-page supervisor hints ask ask-line renderers labels)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example commands actions settings history fullscreen pages home config-page terminal-page supervisor hints ask ask-line renderers labels tab)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (with other features); this link keeps the binary these
   # runs use. It is made under the same hold of the machine's lock as the build, so no other
@@ -2683,6 +2688,39 @@ disconnect)
   check "and says why" "$(grep -q 'Wayland connection is gone' "$out/sig.log"; echo $?)" \
     "$(grep -o 'the Wayland connection is gone.*' "$out/sig.log" | head -1)"
   check "the session was saved" "$(grep -c 'demo://' "$out/state/sighurt/session.toml" | awk '{print ($1 >= 2) ? 0 : 1}')" "session.toml"
+  ;;
+
+tab)
+  start_sig demo://pattern
+  sock=$out/state/sighurt/sig.sock
+  check "the window sig listens on sig.sock (mode 0600)" \
+    "$([[ -S $sock && $(stat -c %a "$sock") == 600 ]]; echo $?)" "$(stat -c '%F %a' "$sock" 2>&1)"
+  step "sig --tab demo://animation, with a token"
+  XDG_ACTIVATION_TOKEN=made-up-token timeout 10 "${sig_bin:-$tdir/debug/sig-headless-e2e}" --tab demo://animation \
+    > "$out/client.log" 2>&1
+  code=$?
+  check "the client exits 0 at once" "$code" "exit code $code"
+  sleep 1
+  shot 01-after-tab
+  check "two tabs, the new one shown" "$(shows_tab 2)" "$(tabs_now)"
+  check "the status strip says so" "$(diag "0 if d['status']=='notice' else 1")" "$(diag "d['status']")"
+  check "the compositor's activation did not end sig" "$(kill -0 "$sig_pid" 2>/dev/null; echo $?)" "pid $sig_pid"
+  kill -TERM "$sig_pid"
+  wait "$sig_pid"; code=$?
+  check "SIGTERM quits cleanly" "$code" "exit code $code"
+  check "sig.sock is gone after the quit" "$([[ ! -e $sock ]]; echo $?)" "$(ls "$out/state/sighurt" | tr '\n' ' ')"
+  step "a stale socket: sig --tab starts a sig of its own and replaces it"
+  python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])" "$sock"
+  check "a dead sig left its socket file" "$([[ -S $sock ]]; echo $?)" "$(stat -c '%F' "$sock" 2>&1)"
+  start_sig --tab demo://pattern
+  check "the new sig shows its page" "$(diag "0 if sum(1 for x in t if x['role']=='view')==1 else 1")" "$(tabs_now)"
+  timeout 10 "${sig_bin:-$tdir/debug/sig-headless-e2e}" --tab demo://animation > "$out/client2.log" 2>&1
+  code=$?
+  sleep 0.5
+  # The session the first run saved (two tabs) is restored beside the address: the new tab is the fourth.
+  check "and now listens: the next --tab is handed over" "$(( code + $(shows_tab 4) ))" "exit code $code; $(tabs_now)"
+  kill -TERM "$sig_pid"
+  wait "$sig_pid"
   ;;
 esac
 finish

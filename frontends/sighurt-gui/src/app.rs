@@ -544,6 +544,10 @@ impl Frontend for Gui {
         self.host.set_fullscreen(self.window, on);
     }
 
+    fn activate(&mut self, token: &str) {
+        self.host.activate(self.window, token);
+    }
+
     fn redraw(&mut self) {
         self.snapshot_dirty = true;
     }

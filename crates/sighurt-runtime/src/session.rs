@@ -28,6 +28,11 @@
 //! the process if an engine's shutdown does not return: Servo's `Drop` sleeps until a script
 //! thread that a page can keep busy forever (decision 54).
 //!
+//! The `sig` that owns the session also listens on `sig.sock` ([`crate::remote`]): what other
+//! programs hand it (`sig --tab`) arrives in [`Session::service_completions`] as one
+//! [`BrowserEvent::Opened`] each, and the frontend is told of the activation token
+//! ([`Frontend::activate`]). The socket is closed in [`Session::shutdown`].
+//!
 //! Must not own: browser policy (the core), drawing, or windows. The frontend owns those, and
 //! the loop that calls in.
 
@@ -115,6 +120,10 @@ pub struct Session<F: Frontend> {
     session: Option<SessionWriter>,
     /// When the changed session should be written. `None` when nothing is waiting.
     session_due: Option<Instant>,
+    /// The socket other programs hand addresses to, while this `sig` owns the session.
+    remote: Option<crate::remote::Listener>,
+    /// Why there is none, to tell the user once, when a frontend is at hand.
+    remote_notice: Option<String>,
     /// The visited pages. `None` once shutdown has written them.
     history: Option<History>,
     /// What `sig://home` said last, and what it was built from. `None` until it is asked for,
@@ -166,6 +175,28 @@ impl<F: Frontend> Session<F> {
             (None, Some(path)) if persistence::owned_elsewhere(path) => Ownership::Elsewhere,
             (None, _) => Ownership::Nobody,
         };
+        // The listener goes with the lock: only the owner of the session has one.
+        let (remote, remote_notice) = match (&session, paths.session.as_deref()) {
+            #[cfg(unix)]
+            (Some(_), Some(path)) => {
+                match crate::remote::Listener::bind(
+                    &crate::remote::socket_for(path),
+                    Arc::clone(&wake),
+                ) {
+                    Ok(listener) => (Some(listener), None),
+                    Err(why) => {
+                        log::warn!("no socket for sig --tab: {why}");
+                        (
+                            None,
+                            Some(format!(
+                                "sig --tab will start another sig: no socket ({why})."
+                            )),
+                        )
+                    }
+                }
+            }
+            _ => (None, None),
+        };
         let history = History::open(
             paths.session.as_deref().map(persistence::history_path),
             ownership,
@@ -184,6 +215,8 @@ impl<F: Frontend> Session<F> {
             paths,
             session,
             session_due: None,
+            remote,
+            remote_notice,
             history: Some(history),
             home: None,
             home_generation: 0,
@@ -877,6 +910,20 @@ impl<F: Frontend> Session<F> {
             frontend.notice(failure);
             worked = true;
         }
+        if let Some(notice) = self.remote_notice.take() {
+            frontend.notice(notice);
+            worked = true;
+        }
+        for request in self.remote.as_ref().map(|r| r.take()).unwrap_or_default() {
+            if let Some(token) = request.token.as_deref() {
+                frontend.activate(token);
+            }
+            self.queue.push_back(BrowserEvent::Opened {
+                addresses: request.addresses,
+            });
+            self.run_core(frontend);
+            worked = true;
+        }
         let Some(history) = self.history.as_mut() else {
             return worked;
         };
@@ -1363,6 +1410,10 @@ impl<F: Frontend> Session<F> {
             }
         }
         self.save_session();
+        // The socket goes before the lock does: a new `sig` finds the file only while it is ours.
+        if let Some(mut remote) = self.remote.take() {
+            remote.shutdown();
+        }
         if let Some(writer) = self.session.take() {
             writer.finish();
         }

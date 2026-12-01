@@ -83,6 +83,7 @@ use wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresent
 use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
 use crate::clipboard::Clipboard;
 use crate::input::Seat;
@@ -123,6 +124,18 @@ pub struct Host {
     lost: bool,
 }
 
+impl Dispatch<XdgActivationV1, ()> for Host {
+    fn event(
+        _: &mut Host,
+        _: &XdgActivationV1,
+        _: <XdgActivationV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Host>,
+    ) {
+    }
+}
+
 /// Optional globals, bound when the compositor has them.
 pub(crate) struct Globals {
     pub viewporter: Option<WpViewporter>,
@@ -130,6 +143,7 @@ pub(crate) struct Globals {
     pub single_pixel: Option<WpSinglePixelBufferManagerV1>,
     pub presentation: Option<WpPresentation>,
     pub text_input: Option<ZwpTextInputManagerV3>,
+    pub activation: Option<XdgActivationV1>,
     pub data_device: Option<DataDeviceManagerState>,
     pub primary: Option<PrimarySelectionManagerState>,
 }
@@ -145,6 +159,8 @@ pub struct Capabilities {
     pub single_pixel_buffer: bool,
     /// `zwp_text_input_v3`: input methods. Without it only keyboard and compose input work.
     pub text_input: bool,
+    /// `xdg_activation_v1`: [`Host::activate`] asks for the window's attention with a token.
+    pub activation: bool,
     /// `wl_data_device`: the clipboard.
     pub clipboard: bool,
     /// `zwp_primary_selection_v1`: the primary selection.
@@ -446,6 +462,7 @@ impl Host {
             single_pixel: globals.bind(&qh, 1..=1, ()).ok(),
             presentation: globals.bind(&qh, 1..=1, ()).ok(),
             text_input: globals.bind(&qh, 1..=1, ()).ok(),
+            activation: globals.bind(&qh, 1..=1, ()).ok(),
             data_device: DataDeviceManagerState::bind(&globals, &qh).ok(),
             primary: PrimarySelectionManagerState::bind(&globals, &qh).ok(),
         };
@@ -519,6 +536,7 @@ impl Host {
             fractional_scale: g.fractional.is_some(),
             single_pixel_buffer: g.single_pixel.is_some(),
             text_input: g.text_input.is_some(),
+            activation: g.activation.is_some(),
             clipboard: g.data_device.is_some(),
             primary_selection: g.primary.is_some(),
             cursor_shape: has("wp_cursor_shape_manager_v1"),

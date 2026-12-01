@@ -15,6 +15,7 @@
 
 use std::fs;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -197,36 +198,55 @@ impl Terminal {
         controlling: bool,
         env: impl FnOnce(&Path) -> Vec<(String, std::ffi::OsString)>,
     ) -> Self {
-        let dir = std::env::temp_dir().join(format!("sig-tui-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("config/sighurt")).unwrap();
-        // A home of its own: whatever sig starts (sig://terminal's shell) never sees the user's.
-        fs::create_dir_all(dir.join("home")).unwrap();
-        same_dirs_on_macos(&dir);
-        if !matches!(history, Seed::None) {
-            fs::create_dir_all(dir.join("state/sighurt")).unwrap();
-        }
-        let history_file = dir.join("state/sighurt/history.toml");
-        match history {
-            Seed::None => {}
-            Seed::File(text) => fs::write(&history_file, text).unwrap(),
-            Seed::Pipe => {
-                // mkfifo(3): macOS has no mknodat for a fifo.
-                use std::os::unix::ffi::OsStrExt;
-                let path = std::ffi::CString::new(history_file.as_os_str().as_bytes()).unwrap();
-                // SAFETY: a NUL-terminated path that lives through the call.
-                let made = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
-                assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
-            }
-        }
-        fs::write(
-            dir.join("config/sighurt/config.toml"),
-            format!(
-                "version = 1\n[engines]\ndefault = \"demo\"\n[routing.demo]\nschemes = \
-                 [\"demo\"]\n[tui]\nfps = {FPS}\n{tui}\n"
-            ),
+        Self::start_core(
+            None,
+            name,
+            args,
+            replies,
+            tui,
+            history,
+            term,
+            controlling,
+            env,
         )
-        .unwrap();
+    }
+
+    /// `sig --tui ARGS` in the directories of `first`, which runs: a second `sig` of the same
+    /// user and state directory.
+    fn start_beside(first: &Terminal, name: &str, args: &[&str]) -> Self {
+        Self::start_core(
+            Some(&first.dir),
+            name,
+            args,
+            REPLIES,
+            "",
+            Seed::None,
+            "xterm-kitty",
+            false,
+            |_| Vec::new(),
+        )
+    }
+
+    /// [`Self::start_env`], in the directory `share` (already set up) instead of one of its own.
+    #[allow(clippy::too_many_arguments)]
+    fn start_core(
+        share: Option<&Path>,
+        name: &str,
+        args: &[&str],
+        replies: &'static [u8],
+        tui: &str,
+        history: Seed<'_>,
+        term: &str,
+        controlling: bool,
+        env: impl FnOnce(&Path) -> Vec<(String, std::ffi::OsString)>,
+    ) -> Self {
+        let dir = match share {
+            Some(dir) => dir.to_owned(),
+            None => std::env::temp_dir().join(format!("sig-tui-{name}-{}", std::process::id())),
+        };
+        if share.is_none() {
+            Self::set_up(&dir, tui, history);
+        }
         let (master, slave) = open_pty().unwrap();
         let flags = rustix::fs::fcntl_getfl(&master).unwrap();
         rustix::fs::fcntl_setfl(&master, flags | OFlags::NONBLOCK).unwrap();
@@ -310,6 +330,39 @@ impl Terminal {
             dir,
             stop: Some(stop),
         }
+    }
+
+    /// Makes `dir`: the configuration, a home, the history file `history` says.
+    fn set_up(dir: &Path, tui: &str, history: Seed<'_>) {
+        let _ = fs::remove_dir_all(dir);
+        fs::create_dir_all(dir.join("config/sighurt")).unwrap();
+        // A home of its own: whatever sig starts (sig://terminal's shell) never sees the user's.
+        fs::create_dir_all(dir.join("home")).unwrap();
+        same_dirs_on_macos(dir);
+        if !matches!(history, Seed::None) {
+            fs::create_dir_all(dir.join("state/sighurt")).unwrap();
+        }
+        let history_file = dir.join("state/sighurt/history.toml");
+        match history {
+            Seed::None => {}
+            Seed::File(text) => fs::write(&history_file, text).unwrap(),
+            Seed::Pipe => {
+                // mkfifo(3): macOS has no mknodat for a fifo.
+                use std::os::unix::ffi::OsStrExt;
+                let path = std::ffi::CString::new(history_file.as_os_str().as_bytes()).unwrap();
+                // SAFETY: a NUL-terminated path that lives through the call.
+                let made = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
+                assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+            }
+        }
+        fs::write(
+            dir.join("config/sighurt/config.toml"),
+            format!(
+                "version = 1\n[engines]\ndefault = \"demo\"\n[routing.demo]\nschemes = \
+                 [\"demo\"]\n[tui]\nfps = {FPS}\n{tui}\n"
+            ),
+        )
+        .unwrap();
     }
 
     /// Reads what `sig` wrote, answering the probe once, until `done` holds for what arrived
@@ -554,6 +607,48 @@ impl Terminal {
             }
         }
         last
+    }
+
+    /// `sig ARGS` as a plain child with this one's environment and no terminal, as a desktop
+    /// entry runs it. Its exit status, which must come within `within` (else it is killed and
+    /// the test fails), and how long it took.
+    fn run_plain(&self, args: &[&str], within: Duration) -> (ExitStatus, Duration) {
+        let mut child = sig_command()
+            .args(args)
+            .env("XDG_CONFIG_HOME", self.dir.join("config"))
+            .env("XDG_STATE_HOME", self.dir.join("state"))
+            .env("XDG_DATA_HOME", self.dir.join("data"))
+            .env("XDG_CACHE_HOME", self.dir.join("cache"))
+            .env("HOME", self.dir.join("home"))
+            .env("TERM", "xterm-kitty")
+            .env_remove("TMUX")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DISPLAY")
+            .env_remove("XDG_ACTIVATION_TOKEN")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return (status, start.elapsed());
+            }
+            if start.elapsed() > within {
+                // SAFETY: kill(2) on the child's own process group.
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                let _ = child.wait();
+                panic!("sig {args:?} did not end within {within:?}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The socket `sig` listens on for `--tab`.
+    fn socket(&self) -> PathBuf {
+        self.dir.join("state/sighurt/sig.sock")
     }
 
     /// The terminal is as it was: alternate screen left, termios back.
@@ -5589,4 +5684,123 @@ fn a_label_line_follows_the_mode_the_tabs_and_the_zoom() {
         term.context()
     );
     term.assert_restored();
+}
+
+// ── `sig --tab`: addresses for the sig that is running ───────────────────────────────────────
+
+/// Waits for `term`'s first page and its tab indicator.
+fn shown_first_page(term: &mut Terminal) {
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440) && has(got, b"[1/1]")
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+}
+
+#[test]
+fn sig_tab_opens_its_addresses_in_the_running_sig() {
+    let mut term = Terminal::start("tab-opens", &["demo://pattern"]);
+    shown_first_page(&mut term);
+    assert!(
+        term.socket().exists(),
+        "the owner of the session listens\n{}",
+        term.context()
+    );
+    let mode = fs::metadata(term.socket()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let since = term.got.len();
+    let (status, took) = term.run_plain(
+        &["--tab", "demo://pattern", "demo://animation"],
+        Duration::from_secs(5),
+    );
+    assert!(
+        status.success(),
+        "{status:?} after {took:?}\n{}",
+        term.context()
+    );
+    let told = term.wait(since, Duration::from_secs(10), |got| {
+        shows(got, "Opened 2 addresses from another program.")
+    });
+    assert!(told, "no notice\n{}", term.context());
+    assert_eq!(term.tabs(), (2, 3), "{}", term.context());
+    // No address: one new tab.
+    let (status, _) = term.run_plain(&["--tab"], Duration::from_secs(5));
+    assert!(status.success());
+    let start = Instant::now();
+    while term.tabs() != (4, 4) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "no fourth tab\n{}",
+            term.context()
+        );
+    }
+    // The new tab has the address line open, so quit by signal.
+    // SAFETY: kill(2) on the child.
+    unsafe { libc::kill(term.child.id() as i32, libc::SIGTERM) };
+    let status = term.exit();
+    assert!(status.success(), "{status:?}\n{}", term.context());
+    assert!(!term.socket().exists(), "the socket is removed at exit");
+    term.assert_restored();
+}
+
+#[test]
+fn sig_tab_excludes_dump_and_check_config() {
+    let term = Terminal::start("tab-args", &["demo://pattern"]);
+    for args in [
+        &["--tab", "--dump", "demo://pattern"][..],
+        &["--tab", "--check-config"],
+    ] {
+        let (status, _) = term.run_plain(args, Duration::from_secs(5));
+        assert_eq!(status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn a_second_sig_does_not_take_the_socket_and_a_stale_one_is_replaced() {
+    let mut first = Terminal::start("tab-second", &["demo://pattern"]);
+    shown_first_page(&mut first);
+    let inode = |t: &Terminal| {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(t.socket()).unwrap().ino()
+    };
+    let owned = inode(&first);
+    // A second sig of the same user and directories, without --tab: it holds no lock.
+    let mut second = Terminal::start_beside(&first, "tab-second-b", &["demo://pattern"]);
+    shown_first_page(&mut second);
+    assert_eq!(inode(&first), owned, "the second sig took the socket over");
+    let (status, _) = first.run_plain(&["--tab", "demo://animation"], Duration::from_secs(5));
+    assert!(status.success());
+    let start = Instant::now();
+    while first.tabs() != (2, 2) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the first sig got no tab\n{}",
+            first.context()
+        );
+    }
+    second.type_bytes(b"q");
+    second.exit();
+    // The first sig dies without cleaning up: the socket file stays, and nobody listens.
+    first.child.kill().unwrap();
+    first.child.wait().unwrap();
+    assert!(first.socket().exists(), "a crash leaves the file");
+    // `sig --tab` finds nobody and starts a sig of its own, which replaces the file.
+    let mut third = Terminal::start_beside(&first, "tab-third", &["--tab", "demo://pattern"]);
+    shown_first_page(&mut third);
+    let (status, _) = first.run_plain(&["--tab", "demo://animation"], Duration::from_secs(5));
+    assert!(
+        status.success(),
+        "the new sig does not listen\n{}",
+        third.context()
+    );
+    let start = Instant::now();
+    while third.tabs() != (2, 2) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the new sig got no tab\n{}",
+            third.context()
+        );
+    }
+    third.type_bytes(b"q");
+    third.exit();
+    assert!(!third.socket().exists());
 }

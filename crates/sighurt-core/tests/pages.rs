@@ -1689,3 +1689,62 @@ fn a_held_terminal_page_gets_no_wheel_or_motion_until_a_click() {
     assert_eq!(h.shown(), first);
     assert!(pointer_on(&mut h, first, wheel()));
 }
+
+// ── Addresses handed over by another program (`sig --tab`) ───────────────────────────────────
+
+fn handed(addresses: &[&str]) -> BrowserEvent {
+    BrowserEvent::Opened {
+        addresses: addresses.iter().map(|a| (*a).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn handed_over_addresses_become_tabs_the_first_shown_and_held() {
+    let mut h = Harness::start("[input]\nkeymap = \"bindings\"", &["https://a.test/"]);
+    let old = h.shown();
+    h.click(old);
+    assert!(delivered(&h.apply(key('a'))));
+    let effects = h.apply(handed(&["https://b.test/", "https://c.test/"]));
+    assert_eq!(h.state.tabs().count(), 3);
+    assert_eq!(h.state.active(), 1);
+    let shown = h.shown();
+    assert_ne!(shown, old);
+    assert_eq!(h.views[&shown].0, "https://b.test/");
+    let said = notices(&effects);
+    assert_eq!(
+        said.last().copied(),
+        Some("Opened 2 addresses from another program.")
+    );
+    // The front tab changed by itself: typing waits for the user.
+    h.apply(BrowserEvent::Focus(KeyboardFocus::Page));
+    assert!(!delivered(&h.apply(key('b'))));
+    h.click(shown);
+    assert!(delivered(&h.apply(key('c'))));
+}
+
+#[test]
+fn handed_over_one_address_says_so_in_the_singular_and_none_opens_one_tab() {
+    let mut h = Harness::start("", &["https://a.test/"]);
+    let effects = h.apply(handed(&["https://b.test/"]));
+    assert_eq!(
+        notices(&effects).last().copied(),
+        Some("Opened 1 address from another program.")
+    );
+    let effects = h.apply(handed(&[]));
+    assert_eq!(h.state.tabs().count(), 3);
+    assert_eq!(h.state.active(), 2);
+    assert_eq!(
+        notices(&effects).last().copied(),
+        Some("Opened a new tab from another program.")
+    );
+}
+
+#[test]
+fn handed_over_addresses_are_read_as_tab_new_reads_them() {
+    let mut h = Harness::start("", &["https://a.test/"]);
+    h.apply(handed(&["example.com"]));
+    let by_event = h.views[&h.shown()].0.clone();
+    h.command("tab.new example.com");
+    assert_eq!(h.views[&h.shown()].0, by_event);
+    assert!(by_event.starts_with("https://"), "{by_event}");
+}
