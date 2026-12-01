@@ -162,6 +162,9 @@ pub enum PictureEvent {
     Failed(String),
 }
 
+/// What a picture copy's thread reports, with the request it is for.
+type PictureReport = (RequestId, PictureEvent);
+
 /// A picture copy under way.
 struct PictureJob {
     cancel: Arc<AtomicBool>,
@@ -281,10 +284,7 @@ pub struct Services {
     /// The picture copies under way, by request.
     pictures: HashMap<RequestId, PictureJob>,
     /// What picture copies reported.
-    picture_events: (
-        Sender<(RequestId, PictureEvent)>,
-        Receiver<(RequestId, PictureEvent)>,
-    ),
+    picture_events: (Sender<PictureReport>, Receiver<PictureReport>),
     /// The program that puts a picture on the system clipboard for a frontend that writes text
     /// only (`wl-copy`).
     pub(crate) copy_program: Box<dyn Fn() -> Option<PathBuf>>,
