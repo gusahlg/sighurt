@@ -80,10 +80,13 @@ Opens each URL or file in its own tab, or the home page when none is given. In a
 it opens a Wayland window.
 
 Options:
+      --check-config       Print the experience compiled into sig (the file SIGHURT_EXPERIENCE
+                           named when sig was built) and every problem of it and of the
+                           configuration file, and exit: 1 when there is one
       --default-config     Print the built-in configuration and exit
       --dump URL           Print URL's page as reflowed text with numbered links on stdout and
                            exit, with no terminal or window (needs an engine that gives page
-                           text: Servo or WPE WebKit); exit code 2 on a timeout
+                           text: Servo, WPE WebKit or the demo engine); exit code 2 on a timeout
       --width N            With --dump, wrap to N columns (default 80)
       --timeout SECS       With --dump, give up after SECS seconds (default 30)
       --diagnostics FILE   Write the diagnostics to FILE as JSON at exit and on SIGUSR1
@@ -96,6 +99,7 @@ Options:
       --tui                Run in the terminal on stdout. Its log, and anything else written
                            to stderr, goes to $XDG_STATE_HOME/sighurt/tui.log
                            (~/.local/state/sighurt/tui.log); the directory is created
+      --no-restart         Don't start sig again after a crash (no supervisor process)
   -h, --help               Print this help and exit
   -V, --version            Print the version and exit
 
@@ -103,9 +107,14 @@ Environment:
   SIG_DIAG=1      Print a diagnostics line for every page frame and chrome paint on stderr
   SIG_AUDIT_GL=1  Count Servo's GL reads of page pixels too (times every GL call; for tests)
   RUST_LOG        Log filter, such as RUST_LOG=debug
+  SIG_NO_RESTART  Set (to anything): as --no-restart
 
 Signals: SIGUSR1 prints the diagnostics on stderr; SIGTERM, SIGINT and SIGHUP quit, saving the
 tabs.
+
+After a crash (SIGSEGV, SIGABRT, ...) sig starts again with its tabs restored and records the
+crash in $XDG_STATE_HOME/sighurt/crashes.log; the third crash within a minute ends it. The process
+the shell started supervises the browser and passes signals on to it (not on Windows).
 ```
 
 An argument that names an existing file becomes a `file:` URL; anything else is read as the
