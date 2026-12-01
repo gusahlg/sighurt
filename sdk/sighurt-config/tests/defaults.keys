@@ -27,6 +27,7 @@ Gui	NORMAL	g $	tab.last	in the page
 Gui	NORMAL	g h	browser.home	in the page
 Gui	NORMAL	p	page.open-clipboard	in the page
 Gui	NORMAL	P	tab.open-clipboard	in the page
+Gui	NORMAL	b	tab.pick	in the page
 Gui	NORMAL	ctrl-r	page.reload	also in the address line
 Gui	NORMAL	f11	browser.fullscreen	also in the address line
 Gui	NORMAL	?	help	in the page
@@ -107,6 +108,7 @@ Terminal	NORMAL	g $	tab.last	in the page
 Terminal	NORMAL	g h	browser.home	in the page
 Terminal	NORMAL	p	page.open-clipboard	in the page
 Terminal	NORMAL	P	tab.open-clipboard	in the page
+Terminal	NORMAL	b	tab.pick	in the page
 Terminal	NORMAL	ctrl-r	page.reload	also in the address line
 Terminal	NORMAL	f11	browser.fullscreen	also in the address line
 Terminal	NORMAL	?	help	in the page
