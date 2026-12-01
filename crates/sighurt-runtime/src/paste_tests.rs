@@ -211,12 +211,26 @@ fn a_file_longer_than_its_fstat_size_is_cut_at_the_limit() {
 }
 
 /// A fake `wl-paste` in a private directory that writes its arguments to `log` and runs `body`.
+/// It is run here once, with `--ready`, until the kernel lets it be run: a test on another
+/// thread that forks while this file is being written keeps it open for writing in its child
+/// until that child's exec, and running the file meanwhile fails ("Text file busy").
 fn fake_program(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
     let log = dir.join("log");
     let program = dir.join("wl-paste");
-    let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", log.display());
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = --ready ] && exit 0\necho \"$*\" >> '{}'\n{body}\n",
+        log.display()
+    );
     std::fs::write(&program, script).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for _ in 0..200 {
+        match std::process::Command::new(&program).arg("--ready").status() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => break,
+        }
+    }
     (program, log)
 }
 
