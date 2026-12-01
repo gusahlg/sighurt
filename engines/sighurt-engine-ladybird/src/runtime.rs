@@ -1400,6 +1400,16 @@ impl<T: CpuTarget> EngineRuntime for LadybirdRuntime<T> {
                     return Err("the frame is for another size".into());
                 }
                 let row = 4 * lb.width as usize;
+                // The shim's frame, checked before it is read: a bad one is refused, not copied.
+                if lb.pixels.is_null()
+                    || lb.width < 0
+                    || lb.height < 0
+                    || lb.stride < row
+                    || out.stride < row
+                    || out.pixels.len() < out.stride * lb.height as usize
+                {
+                    return Err("the frame does not fit its buffer".into());
+                }
                 for y in 0..lb.height as usize {
                     // The frame is BGRA premultiplied, as the target wants it.
                     let source =

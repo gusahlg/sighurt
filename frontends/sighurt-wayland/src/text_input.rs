@@ -121,8 +121,15 @@ fn content_type(state: &TextInputState) -> (ContentHint, ContentPurpose) {
 
 /// `surrounding` cut to what the protocol takes: at most [`MAX_SURROUNDING`] bytes around the
 /// cursor, on character boundaries, with the cursor and anchor made relative to the cut. The
-/// anchor is clamped into the cut when the selection is longer.
+/// anchor is clamped into the cut when the selection is longer. A NUL, which a page may put in
+/// a field and the protocol's string cannot carry (wayland-client panics on it), becomes a
+/// space, so the byte offsets stay as they are.
 fn clip_surrounding(surrounding: &SurroundingText) -> (String, usize, usize) {
+    let (text, cursor, anchor) = cut_surrounding(surrounding);
+    (text.replace('\0', " "), cursor, anchor)
+}
+
+fn cut_surrounding(surrounding: &SurroundingText) -> (String, usize, usize) {
     let text = &surrounding.text;
     let cursor = surrounding.cursor.min(text.len());
     let anchor = surrounding.anchor.min(text.len());
@@ -480,6 +487,17 @@ mod tests {
             anchor: 1,
         };
         assert_eq!(clip_surrounding(&surrounding), ("räksmörgås".into(), 3, 1));
+    }
+
+    #[test]
+    fn a_nul_in_the_surrounding_text_becomes_a_space() {
+        // A page can put "\0" in a field; the request's string would panic on it.
+        let surrounding = SurroundingText {
+            text: "a\0b\0".into(),
+            cursor: 2,
+            anchor: 4,
+        };
+        assert_eq!(clip_surrounding(&surrounding), ("a b ".into(), 2, 4));
     }
 
     #[test]

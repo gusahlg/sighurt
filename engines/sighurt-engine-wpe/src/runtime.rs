@@ -2549,7 +2549,10 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                 glib.iterate();
             }
         }
-        *self.inbox.borrow_mut() = view::Inbox::default();
+        // Dropped after the borrow ends: the notes hold WebKit objects, and a signal their
+        // release emits would borrow the inbox again (a panic in a C callback aborts).
+        let notes = std::mem::take(&mut *self.inbox.borrow_mut());
+        drop(notes);
         self.events.clear();
         let offscreen = self
             .platform

@@ -1,0 +1,73 @@
+<!doctype html><title>foreign-callbacks</title>
+<body>callbacks from other realms
+<script>
+// Regression page: callbacks whose function belongs to another same-origin global (a
+// cross-compartment wrapper in SpiderMonkey), some of whose globals are gone (the frame
+// removed or navigated) before the callback runs: timers, intervals, animation frames,
+// microtasks, promise reactions, mutation observers and event listeners. sig must survive;
+// the title becomes "foreign-callbacks ok" when the steps that must run have run.
+let ran = 0;
+const expected = 7;
+function mark() { if (++ran === expected) finish(); }
+let finished = false;
+function finish() {
+  if (finished) return;
+  finished = true;
+  // Give callbacks of removed frames (which must not run, or must run harmlessly) time too.
+  setTimeout(() => { gc_pressure(); setTimeout(() => document.title = "foreign-callbacks ok", 200); }, 200);
+}
+function gc_pressure() { let a = []; for (let i = 0; i < 60000; i++) a.push(new Array(50)); }
+function frame(src) {
+  const f = document.createElement("iframe");
+  if (src === undefined) f.srcdoc = "<script>function fn(){ return 1 }<\/script>";
+  else f.src = src;
+  document.body.appendChild(f);
+  return f;
+}
+const kept = frame();
+kept.onload = () => {
+  const w = kept.contentWindow;
+  // Foreign functions, the frame alive.
+  setTimeout(w.fn, 0); setTimeout(() => mark(), 1);
+  w.setTimeout(function () { mark(); }, 0);
+  requestAnimationFrame(w.fn); requestAnimationFrame(() => mark());
+  queueMicrotask(w.fn); queueMicrotask(() => mark());
+  Promise.resolve().then(w.fn).then(() => mark());
+  new MutationObserver(w.fn).observe(document.body, { attributes: true });
+  document.body.setAttribute("data-x", "1");
+  document.body.addEventListener("ping", w.fn);
+  document.body.addEventListener("ping", () => mark());
+  document.body.dispatchEvent(new Event("ping"));
+  setTimeout(() => mark(), 50);
+};
+// Foreign functions whose frame is removed before they are due.
+const doomed = frame();
+doomed.onload = () => {
+  const w = doomed.contentWindow, fn = w.fn;
+  setTimeout(fn, 30); setInterval(fn, 10);
+  w.setTimeout(function () { ran += 0; }, 30);
+  w.setInterval(fn, 10);
+  requestAnimationFrame(fn);
+  const ob = new w.MutationObserver(function () {});
+  ob.observe(document.body, { childList: true });
+  Promise.resolve().then(() => { doomed.remove(); gc_pressure(); });
+};
+// Foreign functions whose frame navigates away before they are due.
+const moved = frame();
+moved.onload = () => {
+  if (moved.dataset.once) return;
+  moved.dataset.once = "1";
+  const w = moved.contentWindow, fn = w.fn;
+  setTimeout(fn, 40); setInterval(fn, 15);
+  w.setTimeout(fn, 40);
+  moved.src = "about:blank";
+  setTimeout(gc_pressure, 20);
+};
+// An about:blank frame's functions.
+const blank = frame("about:blank");
+const bw = blank.contentWindow;
+bw.eval("function fn2(){ return 2 }");
+setTimeout(bw.fn2, 5);
+bw.setTimeout(bw.fn2, 5);
+setTimeout(() => { blank.remove(); gc_pressure(); }, 1);
+</script>

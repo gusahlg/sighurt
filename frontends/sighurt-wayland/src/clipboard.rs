@@ -196,6 +196,11 @@ impl Host {
         let index = self.clipboard_seat().ok_or_else(unavailable)?;
         let seat = &self.seats[index];
         let serial = seat.serial.ok_or_else(unavailable)?;
+        // A type with a NUL cannot be offered: the request's string would panic on it.
+        let items: Vec<ClipboardData> = items
+            .into_iter()
+            .filter(|i| !i.mime_type.contains('\0'))
+            .collect();
         let mut types: Vec<String> = items.iter().map(|i| i.mime_type.clone()).collect();
         if types.iter().any(|t| t.eq_ignore_ascii_case(UTF8_TEXT)) {
             types.push(X11_UTF8_TEXT.into());

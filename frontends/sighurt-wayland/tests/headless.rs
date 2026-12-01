@@ -1061,6 +1061,37 @@ fn the_input_method_sees_passwords_as_passwords_and_its_text_arrives() {
 
 #[test]
 #[ignore = "needs tools/headless-sway: run frontends/sighurt-wayland/tests/headless.sh"]
+fn a_field_holding_nuls_reaches_the_input_method_without_them() {
+    // A page can put NULs in a field; the request's string cannot carry one, and
+    // wayland-client panicked on it, which ended sig.
+    let mut h = Harness::new();
+    let mut ime = driver::InputMethod::new();
+    h.pump_for(Duration::from_millis(200));
+    let (window, page) = (h.app.window, h.app.page.id());
+    let field = TextInputState {
+        caret: SurfaceRect {
+            x: 10,
+            y: 20,
+            width: 2,
+            height: 18,
+        },
+        surrounding: Some(SurroundingText {
+            text: "a\0b\0".into(),
+            cursor: 2,
+            anchor: 2,
+        }),
+        purpose: TextPurpose::Normal,
+        multiline: false,
+    };
+    h.app.host.set_text_input(window, page, Some(field));
+    h.pump_for(Duration::from_millis(100));
+    let state = ime.poll();
+    assert!(state.active);
+    assert_eq!(state.surrounding.as_deref(), Some("a b "));
+}
+
+#[test]
+#[ignore = "needs tools/headless-sway: run frontends/sighurt-wayland/tests/headless.sh"]
 fn a_new_field_on_the_same_target_is_a_new_input_method_session() {
     let mut h = Harness::new();
     let mut ime = driver::InputMethod::new();

@@ -199,6 +199,9 @@ unsafe extern "C" fn view_render_buffer<T: ViewImpl>(
 
 unsafe extern "C" fn view_set_cursor<T: ViewImpl>(view: *mut ffi::WPEView, name: *const c_char) {
     let instance = unsafe { &*(view as *mut T::Instance) };
+    if name.is_null() {
+        return;
+    }
     if let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() {
         instance.imp().set_cursor(name);
     }
