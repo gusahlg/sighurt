@@ -3,7 +3,7 @@
 This directory is the crates.io source of servo-script 0.7.0 (the version in `Cargo.lock`),
 with its MPL-2.0 notices. The workspace uses it through `[patch.crates-io]`.
 
-The patch has three parts.
+The patch has four parts.
 
 ## WebGL buffer bookkeeping (`dom/webgl/webglbuffer.rs`)
 
@@ -70,5 +70,28 @@ that `Vec`); it takes the rooted timer the same way. The regression pages are
 `apps/sighurt-browser/tests/pages/timers-gc.html` (the shape of upstream's crashtest
 `pending-timer-crash.html`, in rounds), `interval-gc.html` and `foreign-callbacks.html`, run by
 `apps/sighurt-browser/tests/engines.sh OUT crash`.
+
+## Attachments are not shown (`dom/servoparser/mod.rs`)
+
+Servo 0.7 has no download API and ignores `Content-Disposition`: a top-level response sent as
+an attachment of a type Servo shows (text, CSV, JSON, HTML, an image) was shown instead of
+saved. The embedder has no way to see a response's headers before Servo commits it
+(`WebViewDelegate::load_web_resource` sees requests only), so Sighurt's adapter
+(`engines/sighurt-engine-servo/src/download.rs`) could save only what Servo can't show, which
+Servo commits as its synthesized "Unknown content type" document.
+
+- `ParserContext::process_response`: for a top-level navigation (`parent_info` is `None`) whose
+  response has `Content-Disposition: attachment` (the disposition type, case-insensitive,
+  `is_attachment`), the response's content type is set to `application/octet-stream` before
+  anything reads it. Servo then commits its "Unknown content type (application/octet-stream)."
+  document, which the adapter already turns into a download of that address. Frames keep
+  showing their attachments.
+
+This is the specification's "handle as a download" for an attachment (HTML's "navigate", the
+response's `Content-Disposition`), expressed through the one path the adapter already has. It
+can be dropped when a Servo version gives the embedder downloads (or the response's headers
+before the commit): remove the hunk and `is_attachment` from `dom/servoparser/mod.rs`, and the
+adapter's check keeps working for unknown content. The regression check is
+`apps/sighurt-browser/tests/engines.sh OUT downloads` ("a text file sent as an attachment").
 
 Changing this crate rebuilds servo-script and everything above it.

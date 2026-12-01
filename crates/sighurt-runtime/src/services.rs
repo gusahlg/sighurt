@@ -26,9 +26,12 @@
 //! cookies of the engine of the page that asked: it follows redirects by hand (at most 10, to
 //! http and https only, every hop a GET) and asks the engine's [`CookieJar`] for each hop's own
 //! URL, so a cookie for one site never goes to another; the jar is told whether every hop so far
-//! has had the first URL's origin (`strict`, for `SameSite=Strict` cookies). A cookie, and a URL
-//! with userinfo, is never logged. The file's name is, in this order: the page's suggested name,
-//! the final response's `Content-Disposition` (`filename*` before `filename`), the last
+//! has had the first URL's origin (`strict`, for `SameSite=Strict` cookies). Any host is
+//! fetched, loopback and private addresses included: which addresses reach this fetch is the
+//! core's and the engines' decision (`page.save` is the shown tab's own address; the Servo
+//! adapter hands over only addresses of the asking document's origin). A cookie, and a URL
+//! with userinfo, is never logged. The file's name is, in this order: the page's suggested
+//! name, the final response's `Content-Disposition` (`filename*` before `filename`), the last
 //! segment of the final URL, else its host, else `download`; `.html` is added to the name of an
 //! HTML response that has none (`page.save` of an address ending in a slash is `example.com.html`);
 //! always through [`sanitize`]. A download of

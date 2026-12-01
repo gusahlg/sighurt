@@ -885,25 +885,35 @@ name never leaves the folder, is never a dot file and fits the file system. Prog
 text, and a notice says `Saved <path>`; at most 8 downloads run at once.
 
 - **Clicking a download.** WPE WebKit downloads what WebKit decides to download (an attachment, a
-  type it can't show, `<a download>`): WebKit's network process writes the file itself, with its
-  own cookies and login. Servo has no downloads of its own, so `sig` notices content it can't
-  show (a zip, a PDF), `<a download>` links and files a script makes (a blob, FileSaver.js) and
-  fetches them itself with Servo's cookies; a displayable page sent as an attachment is shown,
-  not saved. CEF, Ladybird and NetSurf hand over what they would download; the Wasm engine's
-  apps save what they ask for. A page may ask for a download only after a click or key press in
-  it, and at most one a second per tab.
+  type it can't show, `<a download>`, in the page or any of its frames): WebKit's network
+  process writes the file itself, with its own cookies and login. Servo has no downloads of its
+  own, so `sig` notices them and fetches them itself with Servo's cookies: content Servo can't
+  show (a zip, a PDF) and anything sent as an attachment (a CSV export, a text file; a small
+  patch of Servo's, `third_party/servo-script/SIGHURT-PATCH.md`), `<a download>` links of the
+  page's own site and files a script makes (a blob, FileSaver.js), in the page and in its frames
+  of the same site. For the first two the tab shows Servo's "Unknown content type" page for a
+  moment and goes back to the page you were on, and the address is asked for twice (once by
+  Servo, once by `sig`), so a link that works only once, or the answer to a form sent with
+  POST, is not saved that way. An attachment or unknown content in a frame stays in the frame.
+  CEF, Ladybird and NetSurf hand over what they would download; the Wasm engine's apps save
+  what they ask for. A page may ask for a download only after a click or key press in it, and at
+  most one a second per tab; the addresses it can have `sig` fetch are its own (its own site for
+  a link, its own address for content Servo can't show).
 - **`page.save`** (`ctrl-s` in NORMAL mode, in both frontends) saves the page shown: a download
-  of the address it committed, as the user's own request (no click in the page is needed). For
-  an http or https page `sig` fetches that address with the engine's cookies (so a page behind a
-  login saves what the address gives you), for a `data:` page it writes the bytes in the
-  address. It is the document as the server gives it for that address now: one file, the HTML,
+  of the address it committed (after any redirect), as the user's own request (no click in the
+  page is needed). For an http or https page `sig` fetches that address with the engine's
+  cookies (Servo's or WebKit's, so a page behind a login saves what the address gives you), any
+  address you could open, `localhost` and your own network's included; for a `data:` page it
+  writes the bytes in the address. A page still loading is fetched again from its start. It is the document as the server gives it for that address now: one file, the HTML,
   or the image or PDF when the tab shows one. It is not a snapshot of the page as it is now
   (what scripts changed, what you typed), and not the page's pictures and styles. The name is
   the server's `Content-Disposition` name, else the address's last path segment, else the host
   (`example.com`), and `.html` is added to an HTML page's name that has no extension. A `file:`
   page, `sig:` pages, `about:` and `blob:` pages, and a tab with no document say there is
   nothing to save. CEF fetches without cookies, as it has no jar of its own to ask.
-- **`download.cancel`** stops every download in progress and removes the files they were writing.
+- **`download.cancel`** stops every download in progress, `sig`'s fetches and the engines' own
+  transfers, and removes the files they were writing. A download goes on when its tab is closed.
+  The folder holds finished files only: nothing is left of a failed or cancelled one.
 - Not there: a list of downloads, resuming one that stopped, a place to choose the folder per
   download.
 

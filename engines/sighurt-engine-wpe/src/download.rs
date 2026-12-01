@@ -1,20 +1,24 @@
 //! The downloads WebKit transfers itself: the browser makes the file (an empty one under a unique
 //! name, [`ServiceReply::Destination`](sighurt_api::services::ServiceReply::Destination)) and
 //! WebKit's network process writes the download into it with its own cookies, referrer and
-//! authentication. This module owns the download under decision ([`Pending`]), the file this
-//! adapter reserves next to the destination, the signals of a transfer under way and the
+//! authentication. This module owns the download under decision ([`Pending`]), the check of the
+//! intermediate file WebKit writes next to the destination, the signals of a transfer under way and the
 //! rate of its progress reports.
 //!
-//! WebKit writes into `<destination>.wkdownload` and moves it over the destination when the
-//! transfer is complete; on any failure it deletes the destination path. So the adapter reserves
-//! the intermediate name itself with `create_new` before it gives WebKit the destination, and
-//! starts nothing when a file of that name exists: nothing of the user's is overwritten.
+//! WebKit (2.52's `NetworkDataTaskSoup::download`) writes an http download into
+//! `<destination>.wkdownload`, opened with `g_file_replace` and a backup, and moves it over the
+//! destination when the transfer is complete; on a failure or a cancel it deletes both paths. A
+//! blob or data download it writes into the destination directly. So the adapter starts nothing
+//! when a file of the intermediate name exists (nothing of the user's is replaced), and does not
+//! make that file itself: replacing an existing file is what makes GLib leave
+//! `<name>.wkdownload~` (the backup) and, while the transfer runs, a `.goutputstream-XXXXXX`
+//! that a cancel leaves behind. A file that appears under that name between the check and
+//! WebKit's open is WebKit's to back up, not to destroy.
 //!
 //! The signal handlers only queue [`Fact`]s in the runtime's inbox; the runtime turns them into
 //! events from `pump`. Must not own: where a download goes (the browser's), or any event.
 
 use std::ffi::CString;
-use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -77,7 +81,7 @@ pub struct Transfer {
     pub handlers: Vec<glib::SignalHandlerId>,
     /// The browser's file.
     pub path: PathBuf,
-    /// WebKit's intermediate file, which this adapter reserved.
+    /// WebKit's intermediate file, which did not exist when the transfer started.
     pub partial: PathBuf,
     pub throttle: Throttle,
     /// The adapter asked WebKit to cancel it.
@@ -132,19 +136,15 @@ pub fn bound_message(message: &str) -> String {
     message[..end].to_owned()
 }
 
-/// Makes WebKit's intermediate file `<path>.wkdownload`, empty, which must not exist yet, and
-/// returns its path. WebKit would replace such a file.
-pub fn reserve(path: &Path) -> Result<PathBuf, String> {
+/// The path of WebKit's intermediate file, `<path>.wkdownload`, which must not exist: WebKit
+/// would replace it.
+pub fn intermediate(path: &Path) -> Result<PathBuf, String> {
     let mut partial = path.as_os_str().to_owned();
     partial.push(".wkdownload");
     let partial = PathBuf::from(partial);
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&partial)
-    {
-        Ok(_) => Ok(partial),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+    match std::fs::symlink_metadata(&partial) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(partial),
+        Ok(_) => {
             let name = partial
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -168,7 +168,7 @@ pub fn start(
         Some(text) => CString::new(text).map_err(|_| "the destination has a NUL".to_owned())?,
         None => return Err("the destination is not an absolute UTF-8 path".into()),
     };
-    let partial = reserve(&path)?;
+    let partial = intermediate(&path)?;
     let object = pending.release();
     let handlers = connect(&object, id, inbox);
     let raw = object.as_ptr().cast::<ffi::WebKitDownload>();
@@ -268,15 +268,15 @@ mod tests {
     }
 
     #[test]
-    fn the_intermediate_file_is_made_once_and_never_replaced() {
-        let dir = dir("reserve");
+    fn an_existing_intermediate_file_stops_the_download_and_none_is_made() {
+        let dir = dir("intermediate");
         let path = dir.join("file.bin");
         std::fs::write(&path, b"").unwrap();
-        let partial = reserve(&path).unwrap();
+        let partial = intermediate(&path).unwrap();
         assert_eq!(partial, dir.join("file.bin.wkdownload"));
-        assert!(partial.exists());
+        assert!(!partial.exists());
         std::fs::write(&partial, b"the user's").unwrap();
-        let error = reserve(&path).unwrap_err();
+        let error = intermediate(&path).unwrap_err();
         assert!(error.contains("file.bin.wkdownload"), "{error}");
         assert_eq!(std::fs::read(&partial).unwrap(), b"the user's");
         std::fs::remove_dir_all(dir).unwrap();

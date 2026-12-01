@@ -160,6 +160,17 @@ where
         self.0.site_data(request)
     }
 
+    fn cancel_download(
+        &mut self,
+        download: sighurt_api::ids::RequestId,
+    ) -> Result<(), sighurt_api::engine::EngineError> {
+        self.0.cancel_download(download)
+    }
+
+    fn cookie_jar(&self) -> Option<std::sync::Arc<dyn sighurt_api::services::CookieJar>> {
+        self.0.cookie_jar()
+    }
+
     fn present(
         &mut self,
         view: sighurt_api::ids::ViewId,

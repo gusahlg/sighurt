@@ -14,12 +14,15 @@
 //!   origin, at the navigated URL. [`UNKNOWN_CHECK`] recognises it and answers its address; the
 //!   browser fetches that address itself (a second request, with Servo's cookies) and names the
 //!   file from `Content-Disposition` or the URL. Once the browser accepts, the tab goes back to
-//!   the page the user was on.
+//!   the page the user was on. A top-level attachment of a type Servo shows becomes this case
+//!   through the vendored servo-script (`third_party/servo-script/SIGHURT-PATCH.md`).
 //! - **`a[download]`.** The user script takes a click on an `<a>`/`<area>` with `download`
 //!   whose address is a blob, a data URL or of the document's origin, and queues the address
 //!   (http, https) or the bytes (blob, data; base64, at most 64 MiB). It then emits
 //!   `console.debug` with [`MARKER`]; the delegate turns that into a note, and the runtime
-//!   takes the queue ([`TAKE`]) from the document.
+//!   takes the queue ([`TAKE`]) from the document and drops an address of another origin
+//!   ([`same_origin`]). Servo 0.7 runs user scripts in top-level documents only: the script
+//!   installs itself in each frame of the top's origin as it loads, into the top's queue.
 //! - **Script-made saves** (`a.click()` on a detached anchor with a blob URL, FileSaver.js's
 //!   `dispatchEvent`): the same script wraps those calls.
 //!
@@ -29,8 +32,8 @@
 //! power it lacks; the core still decides each request (activation, throttling). Items a page
 //! forges are bounded here ([`MAX_ITEMS`], [`MAX_ITEM`], [`MAX_TOTAL`]).
 //!
-//! Not covered: a displayable `Content-Disposition: attachment` (Servo ignores the header and
-//! shows the page), and unknown content in a frame other than the top-level document.
+//! Not covered: an attachment or unknown content in a frame (it stays in the frame), and
+//! `a[download]` in a frame of another origin.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Mutex;
@@ -39,7 +42,6 @@ use std::time::Duration;
 use cookie::{Cookie, SameSite};
 use servo::JSValue;
 use sighurt_api::engine::EngineWaker;
-use sighurt_api::ids::DocumentGeneration;
 use sighurt_api::services::CookieJar;
 use url::Url;
 
@@ -51,16 +53,23 @@ pub(crate) const TAKE: &str =
     "typeof window.__sighurtDownloads === 'function' ? window.__sighurtDownloads() : []";
 
 /// Evaluates to the document's address when it is the synthesized "unknown content" document
-/// (opaque origin, an http or https address, and exactly Servo's message in the body), else
-/// null.
+/// (opaque origin, an http or https address, and exactly Servo's message in the body), the
+/// first time it is asked in that document; else null. The origin is the document's
+/// (`window.origin`): `location.origin` is its URL's, which stays the server's when Servo makes
+/// the document opaque (`Document::mark_as_internal`). The mark is on the document itself:
+/// Servo reports no `Started` for such a document a link opened, so the adapter's navigator
+/// can't tell it from the page before it (the same `DocumentGeneration`), and the checks of
+/// its head, its end and its commit all run.
 pub(crate) const UNKNOWN_CHECK: &str = r#"(function () {
   try {
-    if (location.origin !== 'null' || !/^https?:$/.test(location.protocol)) return null;
+    if (window.origin !== 'null' || !/^https?:$/.test(location.protocol)) return null;
+    if (document.__sighurtUnknown) return null;
     var body = document.body;
     if (!body || body.children.length !== 1) return null;
     var text = body.textContent;
     if (!/^Unknown content type \((.+)\)\.$/.test(text) &&
         !/^Unable to load font with content type \((.+)\)\.$/.test(text)) return null;
+    Object.defineProperty(document, '__sighurtUnknown', { value: true });
     return location.href;
   } catch (e) { return null; }
 })()"#;
@@ -104,8 +113,6 @@ pub(crate) struct ViewDownloads {
     pub taking: bool,
     /// A hint came while it ran.
     pub again: bool,
-    /// The document an unknown-content download was started for: one per document.
-    pub handled: Option<DocumentGeneration>,
 }
 
 /// The `{url, name}`, `{name, data}` or `{name, error}` objects of one take, as items. Anything
@@ -156,6 +163,16 @@ pub(crate) fn web_url(text: &str) -> Option<String> {
     }
     let url = Url::parse(text).ok()?;
     matches!(url.scheme(), "http" | "https").then(|| url.into())
+}
+
+/// Whether `url` has the origin of `document`'s address (a tuple origin: an opaque one is
+/// nobody's).
+pub(crate) fn same_origin(url: &str, document: Option<&str>) -> bool {
+    let origin = |text: &str| Url::parse(text).ok().map(|u| u.origin());
+    match (origin(url), document.and_then(origin)) {
+        (Some(a), Some(b)) => a.is_tuple() && a == b,
+        _ => false,
+    }
 }
 
 /// The address the unknown-content check answered, if it answered one.
@@ -280,6 +297,17 @@ mod tests {
 
     fn text(s: &str) -> JSValue {
         JSValue::String(s.into())
+    }
+
+    #[test]
+    fn only_the_documents_origin_is_fetched() {
+        let page = Some("http://127.0.0.1:8000/dl/start.html");
+        assert!(same_origin("http://127.0.0.1:8000/dl/plain.txt", page));
+        assert!(!same_origin("http://127.0.0.1:8001/dl/plain.txt", page));
+        assert!(!same_origin("https://127.0.0.1:8000/dl/plain.txt", page));
+        assert!(!same_origin("http://localhost:8000/dl/plain.txt", page));
+        assert!(!same_origin("http://127.0.0.1:8000/", None));
+        assert!(!same_origin("data:text/plain,x", Some("data:text/plain,x")));
     }
 
     #[test]

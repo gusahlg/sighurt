@@ -57,17 +57,16 @@
 //!
 //! Downloads (`crate::download`; Servo 0.7 has none): a top-level document that is Servo's
 //! synthesized "Unknown content type" page (checked at `HeadParsed`, at `Complete` and at a
-//! commit, acted on once per document) becomes `Service::Download` of its address, and, once the
+//! commit, acted on once per document, which the check marks; a top-level attachment is made
+//! one by the vendored servo-script) becomes `Service::Download` of its address, and, once the
 //! browser accepts, the tab goes back to the page before it. A user script installed with the
 //! view's user content sees `a[download]` clicks and script-made saves (detached anchors,
 //! `dispatchEvent`) and queues them in the page; its `console.debug` hint makes the runtime take
 //! the queue and ask `Service::Download` for each item (an address of the document's origin, or
 //! the bytes of a blob or data URL). The browser's own fetch asks [`EngineRuntime::cookie_jar`],
 //! which sends each request to the owner thread (answered by `pump` with Servo's cookies for
-//! that address, `HttpOnly` ones included). What remains: a displayable
-//! `Content-Disposition: attachment` is shown, not downloaded; unknown content in a frame
-//! other than the top-level document is not noticed; the browser fetches an unknown-content
-//! address a second time.
+//! that address, `HttpOnly` ones included). What remains: an attachment or unknown content in
+//! a frame stays in the frame; the browser fetches an unknown-content address a second time.
 //!
 //! Servo keeps its profile (cookies, local storage, HSTS) in the directory the executable
 //! passes. HTTP authentication stays in memory and is never written. This runtime holds
@@ -1229,6 +1228,13 @@ impl<T: ServoTarget> ServoRuntime<T> {
                     if let Ok(value) = result {
                         for item in download::parse_items(value) {
                             let (source, name) = match item {
+                                // Only the document's own origin: the browser fetches it
+                                // with Servo's cookies for that address.
+                                Item::Url { url, .. }
+                                    if !download::same_origin(&url, view.navigator.url()) =>
+                                {
+                                    continue;
+                                }
                                 Item::Url { url, name } => (DownloadSource::Url(url), name),
                                 Item::Data { bytes, name } => (DownloadSource::Data(bytes), name),
                                 Item::Failed => {
@@ -1249,20 +1255,18 @@ impl<T: ServoTarget> ServoRuntime<T> {
                 }
             }
             Note::Download(Scripted::Unknown, document, result) => {
+                // The check answers an address once per document (it marks the document), so
+                // a document is handed over once however many checks ran.
                 let address = result.ok().and_then(|v| download::unknown_address(&v));
-                if let (Some(url), true, true) = (
-                    address,
-                    view.document() == Some(document) && !view.crashed,
-                    view.downloads.handled != Some(document),
-                ) {
+                if let (Some(url), true) =
+                    (address, view.document() == Some(document) && !view.crashed)
+                {
                     // Servo showed nothing of it: the browser fetches the address itself.
                     let service = Service::Download {
                         source: DownloadSource::Url(url),
                         suggested_name: None,
                     };
-                    if ask(view, events, service, Pending::Download { leave: true }).is_some() {
-                        view.downloads.handled = Some(document);
-                    }
+                    ask(view, events, service, Pending::Download { leave: true });
                 }
             }
             Note::Stopped => {
@@ -2211,7 +2215,7 @@ fn begin_unknown_check<T: ServoTarget>(view: &mut View<T>, delegate: &Rc<Delegat
     let (Some(webview), Some(document)) = (view.webview.clone(), view.document()) else {
         return;
     };
-    if view.crashed || view.downloads.handled == Some(document) {
+    if view.crashed {
         return;
     }
     let delegate = Rc::clone(delegate);
