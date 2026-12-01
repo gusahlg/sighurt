@@ -5561,6 +5561,43 @@ fn supervised_sig_guards_against_a_crash_loop_and_gives_up_at_the_third() {
     assert!(stderr.contains("not started again"), "{stderr}");
 }
 
+/// A browser that crashes after `sig` was asked to end is not started again: the wish to end
+/// is not lost with the browser it was passed on to. (SIGTERM is held by the stopped browser;
+/// continued, it takes the lower-numbered SIGSEGV first.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_crash_after_sig_was_asked_to_end_starts_no_new_browser() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut term = Terminal::start_supervised("sup-ending", &["demo://pattern"], "");
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    let browser = term.browser(None);
+    // SAFETY: kill(2) on the browser and on the supervisor.
+    unsafe {
+        libc::kill(browser, libc::SIGSTOP);
+        libc::kill(term.child.id() as i32, libc::SIGTERM);
+    }
+    term.wait(term.got.len(), Duration::from_millis(500), |_| false);
+    // SAFETY: as above.
+    unsafe {
+        libc::kill(browser, libc::SIGSEGV);
+        libc::kill(browser, libc::SIGCONT);
+    }
+    let status = term.exit();
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGSEGV),
+        "{status:?}\n{}",
+        term.context()
+    );
+    assert!(gone(browser));
+    let crashes = term.crashes();
+    assert_eq!(crashes.len(), 1, "{crashes:?}");
+    assert!(crashes[0].ends_with("restart=asked-to-end"), "{crashes:?}");
+}
+
 /// SIGKILL to the supervisor: the browser gets SIGTERM from the kernel, saves and quits,
 /// putting the terminal back.
 #[cfg(target_os = "linux")]

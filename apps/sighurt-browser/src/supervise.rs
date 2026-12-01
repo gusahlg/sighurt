@@ -3,13 +3,20 @@
 //! parent waits for the browser and ends as it ended: with its exit code, or by the signal that
 //! killed it; after a crash (a signal of [`CRASH_SIGNALS`]) it records the crash in
 //! `crashes.log` and starts a new browser, which knows from [`start`]'s value that it follows a
-//! crash. The third crash within [`LOOP_WINDOW`] ends it ([`decide`]). It forwards
-//! [`FORWARDED`] to the browser, so the pid its launcher knows still takes them. For the terminal
-//! frontend it puts the terminal back after the browser died by any signal.
+//! crash. The third crash within [`LOOP_WINDOW`], or the third in a row that came before the
+//! browser had run for [`QUICK`], ends it, and so does a crash of a browser that had been asked
+//! to end ([`decide`]). It forwards [`FORWARDED`] to the browser, so the pid its launcher knows
+//! still takes them. For the terminal frontend it puts the terminal back after the browser died
+//! by any signal.
 //!
-//! The parent is single-threaded and does little: `fork`, `waitid`/`waitpid` (retried on
-//! `EINTR`), `sigaction`, `kill`, `write`, `tcsetattr`; its handlers only `kill` (or note the
-//! signal while no browser runs) and touch atomics. It allocates only after a browser died.
+//! Whether a crash was quick is not read off the clock when the browser is reaped: the kernel
+//! keeps a crashed process until its core dump is written, which can take longer than [`QUICK`].
+//! An alarm [`QUICK`] after the fork has the supervisor look once whether the browser is still
+//! running ([`running`]).
+//!
+//! The parent is single-threaded and does little: `fork`, `alarm`, `waitid`/`waitpid` (retried
+//! on `EINTR`), `sigaction`, `kill`, `write`, `tcsetattr`, one read of `/proc`; its handlers only
+//! `kill` (or note the signal while no browser runs) and touch atomics.
 //!
 //! Owns: forking the browser, waiting for it, forwarding signals, the decision, `crashes.log`,
 //! and the terminal's state as it was before the first browser. Must not own: anything of the
@@ -19,7 +26,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sighurt_core::AfterCrash;
@@ -52,6 +59,8 @@ pub const LOOP_WINDOW: Duration = Duration::from_secs(60);
 const LOOP_CRASHES: usize = 3;
 /// A browser that crashed sooner than this after it started was quick: the next loads no page.
 pub const QUICK: Duration = Duration::from_secs(10);
+/// The signals that ask `sig` to end: a browser that crashes after one is not started again.
+const ENDING: [i32; 4] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
 /// `crashes.log` keeps at most this many records...
 const MAX_RECORDS: usize = 200;
 /// ...and at most this many bytes.
@@ -62,6 +71,10 @@ static BROWSER: AtomicI32 = AtomicI32::new(0);
 /// A forwarded signal that came while no browser ran (between a crash and the next), given to
 /// the next one.
 static PENDING: AtomicI32 = AtomicI32::new(0);
+/// Whether a signal of [`ENDING`] came since the supervisor started.
+static ASKED_TO_END: AtomicBool = AtomicBool::new(false);
+/// Whether the alarm set at the fork has rung and not been looked at.
+static ALARM: AtomicBool = AtomicBool::new(false);
 
 /// How the browser ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,25 +95,43 @@ pub enum Decision {
     /// Record the crash and start a new browser; `quick` when the crashed one lived less than
     /// [`QUICK`].
     Restart { quick: bool },
-    /// Record the crash, say so and end by its signal: the third within [`LOOP_WINDOW`].
-    GiveUp(i32),
+    /// Record the crash, say so and end by its signal: the third within [`LOOP_WINDOW`], or
+    /// (`each_quick`) the third in a row that lived less than [`QUICK`].
+    GiveUp { signal: i32, each_quick: bool },
+    /// Record the crash and end by its signal, saying nothing: `sig` had been asked to end.
+    End(i32),
 }
 
-/// The decision: from how the browser `ended`, how long it `ran`, when the earlier `crashes`
-/// were and the time `now` (all on the supervisor's monotonic clock).
-pub fn decide(ended: Ended, ran: Duration, crashes: &[Duration], now: Duration) -> Decision {
+/// What [`decide`] is told about the browser that ended and the ones before it.
+#[derive(Clone, Copy, Debug)]
+pub struct Run<'a> {
+    /// Whether it was gone, or dying, before it had run for [`QUICK`].
+    pub quick: bool,
+    /// Whether a signal that asks `sig` to end ([`ENDING`]) had come.
+    pub asked_to_end: bool,
+    /// How many browsers in a row, just before this one, crashed quick.
+    pub quick_before: usize,
+    /// When the earlier crashes were, on the supervisor's monotonic clock...
+    pub crashes: &'a [Duration],
+    /// ...and the time now on it.
+    pub now: Duration,
+}
+
+/// The decision: from how the browser `ended` and what is known of its `run`.
+pub fn decide(ended: Ended, run: Run) -> Decision {
     match ended {
         Ended::Exited(code) => Decision::Exit(code),
         Ended::Killed(signal) if !CRASH_SIGNALS.contains(&signal) => Decision::Die(signal),
+        Ended::Killed(signal) if run.asked_to_end => Decision::End(signal),
         Ended::Killed(signal) => {
-            let recent = crashes
-                .iter()
-                .filter(|&&at| at <= now && now - at < LOOP_WINDOW)
+            let recent = (run.crashes.iter())
+                .filter(|&&at| at <= run.now && run.now - at < LOOP_WINDOW)
                 .count();
-            if recent + 1 >= LOOP_CRASHES {
-                Decision::GiveUp(signal)
+            let each_quick = run.quick && run.quick_before + 1 >= LOOP_CRASHES;
+            if recent + 1 >= LOOP_CRASHES || each_quick {
+                Decision::GiveUp { signal, each_quick }
             } else {
-                Decision::Restart { quick: ran < QUICK }
+                Decision::Restart { quick: run.quick }
             }
         }
     }
@@ -121,12 +152,18 @@ pub fn start(frontend: &'static str, terminal: bool) -> Option<AfterCrash> {
     let supervisor = unsafe { libc::getpid() };
     let name = own_name();
     let originals = forward_signals();
+    let alarm = watch_alarm();
     let mut crashes: Vec<Duration> = Vec::new();
+    let mut quick_before = 0;
     let mut after: Option<AfterCrash> = None;
     let mut last_signal = libc::SIGSEGV;
     loop {
+        // Asked to end between a crash and now: no new browser.
+        if after.is_some() && ASKED_TO_END.load(Ordering::SeqCst) {
+            die(last_signal);
+        }
         let started = clock.elapsed();
-        let browser = match fork_browser(supervisor, &name, &originals) {
+        let browser = match fork_browser(supervisor, &name, &originals, &alarm) {
             Fork::Browser => return after,
             Fork::Supervisor(pid) => pid,
             Fork::Failed(error) if after.is_none() => {
@@ -140,14 +177,27 @@ pub fn start(frontend: &'static str, terminal: bool) -> Option<AfterCrash> {
             }
         };
         name_supervisor();
-        let ended = wait(browser);
+        ALARM.store(false, Ordering::SeqCst);
+        // SAFETY: plain alarm(2); the handler only sets a flag.
+        unsafe { libc::alarm(QUICK.as_secs() as libc::c_uint) };
+        let (ended, outlived) = wait(browser);
+        // SAFETY: as above; cancels an alarm that has not rung.
+        unsafe { libc::alarm(0) };
         let now = clock.elapsed();
         if let (Ended::Killed(_), Some(saved)) = (ended, &saved) {
             saved.restore();
         }
+        // Start to reaped, the core dump included: for the record, not for the decision.
         let ran = now.saturating_sub(started);
-        let decision = decide(ended, ran, &crashes, now);
-        let record = |restart: Option<u32>, signal: i32| {
+        let run = Run {
+            quick: !outlived,
+            asked_to_end: ASKED_TO_END.load(Ordering::SeqCst),
+            quick_before,
+            crashes: &crashes,
+            now,
+        };
+        let decision = decide(ended, run);
+        let record = |restart: &str, signal: i32| {
             let line = record_line(SystemTime::now(), frontend, signal, browser, ran, restart);
             if let Some(log) = &log {
                 if let Err(error) = append_record(log, &line) {
@@ -163,9 +213,10 @@ pub fn start(frontend: &'static str, terminal: bool) -> Option<AfterCrash> {
                     unreachable!("a restart follows a crash")
                 };
                 let restart = crashes.len() as u32 + 1;
-                record(Some(restart), signal);
+                record(&restart.to_string(), signal);
                 last_signal = signal;
                 crashes.push(now);
+                quick_before = if quick { quick_before + 1 } else { 0 };
                 after = Some(AfterCrash {
                     signal: signal_name(signal),
                     restart,
@@ -173,18 +224,25 @@ pub fn start(frontend: &'static str, terminal: bool) -> Option<AfterCrash> {
                     log: log.clone(),
                 });
             }
-            Decision::GiveUp(signal) => {
-                record(None, signal);
+            Decision::GiveUp { signal, each_quick } => {
+                record("gave-up", signal);
                 let place = match &log {
                     Some(log) => format!("; they are recorded in {}", log.display()),
                     None => String::new(),
                 };
+                let how = match each_quick {
+                    true => format!("each within {} seconds of its start", QUICK.as_secs()),
+                    false => format!("within {} seconds", LOOP_WINDOW.as_secs()),
+                };
                 eprintln!(
-                    "sig: crashed {LOOP_CRASHES} times within {} seconds ({}), so it is not \
-                     started again{place}",
-                    LOOP_WINDOW.as_secs(),
+                    "sig: crashed {LOOP_CRASHES} times {how} ({}), so it is not started \
+                     again{place}",
                     signal_name(signal),
                 );
+                die(signal);
+            }
+            Decision::End(signal) => {
+                record("asked-to-end", signal);
                 die(signal);
             }
         }
@@ -202,7 +260,12 @@ enum Fork {
 /// after a crash would otherwise inherit from the renamed supervisor, asks (Linux) for SIGTERM
 /// when the supervisor dies, and is the browser; the parent publishes the child's pid, gives it
 /// a signal that came while none ran, and unblocks.
-fn fork_browser(supervisor: libc::pid_t, name: &Name, originals: &[libc::sigaction]) -> Fork {
+fn fork_browser(
+    supervisor: libc::pid_t,
+    name: &Name,
+    originals: &[libc::sigaction],
+    alarm: &libc::sigaction,
+) -> Fork {
     // SAFETY: plain sigset and sigprocmask calls on local sets, before any thread exists; fork in
     // a single-threaded process.
     unsafe {
@@ -221,6 +284,7 @@ fn fork_browser(supervisor: libc::pid_t, name: &Name, originals: &[libc::sigacti
             }
             0 => {
                 restore_dispositions(originals);
+                libc::sigaction(libc::SIGALRM, alarm, std::ptr::null_mut());
                 PENDING.store(0, Ordering::Relaxed);
                 BROWSER.store(0, Ordering::Relaxed);
                 libc::sigprocmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
@@ -287,6 +351,9 @@ extern "C" fn forward(signal: libc::c_int) {
     let errno = errno_location();
     // SAFETY: the thread's errno.
     let saved = unsafe { *errno };
+    if ENDING.contains(&signal) {
+        ASKED_TO_END.store(true, Ordering::SeqCst);
+    }
     match BROWSER.load(Ordering::SeqCst) {
         0 => PENDING.store(signal, Ordering::SeqCst),
         // SAFETY: kill is async-signal-safe.
@@ -340,9 +407,51 @@ fn name_supervisor() {
     }
 }
 
-/// Waits for the browser to end. It is first waited for without being reaped, so its pid stays
-/// taken until the handlers have stopped forwarding to it.
-fn wait(browser: libc::pid_t) -> Ended {
+/// Installs the handler of the alarm that rings [`QUICK`] after a fork: it only sets [`ALARM`],
+/// and without `SA_RESTART`, so that [`wait`] comes back to look. Returns the disposition
+/// SIGALRM had, which the browser gets back.
+fn watch_alarm() -> libc::sigaction {
+    // SAFETY: a zeroed sigaction is a valid value; the handler is async-signal-safe.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = rang as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        libc::sigemptyset(&mut action.sa_mask);
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGALRM, &action, &mut old);
+        old
+    }
+}
+
+/// The alarm's handler.
+extern "C" fn rang(_: libc::c_int) {
+    ALARM.store(true, Ordering::SeqCst);
+}
+
+/// Whether `browser` is running, as opposed to dying: on Linux a process whose core is being
+/// dumped says so in `/proc/<pid>/status` (`CoreDumping: 1`, since Linux 4.15). Elsewhere, and
+/// where that cannot be read, a process not yet reaped counts as running.
+fn running(browser: libc::pid_t) -> bool {
+    #[cfg(target_os = "linux")]
+    if let Ok(status) = fs::read_to_string(format!("/proc/{browser}/status")) {
+        let dumping = (status.lines())
+            .filter_map(|line| line.strip_prefix("CoreDumping:"))
+            .any(|value| value.trim() == "1");
+        let zombie = (status.lines())
+            .filter_map(|line| line.strip_prefix("State:"))
+            .any(|value| value.trim_start().starts_with('Z'));
+        return !dumping && !zombie;
+    }
+    let _ = browser;
+    true
+}
+
+/// Waits for the browser to end; says also whether it outlived [`QUICK`]: whether it was still
+/// running when the alarm set at its fork rang (`false` when it had ended, or was dying, and
+/// when the alarm could not be looked at in time, which errs towards loading no page). It is
+/// first waited for without being reaped, so its pid stays taken until the handlers have
+/// stopped forwarding to it.
+fn wait(browser: libc::pid_t) -> (Ended, bool) {
+    let mut outlived = false;
     loop {
         // SAFETY: a zeroed siginfo_t is a valid out value.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -361,6 +470,9 @@ fn wait(browser: libc::pid_t) -> Ended {
         if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             break;
         }
+        if ALARM.swap(false, Ordering::SeqCst) {
+            outlived = running(browser);
+        }
     }
     BROWSER.store(0, Ordering::SeqCst);
     loop {
@@ -369,17 +481,17 @@ fn wait(browser: libc::pid_t) -> Ended {
         let r = unsafe { libc::waitpid(browser, &mut status, 0) };
         if r == browser {
             if libc::WIFEXITED(status) {
-                return Ended::Exited(libc::WEXITSTATUS(status));
+                return (Ended::Exited(libc::WEXITSTATUS(status)), outlived);
             }
             if libc::WIFSIGNALED(status) {
-                return Ended::Killed(libc::WTERMSIG(status));
+                return (Ended::Killed(libc::WTERMSIG(status)), outlived);
             }
             continue;
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
             eprintln!("sig: lost the browser (waitpid: {error})");
-            return Ended::Exited(1);
+            return (Ended::Exited(1), outlived);
         }
     }
 }
@@ -466,18 +578,18 @@ pub fn signal_name(signal: i32) -> String {
 }
 
 /// One record of `crashes.log`: the time (UTC), sig's version, the frontend, the signal, the
-/// browser's pid, how long it ran, and which restart this is (`gave-up` for none). Nothing of
-/// any page.
+/// browser's pid, how long it ran (to when it was reaped, its core dump included), and which
+/// restart this is (`gave-up` when the supervisor gave up, `asked-to-end` when `sig` had been
+/// asked to end). Nothing of any page.
 fn record_line(
     at: SystemTime,
     frontend: &str,
     signal: i32,
     pid: libc::pid_t,
     ran: Duration,
-    restart: Option<u32>,
+    restart: &str,
 ) -> String {
     let secs = at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let restart = restart.map_or("gave-up".to_owned(), |n| n.to_string());
     format!(
         "{} sig {} frontend={frontend} signal={} pid={pid} ran={:.1}s restart={restart}\n",
         utc(secs),
@@ -561,18 +673,31 @@ mod tests {
 
     const S: Duration = Duration::from_secs(1);
 
+    /// A run that was not quick, of a `sig` nobody asked to end, after `crashes`.
+    fn run(crashes: &[Duration], now: Duration) -> Run<'_> {
+        Run {
+            quick: false,
+            asked_to_end: false,
+            quick_before: 0,
+            crashes,
+            now,
+        }
+    }
+
     #[test]
     fn an_exit_passes_its_code_on() {
         for code in [0, 1, 2, 101, 255] {
             assert_eq!(
-                decide(Ended::Exited(code), S, &[], S * 5),
+                decide(Ended::Exited(code), run(&[], S * 5)),
                 Decision::Exit(code)
             );
-            // Earlier crashes change nothing about an exit.
-            assert_eq!(
-                decide(Ended::Exited(code), S, &[S, S * 2], S * 3),
-                Decision::Exit(code)
-            );
+            // Earlier crashes change nothing about an exit, nor does a wish to end.
+            let earlier = [S, S * 2];
+            let asked = Run {
+                asked_to_end: true,
+                ..run(&earlier, S * 3)
+            };
+            assert_eq!(decide(Ended::Exited(code), asked), Decision::Exit(code));
         }
     }
 
@@ -590,7 +715,7 @@ mod tests {
             libc::SIGXCPU,
         ] {
             assert_eq!(
-                decide(Ended::Killed(signal), S, &[S, S], S * 3),
+                decide(Ended::Killed(signal), run(&[S, S], S * 3)),
                 Decision::Die(signal),
                 "{}",
                 signal_name(signal)
@@ -603,56 +728,90 @@ mod tests {
         for signal in CRASH_SIGNALS {
             let now = S * 1000;
             let ended = Ended::Killed(signal);
+            let gave_up = Decision::GiveUp {
+                signal,
+                each_quick: false,
+            };
             assert_eq!(
-                decide(ended, S * 30, &[], now),
+                decide(ended, run(&[], now)),
                 Decision::Restart { quick: false }
             );
             assert_eq!(
-                decide(ended, S * 30, &[now - S * 30], now),
+                decide(ended, run(&[now - S * 30], now)),
                 Decision::Restart { quick: false }
             );
             assert_eq!(
-                decide(ended, S * 20, &[now - S * 50, now - S * 20], now),
-                Decision::GiveUp(signal)
+                decide(ended, run(&[now - S * 50, now - S * 20], now)),
+                gave_up
             );
             // One of the two earlier crashes fell out of the window: a restart.
             assert_eq!(
-                decide(ended, S * 20, &[now - S * 60, now - S * 20], now),
+                decide(ended, run(&[now - S * 60, now - S * 20], now)),
                 Decision::Restart { quick: false }
             );
             assert_eq!(
-                decide(ended, S * 20, &[now - S * 61, now - S * 59], now),
+                decide(ended, run(&[now - S * 61, now - S * 59], now)),
                 Decision::Restart { quick: false }
             );
             // Many old crashes don't count.
             let old: Vec<_> = (100..200).map(|n| S * n).collect();
             assert_eq!(
-                decide(ended, S * 20, &old, now),
+                decide(ended, run(&old, now)),
                 Decision::Restart { quick: false }
             );
         }
     }
 
     #[test]
-    fn a_crash_within_ten_seconds_of_the_start_is_quick() {
+    fn a_quick_crash_is_said_so_and_the_third_in_a_row_is_the_last() {
         let ended = Ended::Killed(libc::SIGSEGV);
+        let quick = |quick_before, crashes, now| Run {
+            quick: true,
+            quick_before,
+            ..run(crashes, now)
+        };
         assert_eq!(
-            decide(ended, Duration::ZERO, &[], S),
+            decide(ended, quick(0, &[], S)),
+            Decision::Restart { quick: true }
+        );
+        // Slow core dumps keep the crashes more than a minute apart: the clock's rule would
+        // start a fourth browser, and a fifth.
+        let apart = [S * 100, S * 200];
+        assert_eq!(
+            decide(ended, quick(1, &apart[..1], S * 200)),
             Decision::Restart { quick: true }
         );
         assert_eq!(
-            decide(ended, QUICK - Duration::from_millis(1), &[], S * 20),
-            Decision::Restart { quick: true }
+            decide(ended, quick(2, &apart, S * 300)),
+            Decision::GiveUp {
+                signal: libc::SIGSEGV,
+                each_quick: true
+            }
         );
+        // A crash that was not quick breaks the row.
         assert_eq!(
-            decide(ended, QUICK, &[], S * 20),
+            decide(ended, run(&apart, S * 300)),
             Decision::Restart { quick: false }
         );
         // Quick or not, the third within the window gives up.
         assert_eq!(
-            decide(ended, S, &[S * 10, S * 15], S * 16),
-            Decision::GiveUp(libc::SIGSEGV)
+            decide(ended, quick(0, &[S * 10, S * 15], S * 16)),
+            Decision::GiveUp {
+                signal: libc::SIGSEGV,
+                each_quick: false
+            }
         );
+    }
+
+    #[test]
+    fn a_browser_asked_to_end_is_not_started_again_after_its_crash() {
+        for signal in CRASH_SIGNALS {
+            let asked = Run {
+                asked_to_end: true,
+                ..run(&[], S * 5)
+            };
+            assert_eq!(decide(Ended::Killed(signal), asked), Decision::End(signal));
+        }
     }
 
     #[test]
@@ -691,7 +850,7 @@ mod tests {
             libc::SIGSEGV,
             4242,
             Duration::from_millis(12_345),
-            Some(2),
+            "2",
         );
         assert_eq!(
             line,
@@ -701,7 +860,7 @@ mod tests {
                 env!("CARGO_PKG_VERSION")
             )
         );
-        let line = record_line(at, "gui", libc::SIGABRT, 1, S, None);
+        let line = record_line(at, "gui", libc::SIGABRT, 1, S, "gave-up");
         assert!(line.ends_with("signal=SIGABRT pid=1 ran=1.0s restart=gave-up\n"));
         assert_eq!(utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
