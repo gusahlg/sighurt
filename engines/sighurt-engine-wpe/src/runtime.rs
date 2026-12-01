@@ -2537,8 +2537,12 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                     }
                 }
             }
-            // In the extraction's isolated world, where its node ids are.
+            // In the extraction's isolated world, where its node ids are. WebKit keeps a named
+            // world only while something holds it: without the message handler registered in it
+            // (semantics off, as in the window), the world and the hint ids would be gone before
+            // the action that follows a label looks them up ("missing").
             Then::Hints(document, request) => {
+                self.listen(view);
                 if let Some(page) = self.pages.get(&view) {
                     run_script(
                         page,
