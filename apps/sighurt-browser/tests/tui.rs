@@ -4594,3 +4594,66 @@ fn no_restart_and_sig_no_restart_run_no_supervisor() {
     ));
     check(Terminal::start("sup-env", &["demo://pattern"]));
 }
+
+/// With `tests/fixtures/experience.rs` compiled in, the terminal tree has a label line above
+/// the command line: the tab's place, the mode and the zoom, redrawn as they change. It runs
+/// only in a `sig` built so, in a target directory of its own, as
+/// `a_compiled_in_experience_computes_commands_and_starts_modes_by_address` says.
+#[test]
+fn a_label_line_follows_the_mode_the_tabs_and_the_zoom() {
+    let fixture = option_env!("SIGHURT_EXPERIENCE").unwrap_or_default();
+    if !fixture.ends_with("tests/fixtures/experience.rs") {
+        eprintln!("skipped: sig was not built with tests/fixtures/experience.rs");
+        return;
+    }
+    let mut term = Terminal::start_env(
+        "labels",
+        &["demo://pattern"],
+        KITTY_REPLIES,
+        "",
+        Seed::None,
+        "xterm-kitty",
+        false,
+        |_| Vec::new(),
+    );
+    let label_row = |term: &Terminal| screen(&term.got, 80, 24)[22].trim_end().to_owned();
+    let expect = |term: &mut Terminal, keys: &str, text: &str| {
+        let since = term.got.len();
+        if !keys.is_empty() {
+            term.type_bytes(&kitty_keys(keys));
+        }
+        let start = Instant::now();
+        while label_row(term) != text {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "after {keys:?} the label line is {:?}, not {text:?}\n{}",
+                label_row(term),
+                term.context()
+            );
+            term.wait(since, Duration::from_millis(100), |_| false);
+        }
+    };
+    expect(&mut term, "", "[1/1] NORMAL 100%");
+    expect(&mut term, "\x1b", "[1/1] INSERT 100%");
+    expect(&mut term, "\x1b", "[1/1] NORMAL 100%");
+    // `t` opens the new tab's address line; Escape closes it.
+    expect(&mut term, "t", "[2/2] NORMAL 100%");
+    expect(&mut term, "\x1b", "[2/2] NORMAL 100%");
+    expect(&mut term, "+", "[2/2] NORMAL 110%");
+    let rows = screen(&term.got, 80, 24);
+    let dir = Path::new("/data/sig-builds/test-out/round-1129/labels");
+    let _ = fs::create_dir_all(dir);
+    let _ = fs::write(dir.join("tui-grid.txt"), rows.join("\n"));
+    assert!(
+        !rows[23].contains("NORMAL"),
+        "the command line is below the label: {rows:?}"
+    );
+    term.type_bytes(&kitty_keys("q"));
+    let status = term.exit();
+    assert!(
+        status.success(),
+        "sig exited with {status:?}\n{}",
+        term.context()
+    );
+    term.assert_restored();
+}

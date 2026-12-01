@@ -2054,6 +2054,7 @@ impl App {
             keymap_indicator: core.keymap_indicator().map(str::to_owned),
             notice,
             status,
+            labels: core.labels().to_vec(),
         }
     }
 

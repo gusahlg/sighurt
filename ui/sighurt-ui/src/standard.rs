@@ -6,7 +6,9 @@
 //! Its surfaces, bottom to top: [`PAGE`] while it draws the page area (`sig://home`, errors),
 //! [`TABS`] while the tabs are on the left, [`CHROME`] (the tab strip when the tabs are at the
 //! top, and the toolbar) and [`STATUS`] (the status strip, or the overlay while there is status
-//! text, which takes no pointer input so the page under it keeps its hover).
+//! text, which takes no pointer input so the page under it keeps its hover), and up to three
+//! label surfaces (`label-1` to `label-3`, in tree order): a label line is always listed, a
+//! label overlay layer only while its label says something, without pointer input.
 //!
 //! While the window is fullscreen ([`Snapshot::fullscreen`](crate::Snapshot::fullscreen)) it
 //! lists them only while they are needed: while it draws the page area, as always; while the
@@ -129,7 +131,11 @@ fn layout_of(model: &Model) -> ChromeLayout {
             // A layer shown when needed: only while it has something to say (the status line
             // while there is status), and then without pointer input.
             Some(Show::WhenNeeded) => {
-                if model.status_line().is_none() {
+                let says = match surface.label {
+                    Some(id) => model.label_says(id),
+                    None => model.status_line().is_some(),
+                };
+                if !says {
                     continue;
                 }
                 listed.input = InputArea::Rects(Vec::new());

@@ -66,7 +66,7 @@ use sighurt_api::keymap::{
     bind, unbind, Action, Binding, Browser, Custom, Fallback, Frontend, KeySeq, Keys, Mode,
     Outcome, UrlPattern, When, LINE,
 };
-use sighurt_api::ui::Interface;
+use sighurt_api::ui::{Interface, LabelFn, LabelText, Span};
 
 use crate::commands::CommandsBuilder;
 use crate::ui::UiBuilder;
@@ -76,13 +76,13 @@ pub mod prelude {
     pub use crate::commands::{CommandsBuilder, IntoCommands};
     pub use crate::defaults::{close_other_tabs, copy_address, copy_link};
     pub use crate::ui::UiBuilder;
-    pub use crate::{close_tabs_where, custom, Experience, IntoAction, KeysBuilder, Tables};
+    pub use crate::{close_tabs_where, custom, label, Experience, IntoAction, KeysBuilder, Tables};
     pub use sighurt_api::commands::{Command, SentKey};
     pub use sighurt_api::input::KeyEvent;
     pub use sighurt_api::keymap::{
         Action, Browser, Custom, Fallback, Frontend, Mode, Outcome, TabInfo, PLAIN_MODE,
     };
-    pub use sighurt_api::ui::{Anchor, Button, Interface, Kind, Node, Side};
+    pub use sighurt_api::ui::{Anchor, Button, Interface, Kind, LabelText, Node, Side, Span, Tone};
 }
 
 /// The experience a configuration describes: its keys and its interface, as data and functions
@@ -568,6 +568,20 @@ pub fn close_tabs_where(
         .filter_map(|index| std::num::NonZeroUsize::new(index + 1))
         .map(|number| Command::TabClose(Some(number)))
         .collect()
+}
+
+/// A label's text computed by `run`, a function of what the browser shows, described as
+/// `describe` (in the notice if it panics). It answers "what does this line say now": the core
+/// asks it again after every change of the browser's state and the frontends draw it again
+/// only when the answer changed. Nothing asks it on a timer, so a label can't be a clock. It
+/// does no I/O, reads no clock and logs nothing; what it shows of a page is contained (at most
+/// 8 spans and 256 characters, no control or bidi characters). Place it with
+/// [`UiBuilder::label`], [`UiBuilder::overlay_label`] or [`ui::TerminalUi::label`].
+pub fn label(
+    describe: &str,
+    run: impl Fn(&dyn Browser) -> Vec<Span> + Send + Sync + 'static,
+) -> LabelText {
+    LabelText::Custom(LabelFn::new(describe, run))
 }
 
 #[cfg(test)]

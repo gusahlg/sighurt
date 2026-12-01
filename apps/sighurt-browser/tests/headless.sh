@@ -100,6 +100,11 @@
 #               ends the supervisor by SIGSEGV; then SIGTERM to a new supervisor saves and both
 #               exit 0, SIGKILL to one makes its browser quit by itself, and a normal quit's
 #               exit code passes through
+#   labels      the labels of tests/fixtures/experience.rs (a sig built with it
+#               as SIGHURT_EXPERIENCE, in a target directory of its own) in a GPU compositor with "cpu",
+#               "wgpu" and "vulkan": the two label lines are surfaces of their own, a page
+#               animating under them paints no chrome, a zoom repaints only label surfaces, the
+#               insert mode's corner layer comes and goes with the mode
 #   renderers   the chrome's renderers in a GPU compositor (--renderer gles2): the same steps
 #               (tab churn that hides the page surface right after a frame, a resize storm, a
 #               zero-height window and back, scale 1.5, a storm of scales (1.25, 2, 1.75, 1.33)
@@ -126,7 +131,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: headless.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example commands actions settings history fullscreen pages home config-page terminal-page supervisor renderers)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example commands actions settings history fullscreen pages home config-page terminal-page supervisor renderers labels)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (with other features); this link keeps the binary these
   # runs use. It is made under the same hold of the machine's lock as the build, so no other
@@ -140,11 +145,25 @@ if [[ ${1:-} != --inside ]]; then
   else
     $link || exit 1
   fi
+  # `labels` runs a sig with tests/fixtures/experience.rs compiled in: built with
+  # SIGHURT_EXPERIENCE in a target directory of its own, so the shared one keeps the tree's.
+  if [[ " ${scenarios[*]} " == *" labels "* ]]; then
+    fixture=$repo/apps/sighurt-browser/tests/fixtures/experience.rs
+    ftdir=$tdir/experience-fixture
+    flink="ln -f $ftdir/debug/sig $tdir/debug/sig-headless-labels"
+    if [[ $build == 1 ]]; then
+      SIG_WHAT="build sig (demo engine, the fixture experience) for headless tests" tools/heavy bash -c \
+        "SIGHURT_EXPERIENCE=$fixture CARGO_TARGET_DIR=$ftdir cargo build -p sighurt-browser --no-default-features \
+         --features engine-demo,engine-wasm,render-wgpu,render-vulkan --bins && $flink" || exit 1
+    else
+      $flink || exit 1
+    fi
+  fi
   failed=0
   for scenario in "${scenarios[@]}"; do
     # wgpu presents through Vulkan swapchains, which only a GPU compositor composites.
     sway=()
-    [[ $scenario == renderers ]] && sway=(--renderer gles2)
+    [[ $scenario == renderers || $scenario == labels ]] && sway=(--renderer gles2)
     tools/heavy tools/headless-sway "${sway[@]}" -- "$0" --inside "$out/$scenario" "$scenario"
     failed=$((failed + $?))
   done
@@ -207,7 +226,7 @@ key() { wtype "$@"; sleep 0.25; }
 
 sig_pid=
 start_sig() {
-  "$tdir/debug/sig-headless-e2e" --diagnostics "$out/diag.json" "$@" > "$out/sig.log" 2>&1 &
+  "${sig_bin:-$tdir/debug/sig-headless-e2e}" --diagnostics "$out/diag.json" "$@" > "$out/sig.log" 2>&1 &
   sig_pid=$!
   sleep 2
 }
@@ -925,6 +944,62 @@ CONF
   key -M ctrl q -m ctrl
   wait "$sig_pid"; code=$?
   check "ctrl-q exits cleanly" "$code" "exit code $code"
+  ;;
+
+labels)
+  # The experience's labels (tests/fixtures/experience.rs, compiled into sig-headless-labels), with each
+  # renderer: a fixed line at the top, the tab's place, the mode and the zoom at the bottom, and
+  # the insert mode over the page's top-right corner while it is on.
+  if [[ ${SIG_SWAY_RENDERER:-} != gles2 ]]; then
+    check "a GPU compositor for wgpu" 1 "sway runs ${SIG_SWAY_RENDERER:-?}; this scenario needs gles2"
+    finish
+  fi
+  sed -i 's/^keymap = "bindings"/keymap = "example"/' "$out/config/sighurt/config.toml"
+  cp "$out/config/sighurt/config.toml" "$out/base.toml"
+  sig_bin=$tdir/debug/sig-headless-labels
+  point 640 400
+  roles="sorted(x['role'] for x in t if x['role'].startswith('label') and x['mapped'])"
+  paints="c['chrome_paints'], c['paints_chrome'], c['paints_status'], c['paints_page']"
+  for renderer in cpu wgpu vulkan; do
+    step "── $renderer"
+    { cat "$out/base.toml"; printf '[ui]\nrenderer = "%s"\n' "$renderer"; } > "$out/config/sighurt/config.toml"
+    rm -rf "$out/state" && mkdir -p "$out/state"
+    start_sig demo://animation demo://pattern
+    key -M alt 1 -m alt
+    shot "$renderer-01-lines" 1
+    check "$renderer: the two label lines are surfaces" \
+      "$([[ $(diag "$roles") == "['label-1', 'label-3']" ]]; echo $?)" "$(diag "$roles")"
+    before=$(diag "$paints")
+    sleep 3
+    after=$(diag "$paints")
+    check "$renderer: the page animating under the labels paints no chrome" \
+      "$([[ $before == "$after" ]]; echo $?)" "$before → $after (all, chrome, status, page)"
+    key +
+    sleep 0.5
+    zoomed=$(diag "$paints")
+    check "$renderer: a changed label paints only label surfaces" \
+      "$(python3 -c "a=$after; b=$zoomed; print(0 if b[0]>a[0] and b[1:]==a[1:] else 1)")" \
+      "$after → $zoomed (all, chrome, status, page)"
+    shot "$renderer-02-zoomed"
+    key -k Escape
+    shot "$renderer-03-insert"
+    check "$renderer: the insert layer shows in insert" \
+      "$([[ $(diag "$roles") == "['label-1', 'label-2', 'label-3']" ]]; echo $?)" "$(diag "$roles")"
+    key -k Escape
+    sleep 0.5
+    check "$renderer: and goes with it" \
+      "$([[ $(diag "$roles") == "['label-1', 'label-3']" ]]; echo $?)" "$(diag "$roles")"
+    echo "$renderer: $(diag "d['renderer']['name'], d['renderer']['fallbacks']")" >> "$out/renderers.txt"
+    check "$renderer: drawn by $renderer, no fallback" \
+      "$(diag "0 if d['renderer']['name']=='$renderer' and d['renderer']['fallbacks']==0 else 1")" \
+      "$(diag "d['renderer']['name'], d['renderer']['fallbacks']")"
+    key -M ctrl q -m ctrl
+    wait "$sig_pid"; code=$?
+    check "$renderer: quits cleanly" "$code" "exit code $code"
+    grep -q panicked "$out/sig.log" && check "$renderer: no panic" 1 "see $renderer.log"
+    mv "$out/sig.log" "$out/$renderer.log"
+  done
+  : > "$out/sig.log"
   ;;
 
 renderers)

@@ -108,12 +108,13 @@ use sighurt_api::services::{
     ServiceError, ServiceReply, ServiceRequest, ServiceResult,
 };
 use sighurt_api::settings::Table;
-use sighurt_api::ui::Interface;
+use sighurt_api::ui::{Interface, Span};
 use url::Url;
 
 use crate::config::{Config, ConfigError, EngineSettings, Storage};
 use crate::fullscreen::Fullscreen;
 use crate::keys::{KeyOutcome, KeyState};
+use crate::labels::Labels;
 use crate::navigation::{
     NavigationKind, Record, Segment, Switch, SwitchInto, MAX_SEGMENTS, RETAINED_VIEWS,
 };
@@ -699,6 +700,8 @@ pub struct BrowserState {
     pub(crate) seat: SeatId,
     /// What the keymap said about itself after the last update.
     indicator: Option<String>,
+    /// What the labels of the frontend's tree said after the last update.
+    labels: Labels,
     /// The chrome `sig` runs: the configuration's when it started.
     chrome: String,
     /// `[ui] renderer` when `sig` started: what the window chose its renderer by.
@@ -1308,6 +1311,7 @@ impl BrowserState {
             buttons: HashSet::new(),
             seat: SeatId::next(),
             indicator: None,
+            labels: Labels::default(),
             chrome: config.chrome().to_owned(),
             renderer: config.renderer().to_owned(),
             launched: env
@@ -1349,6 +1353,22 @@ impl BrowserState {
     /// Which part of the window has the keyboard.
     pub fn focus(&self) -> KeyboardFocus {
         self.focus
+    }
+
+    /// What the labels of the frontend's tree say, by label id, in tree order: bounded and
+    /// contained (`sighurt_api::ui::contain_spans`), evaluated after every update. A label
+    /// that says nothing has no spans.
+    pub fn labels(&self) -> &[(u16, Vec<Span>)] {
+        self.labels.shown()
+    }
+
+    /// What the label `id` says; nothing for a label the tree doesn't have.
+    pub fn label(&self, id: u16) -> &[Span] {
+        self.labels
+            .shown()
+            .iter()
+            .find(|(label, _)| *label == id)
+            .map_or(&[], |(_, spans)| spans.as_slice())
     }
 
     /// What the keymap says about itself, for the chrome to show ("NORMAL"). The executable
@@ -4124,6 +4144,25 @@ impl BrowserState {
             self.indicator = self.keys.indicator().map(str::to_owned);
             fx.chrome = true;
         }
+        self.relabel(fx);
+    }
+
+    /// Evaluates the labels of the frontend's tree with the browser as the update left it; what
+    /// they say changing redraws the chrome.
+    fn relabel(&mut self, fx: &mut Fx) {
+        let browser = CoreBrowser {
+            tabs: &self.tabs,
+            views: &self.views,
+            active: self.active,
+            context: self.key_context(),
+            env: &self.env,
+            fullscreen: self.page_fullscreen(),
+            mode: self.keys.mode_name(),
+        };
+        let tree = self.config.interface().tree(self.env.frontend);
+        let (changed, notices) = self.labels.update(tree, &browser);
+        fx.chrome |= changed;
+        notify(notices, fx);
     }
 }
 

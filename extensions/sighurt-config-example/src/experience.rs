@@ -74,6 +74,29 @@ pub fn experience() -> Experience {
     //         .auto_on("https://docs.google.com")
     //         .bind("f12", "input.mode normal");
     //
+    // A line of your own text, computed from what the browser shows, at the bottom of the
+    // window (above the status strip) and of the terminal (above the command line). It is
+    // asked again whenever the browser's state changes, never on a timer; a tone is the
+    // theme's, never a colour:
+    //
+    //     let place = label("place, mode and zoom", |b| {
+    //         let zoom = b.active().map_or(1.0, |tab| tab.zoom);
+    //         vec![
+    //             Span::new(format!("[{}/{}] ", b.active_tab() + 1, b.tab_count()), Tone::Dim),
+    //             Span::new(b.mode().to_uppercase(), Tone::Accent),
+    //             Span::new(format!(" {:.0}%", zoom * 100.0), Tone::Muted),
+    //         ]
+    //     });
+    //     sig.ui.label(Side::Bottom, place.clone());
+    //     sig.ui.terminal.label(Side::Bottom, place);
+    //
+    // and text over the page's corner, shown only while it says something:
+    //
+    //     sig.ui.overlay_label(Anchor::TopRight, label("the insert mode", |b| match b.mode() {
+    //         "insert" => vec![Span::new("INSERT", Tone::Error)],
+    //         _ => Vec::new(),
+    //     }));
+    //
     // A gentler normal mode, which gives the page the keys it doesn't bind:
     //
     //     sig.keys.normal().unmatched(Fallback::Pass);
