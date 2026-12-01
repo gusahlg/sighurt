@@ -2385,10 +2385,19 @@ PY
 
 supervisor)
   unset SIG_NO_RESTART
-  # No core dumps here: the kernel keeps a crashed browser until its dump is written (17 s for
-  # this sig on a busy machine, 1 December 2026), and the supervisor starts the next one only
-  # then, so three crashes would not fit the minute this scenario is about.
+  # No core dumps here: the kernel keeps a crashed browser until its dump is written, and the
+  # supervisor starts the next one only then; these crashes are not worth a stored core either.
   ulimit -c 0
+  # segv PID: kills a browser by SIGSEGV. One signal is not enough for a window sig: Rust's
+  # runtime handles SIGSEGV to tell a stack overflow, and for one that kill(2) sent (no fault
+  # repeats it) its handler only puts the default action back and returns. The next one kills.
+  # (The terminal frontend's own handler dies at the first; tests/tui.rs sends one.)
+  segv() {
+    for _ in 1 2 3 4 5; do
+      kill -SEGV "$1" 2>/dev/null || return 0
+      sleep 0.3
+    done
+  }
   # browser [OLD]: the supervisor's one child other than OLD, waited for up to 60 s.
   browser() {
     local pid
@@ -2417,7 +2426,7 @@ supervisor)
   check "SIGUSR1 to the supervisor is the browser's report" "$(diag "0 if len(d['tabs'])==2 else 1")" "$(tabs_now)"
   sleep 10
   step "SIGSEGV to the browser after 10 s"
-  kill -SEGV "$b1"
+  segv "$b1"
   b2=$(browser "$b1")
   sleep 2
   shot 01-after-crash 0
@@ -2430,14 +2439,14 @@ supervisor)
     "$([[ $(crashes) == 1 && $(stat -c %a "$out/state/sighurt/crashes.log") == 600 ]] && ! grep -q demo "$out/state/sighurt/crashes.log"; echo $?)" \
     "$(cat "$out/state/sighurt/crashes.log" 2>/dev/null)"
   step "SIGSEGV again within 10 s of the restart"
-  kill -SEGV "$b2"
+  segv "$b2"
   b3=$(browser "$b2")
   sleep 2
   shot 02-quick-crash 0
   check "the guard: a home tab after the two restored, shown, and no page view" \
     "$(diag "0 if len(d['tabs'])==3 and d['active_tab']==3 and not any(x['role']=='view' for x in t) else 1")" "$(tabs_now)"
   step "the third crash within a minute"
-  kill -SEGV "$b3"
+  segv "$b3"
   ended
   check "the supervisor gives up and dies by SIGSEGV" "$([[ $code == $((128 + 11)) && $(crashes) == 3 ]]; echo $?)" \
     "exit $code; $(tail -1 "$out/state/sighurt/crashes.log")"

@@ -5336,11 +5336,17 @@ Newest last. Each entry says what was decided and why.
     and 2057ee4). The supervisor is not a sandbox. *Found on the first full run of its scenario,
     on 1 December*: a browser started after a crash inherited the name `sig-supervisor`, so
     `pkill -x sig` missed it; every browser now takes back the name `sig` was started with
-    (`PR_GET_NAME` before the first fork, commit 8c0e8f3). The same run showed that the restart
-    follows the core dump: the status of a crashed browser arrives when the kernel has written
-    its core, 17 s under `systemd-coredump` for a `sig` with the demo engine on a busy machine,
-    and the dying process holds the session lock until then. The scenario and the pty tests now
-    turn core dumps off and bound their waits (178). *Evidence*: the unit tests of `decide` and
+    (`PR_GET_NAME` before the first fork, commit 8c0e8f3). The scenario's seven failures in
+    that run were first misread as a core dump of 17 s. The final verification showed the cause,
+    which is the test's: one `kill -SEGV` does not kill a window `sig` (Rust's runtime handles
+    SIGSEGV to tell a stack overflow, and for one that `kill` sent its handler only puts the
+    default action back), so the scenario's first signal killed nothing and its later ones were
+    one browser behind; the 17 s were the time to its next signal, and that `sig`'s dump took
+    under a second. What stays true is that the restart follows the core dump: the status of a
+    crashed browser arrives when the kernel has written its core, 4.7 to 10.8 s for the
+    installed `sig` by the desktop's journal (179), and the dying process holds the session
+    lock until then. The scenario now sends the signal twice, and it and the pty tests turn
+    core dumps off and bound their waits (178). *Evidence*: the unit tests of `decide` and
     `bound_log`; the core's tests of the notice, the command line after a crash and the guard;
     `tests/tui.rs` `supervised_*` on louise-pc, 6 of 6 after commit 56110af (the first run
     failed 2 of 6; that commit moves the supervisor's termios to rustix, as the terminal
@@ -5879,18 +5885,21 @@ Newest last. Each entry says what was decided and why.
     merge).
 
 178. **The test scripts no longer hold the machine** (1 December 2026). Two incidents of that
-    day taught it. First, the supervisor scenario of `headless.sh` waited without bound for a
-    browser under louise-pc's lock: the crashed browser took 17 s to be reaped (the core dump
-    through `systemd-coredump`), the scenario waited 10 s for the next one and then forever, and
-    held the machine's lock for 90 minutes until the lead ended it by SIGTERM to the test's
-    supervisor. Second, a run of `headless.sh` that was cut off left `wtype -s 3600000` behind:
+    day taught it. First, the supervisor scenario of `headless.sh` waited without bound under
+    louise-pc's lock: its first `kill -SEGV` killed nothing (Rust's runtime takes the first
+    SIGSEGV that `kill` sends and only puts the default action back; the lead first read the
+    delay as a core dump of 17 s, which it was not, 167), so the scenario was one browser behind
+    its own signals, waited for a supervisor that had no reason to end, and held the machine's
+    lock for 90 minutes until the lead ended it by SIGTERM to the test's supervisor. Second, a
+    run of `headless.sh` that was cut off left `wtype -s 3600000` behind:
     the compositor was gone, the helper slept on, and it had inherited the lock from
     `tools/heavy`, so every job on louise-pc waited an hour (the ask lane's first run, killed by
     its own timeout; nothing was killed by hand). The rule: whatever a command leaves running
     holds `/tmp/gusahlg-heavy.lock`, and the kernel keeps a crashed process until its dump is
     written. So every scenario of `headless.sh` is ended after 30 minutes (`timeout 1800`,
-    commit 8312e5d); the supervisor scenario turns core dumps off (`ulimit -c 0`), waits 60 s
-    for a browser and ends a supervisor that has not ended in 90 s, and the supervised runs of
+    commit 8312e5d); the supervisor scenario turns core dumps off (`ulimit -c 0`), kills a
+    browser with SIGSEGV sent twice (`segv`), waits 60 s for the next one and ends a supervisor
+    that has not ended in 90 s, and the supervised runs of
     `tests/tui.rs` set `RLIMIT_CORE` 0; and each of the 27 `wtype -s` keyboards the scripts keep
     plugged in starts with `setpriv --pdeathsig TERM`, so it dies with its script however that
     ends (commit 8b34fc8; the scripts of `headless.sh`, `ui/sighurt-ui`, `engines.sh`,
