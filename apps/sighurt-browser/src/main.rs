@@ -26,6 +26,10 @@
 //! On Unix an interactive run forks before any of that (`supervise`): the process started is
 //! the crash supervisor, which passes signals on, ends as the browser ended and starts it again
 //! after a crash; its child is the browser (`docs/rewrite/recover-2026-11-29.md`).
+//! `--tab [ADDRESS...]` first hands the addresses to the `sig` already running, over the socket
+//! beside its session lock (`sighurt_runtime::remote`), and ends when that `sig` took them; with
+//! none running it goes on as if it had not been given. It runs before the fork, so before
+//! any thread, engine, window or terminal.
 //! `--dump URL` needs neither: it prints the page as text from a session with no terminal
 //! (`sighurt_tui::dump`).
 //!
@@ -73,6 +77,10 @@ Options:
       --timeout SECS       With --dump, give up after SECS seconds (default 30)
       --diagnostics FILE   Write the diagnostics to FILE as JSON at exit and on SIGUSR1
       --engine ENGINE      The engine this run starts with, overriding [engines] default
+      --tab                Hand the addresses to the sig that is already running, which opens
+                           them as tabs (no address: one new tab), and exit; when none is
+                           running, or --engine is given, start a sig as without --tab. For
+                           desktop entries: Exec=sig --tab %U. Not with --dump or --check-config
       --gui                Open a Wayland window, even from a terminal
       --tui                Run in the terminal on stdout. Its log, and anything else written
                            to stderr, goes to $XDG_STATE_HOME/sighurt/tui.log
@@ -111,6 +119,8 @@ struct Args {
     no_restart: bool,
     /// `--check-config`.
     check_config: bool,
+    /// `--tab`: hand the addresses to the running `sig` first.
+    tab: bool,
 }
 
 /// What `--dump` is asked for. Only the terminal frontend runs it.
@@ -138,6 +148,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, ExitCode> 
         dump: None,
         no_restart: false,
         check_config: false,
+        tab: false,
     };
     let (mut width, mut timeout) = (None, None);
     let mut args = args.into_iter();
@@ -191,6 +202,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, ExitCode> 
                 }
             }
             "--no-restart" => parsed.no_restart = true,
+            "--tab" => parsed.tab = true,
             "--gui" | "--tui" => {
                 let choice = if arg == "--gui" {
                     Choice::Gui
@@ -207,6 +219,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, ExitCode> 
             }
             _ => parsed.open.push(open_request(&arg)),
         }
+    }
+    if parsed.tab && (parsed.dump.is_some() || parsed.check_config) {
+        return Err(usage_error("--tab excludes --dump and --check-config"));
+    }
+    if parsed.tab && cfg!(not(unix)) {
+        return Err(usage_error("--tab is not available on this system"));
     }
     match &mut parsed.dump {
         Some(_) if parsed.frontend.is_some() => {
@@ -507,6 +525,27 @@ fn install_signal_handlers() -> std::io::Result<Signals> {
     Ok(Signals::none())
 }
 
+/// `--tab`: gives `open` to the `sig` listening in this run's state directory. Whether it took
+/// them; if not, the caller starts `sig` itself. The activation token the desktop gave this
+/// process goes along when it is one the protocol takes.
+fn hand_over(open: &[OpenRequest]) -> bool {
+    let Some(socket) = sighurt_runtime::remote::socket_path() else {
+        return false;
+    };
+    let addresses: Vec<String> = open.iter().map(|o| o.input.clone()).collect();
+    let token = std::env::var("XDG_ACTIVATION_TOKEN")
+        .ok()
+        .filter(|t| !t.is_empty() && t.len() <= sighurt_runtime::remote::MAX_TOKEN)
+        .filter(|t| t.bytes().all(|b| b.is_ascii_graphic()));
+    match sighurt_runtime::remote::send(&socket, &addresses, token.as_deref()) {
+        Ok(()) => true,
+        Err(why) => {
+            log::debug!("--tab: no running sig took the addresses: {why}");
+            false
+        }
+    }
+}
+
 fn main() -> ExitCode {
     run(sighurt_config_example::configure())
 }
@@ -526,6 +565,10 @@ fn run(experience: sighurt_config::Experience) -> ExitCode {
         Ok(args) => args,
         Err(code) => return code,
     };
+    // Before anything starts: the running `sig`, if there is one, takes the addresses.
+    if args.tab && args.engine.is_none() && hand_over(&args.open) {
+        return ExitCode::SUCCESS;
+    }
     // Built and checked once, for both frontends.
     let experience = Checked::new(experience);
     // Like `--dump`, never supervised: it starts nothing and ends here.
@@ -817,6 +860,22 @@ mod tests {
         assert!(args(&["--dump", "x", "y"]).is_err());
         assert!(args(&["--width", "20"]).is_err());
         assert!(USAGE.contains("--dump URL"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tab_keeps_its_addresses_and_excludes_dump_and_check_config() {
+        let parsed = args(&["--tab", "demo://pattern", "example.com"])
+            .ok()
+            .unwrap();
+        assert!(parsed.tab);
+        assert_eq!(parsed.open.len(), 2);
+        assert!(!args(&["x"]).ok().unwrap().tab);
+        assert!(args(&["--tab"]).ok().unwrap().open.is_empty());
+        assert!(args(&["--tab", "--dump", "x"]).is_err());
+        assert!(args(&["--tab", "--check-config"]).is_err());
+        assert!(args(&["--tab", "--tui", "x"]).is_ok());
+        assert!(USAGE.contains("--tab"));
     }
 
     #[test]
