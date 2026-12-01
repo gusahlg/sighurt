@@ -382,15 +382,17 @@ forward = "page.forward"
 # or chrome), that runs one built-in command or a list of up to 8, in order. Keys, the mouse's
 # buttons and the command line (":help") run them like built-in ones. They take no argument
 # (":help keys" is an error). A command here runs built-in commands only, never another of
-# these, and there are at most 64. A bare word that isn't defined here is an unknown command,
+# these, and there are at most 64. The experience compiled into sig defines commands too,
+# some computed when they run, which take an argument (the rest of the line); yours replace
+# them by name, and theirs replace these. A bare word defined nowhere is an unknown command,
 # in the file as on the command line. Yours merge with these by name: set one to replace it.
 #
 #   [commands]
 #   wiki = "tab.new https://en.wikipedia.org/"
 #   reading = ["page.zoom-reset", "page.zoom-in", "page.zoom-in"]
 #
-# help opens sig://help, sig's own help, in a new tab; the experience binds it to
-# ? and f1.
+# help opens sig://help, sig's own help, in a new tab; the default experience defines it as
+# well, with the same meaning, and binds it to ? and f1.
 
 [commands]
 help = "tab.new sig://help"

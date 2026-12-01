@@ -20,6 +20,9 @@
 # records the process tree's RSS and the idle CPU of the whole tree over 10 s.
 # Screenshots and logs go to OUT; look at the screenshots. Exits with the number of failed checks.
 set -u
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$repo"
 tdir=$(realpath -m "${CARGO_TARGET_DIR:-target}")

@@ -335,7 +335,7 @@ mod tests {
                 .iter()
                 .map(|p| ((*p).to_owned(), grants))
                 .collect::<BTreeMap<_, _>>(),
-            keys: crate::registry::experience().0,
+            keys: crate::registry::Checked::default().keys().clone(),
             frontend: Frontend::Terminal,
             ..Environment::default()
         }

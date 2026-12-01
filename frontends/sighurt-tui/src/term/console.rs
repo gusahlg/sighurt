@@ -984,7 +984,9 @@ fn install_panic_hook() {
             Ok(current) => current.clone(),
             Err(_) => None,
         };
-        if let Some(shared) = current {
+        // A function of the experience that panics in its guard is caught, and the loop goes
+        // on in the console as it is (`sighurt_core::guard`).
+        if let Some(shared) = current.filter(|_| !sighurt_core::guard::guarded()) {
             if shared.owner == unsafe { GetCurrentThreadId() } {
                 let _ = restore_shared(&shared);
             }

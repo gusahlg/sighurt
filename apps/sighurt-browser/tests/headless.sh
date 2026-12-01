@@ -28,6 +28,8 @@
 #               and the page; :tab.new with an address, :tab.move left, u (tab.reopen) after
 #               x; find in page (:page.find, n, N, the find field opened with /, Enter and
 #               Escape); q quits, and the session has the moved tab first
+#   commands    the experience's own command (the default experience's help) from the command
+#               line, a [keys] binding and a mouse button ([input.buttons]): each opens a tab
 #   settings    `zoom` for new tabs and page.zoom-reset, kept by open tabs across a reload;
 #               page.open-in, and its errors (an engine the build lacks, a sig: page, the
 #               latter in the status strip over the home page); an engine setting
@@ -104,6 +106,9 @@
 #
 # Exits with the number of failed checks.
 set -u
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$repo"
 
@@ -113,7 +118,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: headless.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example settings history fullscreen pages home config-page terminal-page supervisor renderers)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example commands settings history fullscreen pages home config-page terminal-page supervisor renderers)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (with other features); this link keeps the binary these
   # runs use. It is made under the same hold of the machine's lock as the build, so no other
@@ -1863,6 +1868,44 @@ supervisor)
   key -M ctrl q -m ctrl
   wait "$sig_pid"; code=$?
   check "a normal quit: the exit code passes through" "$([[ $code == 0 ]]; echo $?)" "exit $code"
+  ;;
+
+commands)
+  # The experience's commands, reached three ways: the default experience defines help.
+  cat > "$out/config/sighurt/config.toml" <<'CONF'
+version = 1
+[engines]
+default = "demo"
+[routing.demo]
+schemes = ["demo"]
+[keys]
+"ctrl-g" = "help"
+[input.buttons]
+forward = "help"
+CONF
+  start_sig demo://pattern
+  tab_count="len(d['tabs'])"
+  check "the configuration is valid: no notice" "$(diag "0 if d['status']!='notice' else 1")" "$(diag "d['status']")"
+  step ":help from the command line"
+  key ':'
+  wtype help
+  key -k Return
+  sleep 1
+  check ":help opens a tab" "$(diag "0 if $tab_count==2 else 1")" "$(diag "$tab_count") tabs"
+  step "ctrl-g, bound to help in [keys]"
+  key -M alt 1 -m alt
+  key -M ctrl g -m ctrl
+  sleep 1
+  check "ctrl-g opens a tab" "$(diag "0 if $tab_count==3 else 1")" "$(diag "$tab_count") tabs"
+  step "the forward button over the page, help in [input.buttons]"
+  key -M alt 1 -m alt
+  point 640 400
+  echo click extra >&3
+  sleep 1
+  check "the forward button opens a tab" "$(diag "0 if $tab_count==4 else 1")" "$(diag "$tab_count") tabs"
+  key -M alt 1 -m alt
+  key q
+  wait "$sig_pid"
   ;;
 
 disconnect)

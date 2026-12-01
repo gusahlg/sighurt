@@ -10,7 +10,7 @@ mod fuzz;
 use std::time::Duration;
 
 use fuzz::{iterations, run, Rng};
-use sighurt_api::commands::{Command, CommandSet, SentKey, TabMove, MAX_FIND};
+use sighurt_api::commands::{Command, CommandSet, CustomCommand, SentKey, TabMove, MAX_FIND};
 use sighurt_api::input::{ButtonState, Key, KeyCode, KeyEvent, Modifiers};
 use sighurt_api::keymap::{Chord, Frontend, KeySeq, UrlPattern};
 use sighurt_api::ui::{Anchor, Button, Component, Kind, LabelText, Layer, Node, Show, Side, Size};
@@ -261,6 +261,56 @@ fn fuzz_the_new_commands() {
             Ok(&command),
             "round trip"
         );
+    });
+}
+
+/// Commands of the configuration's own, registered as a checked set knows them (an alias, a
+/// computed command, and a computed command overriding an alias's name), typed with arguments
+/// of every kind: they parse, round-trip through `Display` with the same set (what `Keys::check`
+/// does), and an alias never gets an argument.
+#[test]
+fn fuzz_custom_commands_round_trip_with_their_descriptors() {
+    let known = [
+        CustomCommand {
+            name: "help".into(),
+            argument: false,
+        },
+        CustomCommand {
+            name: "gh".into(),
+            argument: true,
+        },
+        CustomCommand {
+            name: "up-2".into(),
+            argument: true,
+        },
+    ];
+    run("fuzz_custom_commands", iterations(100) * 5, LIMIT, |case| {
+        let rng = &mut case.rng;
+        let name = *rng.pick(&["help", "gh", "up-2", "nope", "Help", "tab", "gh.x"]);
+        let separator = *rng.pick(&[" ", "  ", "\t", "\n", "\u{a0}", "\u{2003}", ""]);
+        let mut text = format!("{name}{separator}{}", argument(rng));
+        if rng.one_in(4) {
+            text = rng.mutate(&text);
+        }
+        case.note(|| format!("{text:?}"));
+        let set = CommandSet::ANY.with_custom_commands(&known);
+        let Ok(command) = set.parse(&text) else {
+            return;
+        };
+        let shown = command.to_string();
+        case.note(|| format!("{text:?} parsed to {command:?}, shown as {shown:?}"));
+        assert_eq!(set.parse(&shown).as_ref(), Ok(&command), "round trip");
+        assert_eq!(set.parse(&shown).unwrap().to_string(), shown, "canonical");
+        if let Command::Custom(name, argument) = &command {
+            assert!(["help", "gh", "up-2"].contains(&name.as_str()), "{name}");
+            assert!(
+                name != "help" || argument.is_none(),
+                "an alias got {argument:?}"
+            );
+            if let Some(argument) = argument {
+                assert!(!argument.is_empty() && argument.trim() == argument);
+            }
+        }
     });
 }
 

@@ -40,7 +40,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use sighurt_api::commands::{Command, CommandSet};
+use sighurt_api::commands::{Command, CommandSet, Definition};
 use sighurt_api::ids::{DocumentGeneration, SeatId, TabId, ViewId};
 use sighurt_api::input::{ButtonState, KeyCode, KeyEvent, KeyboardFocus};
 use sighurt_api::keymap::{
@@ -48,6 +48,8 @@ use sighurt_api::keymap::{
     KeySeq, KeyTable, Keys, Outcome, Situation, UrlPattern, When,
 };
 use sighurt_api::settings::{Table, Value};
+
+use crate::guard::{guard, Panicked};
 
 /// The most `[keys.url."<pattern>"]` tables in one key table (and in each
 /// `[keys.mode.<name>.url]`).
@@ -370,6 +372,22 @@ pub struct Engine {
     pending: Option<Pending>,
     held: Option<Held>,
     indicator: String,
+    /// The experience's functions that panicked since [`Engine::take_panics`] (`crate::guard`).
+    panicked: Vec<Panicked>,
+    /// The modes by address ([`Engine::reconcile`]).
+    auto: Auto,
+}
+
+/// What the key engine knows of the modes by address (`Mode::auto_on`), by mode name so it
+/// survives a reload.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Auto {
+    /// The interval it last reconciled: the shown tab, and the mode its committed address
+    /// starts in, if any. `None` before the first and while no tab is shown.
+    interval: Option<(TabId, Option<String>)>,
+    /// The mode the address entered, and the mode current before it (the baseline), while the
+    /// user hasn't switched since.
+    owned: Option<(String, String)>,
 }
 
 impl Engine {
@@ -381,6 +399,8 @@ impl Engine {
             pending: None,
             held: None,
             indicator: String::new(),
+            panicked: Vec::new(),
+            auto: Auto::default(),
         };
         engine.show();
         engine
@@ -410,9 +430,20 @@ impl Engine {
         &self.keys.modes[self.mode].name
     }
 
-    /// Switches to the mode `name`, dropping an unfinished sequence even when it is the mode
-    /// already set. `false`, changing nothing, when there is no such mode.
+    /// Switches to the mode `name` (`input.mode`), dropping an unfinished sequence even when
+    /// it is the mode already set: the user's switch, so a mode the address entered is no
+    /// longer the address's to leave. `false`, changing nothing, when there is no such mode.
     pub fn set_mode(&mut self, name: &str) -> bool {
+        let switched = self.switch(name);
+        if switched {
+            self.auto.owned = None;
+        }
+        switched
+    }
+
+    /// The switch itself, as `input.mode` makes it: the mode, and an unfinished sequence
+    /// dropped. Nothing else (no hold lifted, nothing granted: those are the core's).
+    fn switch(&mut self, name: &str) -> bool {
         let Some(index) = self.keys.modes.iter().position(|mode| mode.name == name) else {
             return false;
         };
@@ -420,6 +451,45 @@ impl Engine {
         self.pending = None;
         self.show();
         true
+    }
+
+    /// Asks "which mode does this address start in?" for the shown tab `tab` and its committed
+    /// address `address` (docs/rewrite/customization-2026-11-29.md, E), and acts when the
+    /// answer's interval, the tab and the mode, changed since the last call: a mode the
+    /// previous interval entered and the user did not leave gives way to its baseline (or the
+    /// initial mode, if the baseline is gone), then the new interval's mode, if it is not the
+    /// current one, is entered with the current one as its baseline. While the interval stays,
+    /// nothing happens: a mode left by hand stays left. Keys with no `auto_on` forget it all.
+    /// Returns whether the mode changed.
+    pub fn reconcile(&mut self, tab: Option<TabId>, address: Option<&str>) -> bool {
+        if self.keys.modes.iter().all(|mode| mode.auto_on.is_empty()) {
+            self.auto = Auto::default();
+            return false;
+        }
+        let patterns = (self.keys.modes.iter())
+            .flat_map(|mode| (mode.auto_on.iter()).map(move |pattern| (pattern, &mode.name)));
+        let wanted = address
+            .and_then(|address| UrlPattern::most_specific(patterns, address))
+            .cloned();
+        let interval = tab.map(|tab| (tab, wanted.clone()));
+        if interval == self.auto.interval {
+            return false;
+        }
+        self.auto.interval = interval;
+        let before = self.mode;
+        if let Some((entered, baseline)) = self.auto.owned.take() {
+            if self.mode_name() == entered && !self.switch(&baseline) {
+                let initial = self.keys.initial.clone();
+                self.switch(&initial);
+            }
+        }
+        if let Some(wanted) = wanted.filter(|wanted| *wanted != self.mode_name()) {
+            let baseline = self.mode_name().to_owned();
+            if self.switch(&wanted) {
+                self.auto.owned = Some((wanted, baseline));
+            }
+        }
+        self.mode != before
     }
 
     /// Whether the current mode lets text that is not a key press reach the page.
@@ -456,6 +526,30 @@ impl Engine {
     /// The bindings that exist in `frontend` (`Keys::describe`).
     pub fn describe(&self, frontend: Frontend) -> Vec<KeyBinding> {
         self.keys.describe(frontend)
+    }
+
+    /// The experience's functions that panicked in the presses since the last call, which took
+    /// their keys and ran nothing: for a notice each.
+    pub fn take_panics(&mut self) -> Vec<Panicked> {
+        std::mem::take(&mut self.panicked)
+    }
+
+    /// What `binding` does now. A custom action is called guarded: a panic takes the key.
+    fn act(&mut self, binding: &Binding, browser: &dyn Browser) -> Outcome {
+        match &binding.action {
+            Action::Run(commands) => Outcome::run(commands.clone()),
+            Action::RunThenPass(commands) => Outcome {
+                commands: commands.clone(),
+                pass: true,
+            },
+            Action::Custom(custom) => guard(&custom.describe, || (custom.run)(browser))
+                .unwrap_or_else(|panicked| {
+                    self.panicked.push(panicked);
+                    Outcome::take()
+                }),
+            // `Keys::resolve` never completes on a tombstone.
+            Action::Unbound => Outcome::take(),
+        }
     }
 
     fn show(&mut self) {
@@ -503,14 +597,25 @@ impl Engine {
         (found, index)
     }
 
-    /// What a key no binding has does in `place`.
-    fn unmatched(&self, place: Place, key: &KeyEvent, browser: &dyn Browser) -> Outcome {
+    /// What a key no binding has does in `place`. A mode's own function is called guarded: a
+    /// panic takes the key.
+    fn unmatched(&mut self, place: Place, key: &KeyEvent, browser: &dyn Browser) -> Outcome {
         match place {
             Place::Line => Outcome::pass(),
             Place::Mode(index) => match &self.keys.modes[index].unmatched {
                 Fallback::Pass => Outcome::pass(),
                 Fallback::Take => Outcome::take(),
-                Fallback::Custom(decide) => decide(key, browser),
+                Fallback::Custom(decide) => {
+                    let describe =
+                        format!("the {} mode's unmatched keys", self.keys.modes[index].name);
+                    match guard(&describe, || decide(key, browser)) {
+                        Ok(outcome) => outcome,
+                        Err(panicked) => {
+                            self.panicked.push(panicked);
+                            Outcome::take()
+                        }
+                    }
+                }
             },
         }
     }
@@ -537,7 +642,7 @@ impl Engine {
                         place,
                         index,
                     });
-                    act(&binding, browser)
+                    self.act(&binding, browser)
                 }
                 _ => self.unmatched(place, key, browser),
             };
@@ -568,7 +673,7 @@ impl Engine {
                         index,
                     });
                 }
-                act(&binding, browser)
+                self.act(&binding, browser)
             }
             Found::Start(binding) => {
                 let shown = binding.keys.written(typed.len());
@@ -640,20 +745,6 @@ fn is_mode_switch(command: &Command) -> bool {
     matches!(command, Command::InputMode(_))
 }
 
-/// What `binding` does now.
-fn act(binding: &Binding, browser: &dyn Browser) -> Outcome {
-    match &binding.action {
-        Action::Run(commands) => Outcome::run(commands.clone()),
-        Action::RunThenPass(commands) => Outcome {
-            commands: commands.clone(),
-            pass: true,
-        },
-        Action::Custom(custom) => (custom.run)(browser),
-        // `Keys::resolve` never completes on a tombstone.
-        Action::Unbound => Outcome::take(),
-    }
-}
-
 /// What to do with one key event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum KeyOutcome {
@@ -712,7 +803,7 @@ impl KeyState {
         seat: SeatId,
         event: &KeyEvent,
         browser: &dyn Browser,
-        aliases: &BTreeMap<String, Vec<Command>>,
+        aliases: &BTreeMap<String, Definition>,
     ) -> KeyOutcome {
         let key = (seat, event.code);
         match event.state {
@@ -726,16 +817,18 @@ impl KeyState {
             // A repeat of a press that was taken may run again, but never passes.
             ButtonState::Pressed if event.repeat => {
                 let commands = self.engine.repeat(event, context, browser);
-                let switches = |commands: &Vec<Command>| {
+                // Never again: a mode switch, through an alias too, and a computed command
+                // (what it would run is not known without calling it), or one there no longer is.
+                let once = |commands: &Vec<Command>| {
                     commands.iter().any(|command| match command {
-                        Command::Custom(name) => aliases
-                            .get(name)
-                            .is_some_and(|run| run.iter().any(is_mode_switch)),
+                        Command::Custom(name, _) => match aliases.get(name) {
+                            Some(Definition::Alias(run)) => run.iter().any(is_mode_switch),
+                            _ => true,
+                        },
                         command => is_mode_switch(command),
                     })
                 };
-                return match commands.filter(|commands| !commands.is_empty() && !switches(commands))
-                {
+                return match commands.filter(|commands| !commands.is_empty() && !once(commands)) {
                     Some(commands) => KeyOutcome::Run {
                         commands,
                         pass: false,
@@ -764,6 +857,22 @@ impl KeyState {
     /// release go nowhere.
     pub(crate) fn take(&mut self, seat: SeatId, code: KeyCode) {
         self.taken.insert((seat, code));
+    }
+
+    /// The current mode's name.
+    pub(crate) fn mode_name(&self) -> &str {
+        self.engine.mode_name()
+    }
+
+    /// The modes by address, for the shown tab and its committed address
+    /// ([`Engine::reconcile`]).
+    pub(crate) fn reconcile(&mut self, tab: Option<TabId>, address: Option<&str>) {
+        self.engine.reconcile(tab, address);
+    }
+
+    /// The experience's functions that panicked since the last call ([`Engine::take_panics`]).
+    pub(crate) fn take_panics(&mut self) -> Vec<Panicked> {
+        self.engine.take_panics()
     }
 
     /// `input.mode <name>`: switches the engine's mode. `false`, changing nothing, when there
@@ -1508,17 +1617,32 @@ mod tests {
             Binding {
                 keys: "a".parse().unwrap(),
                 when: When::default(),
-                action: Action::Run(vec![Command::Custom("other".into())]),
+                action: Action::Run(vec![Command::Custom("other".into(), None)]),
             },
             Binding {
                 keys: "e".parse().unwrap(),
                 when: When::default(),
-                action: Action::Run(vec![Command::Custom("reload".into())]),
+                action: Action::Run(vec![Command::Custom("reload".into(), None)]),
+            },
+            Binding {
+                keys: "c".parse().unwrap(),
+                when: When::default(),
+                action: Action::Run(vec![Command::Custom("computed".into(), None)]),
             },
         ];
         let aliases = BTreeMap::from([
-            ("other".to_owned(), vec![Command::InputMode("other".into())]),
-            ("reload".to_owned(), vec![Command::PageReload]),
+            (
+                "other".to_owned(),
+                Definition::Alias(vec![Command::InputMode("other".into())]),
+            ),
+            (
+                "reload".to_owned(),
+                Definition::Alias(vec![Command::PageReload]),
+            ),
+            (
+                "computed".to_owned(),
+                Definition::computed("reload", |_, _| vec![Command::PageReload]),
+            ),
         ]);
         let mut keys = KeyState::new(fixed);
         let seat = SeatId::next();
@@ -1528,7 +1652,7 @@ mod tests {
             ..event.clone()
         };
         let a = press(KEY_A, character("a"), NONE, NONE);
-        let alias = vec![Command::Custom("other".into())];
+        let alias = vec![Command::Custom("other".into(), None)];
         assert_eq!(
             handle(&a),
             KeyOutcome::Run {
@@ -1540,11 +1664,21 @@ mod tests {
         // An alias that switches no mode repeats as its commands would.
         let e = press(18, character("e"), NONE, NONE);
         let reload = KeyOutcome::Run {
-            commands: vec![Command::Custom("reload".into())],
+            commands: vec![Command::Custom("reload".into(), None)],
             pass: false,
         };
         assert_eq!(handle(&e), reload);
         assert_eq!(handle(&repeat(&e)), reload);
+        // A computed command never repeats: what it would run is not known without calling it.
+        // Its repeats stay consumed, as do its releases.
+        let c = press(46, character("c"), NONE, NONE);
+        assert!(matches!(handle(&c), KeyOutcome::Run { .. }));
+        assert_eq!(handle(&repeat(&c)), KeyOutcome::Consumed);
+        let release = KeyEvent {
+            state: ButtonState::Released,
+            ..c.clone()
+        };
+        assert_eq!(handle(&release), KeyOutcome::Consumed);
     }
 
     /// A browser with one tab, `0`, showing https://example.com/.
@@ -1649,5 +1783,108 @@ mod tests {
         fn tab(&self, _: usize) -> Option<sighurt_api::keymap::TabInfo<'_>> {
             None
         }
+    }
+
+    /// normal (initial), insert, and two modes by address: `docs` on docs.test, `mail` on
+    /// *.mail.test, `docs-edit` on docs.test/edit (more specific than docs').
+    fn by_address() -> Engine {
+        let pattern = |text: &str| text.parse::<UrlPattern>().unwrap();
+        let mut keys = Keys::plain();
+        keys.modes = ["normal", "insert", "docs", "mail", "docs-edit"]
+            .map(sighurt_api::keymap::Mode::new)
+            .into();
+        keys.initial = "normal".into();
+        keys.modes[2].auto_on = vec![pattern("https://docs.test")];
+        keys.modes[3].auto_on = vec![pattern("https://*.mail.test")];
+        keys.modes[4].auto_on = vec![pattern("https://docs.test/edit")];
+        keys.modes[0].bindings = vec![Binding {
+            keys: "g g".parse().unwrap(),
+            when: When::default(),
+            action: Action::Run(vec![Command::PageReload]),
+        }];
+        assert!(keys.check(&CommandSet::ANY, Frontend::Gui).is_empty());
+        Engine::new(keys)
+    }
+
+    #[test]
+    fn an_address_enters_its_mode_and_hands_back_the_one_it_left() {
+        let (a, b) = (TabId::next(), TabId::next());
+        let mut engine = by_address();
+        let at = |engine: &mut Engine, tab, address| {
+            engine.reconcile(Some(tab), address);
+            engine.mode_name().to_owned()
+        };
+        // Matching starts the mode; the match continuing changes nothing.
+        assert_eq!(at(&mut engine, a, Some("https://docs.test/d/1")), "docs");
+        assert_eq!(at(&mut engine, a, Some("https://docs.test/d/2")), "docs");
+        // The most specific pattern wins.
+        assert_eq!(
+            at(&mut engine, a, Some("https://docs.test/edit/3")),
+            "docs-edit"
+        );
+        // normal → docs-edit → mail → unmatched: back in normal, not in docs-edit.
+        assert_eq!(at(&mut engine, a, Some("https://x.mail.test/")), "mail");
+        assert_eq!(at(&mut engine, a, Some("https://other.test/")), "normal");
+        assert_eq!(at(&mut engine, a, None), "normal");
+        // Another tab is another interval: its own address decides, and coming back too.
+        assert_eq!(at(&mut engine, a, Some("https://docs.test/")), "docs");
+        assert_eq!(at(&mut engine, b, Some("https://other.test/")), "normal");
+        assert_eq!(at(&mut engine, a, Some("https://docs.test/")), "docs");
+        // From insert, the baseline is insert.
+        engine.reconcile(Some(b), Some("https://other.test/"));
+        assert!(engine.set_mode("insert"));
+        assert_eq!(at(&mut engine, b, Some("https://y.mail.test/")), "mail");
+        assert_eq!(at(&mut engine, b, Some("https://other.test/")), "insert");
+    }
+
+    #[test]
+    fn a_mode_left_by_hand_stays_left() {
+        let a = TabId::next();
+        let mut engine = by_address();
+        engine.reconcile(Some(a), Some("https://docs.test/"));
+        assert_eq!(engine.mode_name(), "docs");
+        assert!(engine.set_mode("insert"));
+        // The same interval again (a reload, a commit on the same site): nothing bounces back.
+        assert!(!engine.reconcile(Some(a), Some("https://docs.test/")));
+        assert!(!engine.reconcile(Some(a), Some("https://docs.test/other")));
+        assert_eq!(engine.mode_name(), "insert");
+        // Leaving the site doesn't take insert away either: it is the user's now.
+        engine.reconcile(Some(a), Some("https://other.test/"));
+        assert_eq!(engine.mode_name(), "insert");
+        // Entering a mode the user is in already owns nothing.
+        assert!(engine.set_mode("docs"));
+        engine.reconcile(Some(a), Some("https://docs.test/"));
+        engine.reconcile(Some(a), Some("https://other.test/"));
+        assert_eq!(engine.mode_name(), "docs");
+    }
+
+    #[test]
+    fn the_switch_drops_a_sequence_and_a_reload_keeps_or_forgets_by_name() {
+        let a = TabId::next();
+        let mut engine = by_address();
+        engine.reconcile(Some(a), Some("https://other.test/"));
+        let g = press(34, character("g"), NONE, NONE);
+        assert_eq!(engine.press(&g, PAGE, &NoneBrowser), Outcome::take());
+        assert_eq!(engine.indicator(), Some("g"));
+        engine.reconcile(Some(a), Some("https://docs.test/"));
+        assert_eq!(
+            engine.indicator(),
+            None,
+            "the sequence went with the switch"
+        );
+        // A reload whose keys lack the baseline: the initial mode takes its place.
+        let mut keys = engine.keys().clone();
+        keys.modes.remove(0);
+        keys.initial = "insert".into();
+        engine.configure(keys);
+        assert_eq!(engine.mode_name(), "docs");
+        engine.reconcile(Some(a), Some("https://other.test/"));
+        assert_eq!(engine.mode_name(), "insert");
+        // Keys with no mode by address (`keymap = "bindings"`) forget it all.
+        engine.reconcile(Some(a), Some("https://docs.test/"));
+        assert_eq!(engine.mode_name(), "docs");
+        engine.configure(Keys::plain());
+        assert!(!engine.reconcile(Some(a), Some("https://other.test/")));
+        assert_eq!(engine.auto, Auto::default());
     }
 }

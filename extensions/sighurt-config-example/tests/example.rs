@@ -2,7 +2,9 @@
 //! drives it, on the core's key engine (`engine`), with a fake `Browser`. These were the
 //! example keymap's tests behind the `Keymap` trait, ported with their assertions
 //! (docs/rewrite/experience-2026-11-15.md, §3); where they read the keymap's static tables
-//! they read the experience's `Keys`.
+//! they read the experience's `Keys`. They hold the tree's own experience: built with
+//! `SIGHURT_EXPERIENCE` naming another file, some of them fail, as they should (that file's
+//! own tests are the ones to run then).
 
 mod engine;
 
@@ -675,7 +677,7 @@ fn the_shared_table_in_normal_mode() {
 fn question_mark_and_f1_run_the_configurations_help() {
     let b = Fake::new(Frontend::Gui);
     let mut keymap = example();
-    let help = KeyAction::Run(Command::Custom("help".into()));
+    let help = KeyAction::Run(Command::Custom("help".into(), None));
     let question = KeyEvent {
         code: KeyCode(53),
         ..typed('?')

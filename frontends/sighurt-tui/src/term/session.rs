@@ -1213,7 +1213,9 @@ fn install_panic_hook() {
     let previous: PanicHook = std::panic::take_hook();
     PREV_HOOK.store(Box::into_raw(Box::new(previous)), Ordering::Release);
     std::panic::set_hook(Box::new(|info| {
-        if OWNER.load(Ordering::Acquire) == current_tid() {
+        // A function of the experience that panics in its guard is caught, and the loop goes
+        // on in the terminal as it is (`sighurt_core::guard`).
+        if OWNER.load(Ordering::Acquire) == current_tid() && !sighurt_core::guard::guarded() {
             if let Some(state) = load_state() {
                 let _ = restore_signal_safe(state);
             }

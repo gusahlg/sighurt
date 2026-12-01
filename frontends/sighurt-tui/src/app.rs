@@ -266,6 +266,18 @@ pub struct Options {
     /// Set when this browser follows one that crashed (`sig`'s supervisor started it again):
     /// the core's [`sighurt_core::Environment::after_crash`].
     pub after_crash: Option<sighurt_core::AfterCrash>,
+    /// The experience `sig` runs, built and checked once by the executable.
+    pub experience: sighurt_runtime::registry::Checked,
+}
+
+/// What the terminal checks a configuration against, running `experience`: for `sig
+/// --check-config`. Nothing starts.
+pub fn environment(experience: sighurt_runtime::registry::Checked) -> sighurt_core::Environment {
+    let mut registry = crate::engines::build();
+    registry.use_experience(experience);
+    let mut env = registry.environment(chrome_checks(), COLOR_NAMES);
+    env.frontend = FrontendKind::Terminal;
+    env
 }
 
 /// `{state_dir}/sighurt/tui.log` (or the data directory's, as for the session file), where the
@@ -474,7 +486,7 @@ struct Tui {
     /// page's rows between them ([`crate::chrome::arrange`]).
     layout: Node,
     /// The configuration's own commands (`[commands]`), by name, which the command line runs.
-    commands: Vec<String>,
+    commands: Vec<sighurt_api::commands::CustomCommand>,
     /// The page rows show images.
     graphics: bool,
     /// The protocol [`Self::relayout`] chose for this layout.
@@ -753,6 +765,7 @@ impl App {
 
         let paths = Paths::from_env();
         let mut registry = crate::engines::build();
+        registry.use_experience(options.experience);
         let mut env = registry.environment(chrome_checks(), COLOR_NAMES);
         env.frontend = FrontendKind::Terminal;
         env.after_crash = options.after_crash.clone();
@@ -770,7 +783,7 @@ impl App {
         let wake = std::sync::Arc::new(move || ping.ping());
         let settings = *config.tui();
         let layout = config.interface().terminal.clone();
-        let commands = config.commands().keys().cloned().collect();
+        let commands = config.custom_commands();
         let mut session = Session::new(
             BrowserState::new(config, env.clone()),
             env,
@@ -2213,7 +2226,7 @@ impl App {
                 let same = config == *self.session.core().config();
                 let settings = *config.tui();
                 let layout = config.interface().terminal.clone();
-                self.tui.commands = config.commands().keys().cloned().collect();
+                self.tui.commands = config.custom_commands();
                 self.session
                     .queue_mut()
                     .push_back(BrowserEvent::ConfigReloaded(Ok(Box::new(config))));
@@ -2949,7 +2962,10 @@ impl Tui {
             self.close_address();
             queue.push_back(BrowserEvent::Focus(KeyboardFocus::Page));
         } else if let Some(command) = line.strip_prefix(':') {
-            match CommandSet::ANY.with_custom(&self.commands).parse(command) {
+            match CommandSet::ANY
+                .with_custom_commands(&self.commands)
+                .parse(command)
+            {
                 Ok(parsed) => {
                     self.close_address();
                     queue.push_back(BrowserEvent::Focus(KeyboardFocus::Page));
@@ -4395,7 +4411,10 @@ mod tests {
     #[test]
     fn a_command_that_does_not_parse_leaves_the_line_open_with_its_error() {
         let (_master, mut tui) = on_pty();
-        tui.commands = vec!["help".into()];
+        tui.commands = vec![sighurt_api::commands::CustomCommand {
+            name: "help".into(),
+            argument: false,
+        }];
         let mut queue = VecDeque::new();
         for (typed, why) in [
             (":hlep", "unknown command \"hlep\""),

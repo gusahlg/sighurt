@@ -143,6 +143,16 @@ pub struct Options {
     /// Set when this browser follows one that crashed (`sig`'s supervisor started it again):
     /// the core's [`sighurt_core::Environment::after_crash`].
     pub after_crash: Option<sighurt_core::AfterCrash>,
+    /// The experience `sig` runs, built and checked once by the executable.
+    pub experience: sighurt_runtime::registry::Checked,
+}
+
+/// What the window checks a configuration against, running `experience`: for `sig
+/// --check-config`. Nothing starts.
+pub fn environment(experience: sighurt_runtime::registry::Checked) -> sighurt_core::Environment {
+    let (mut registry, _) = engines::build();
+    registry.use_experience(experience);
+    registry.environment(chrome::checks_all(), &Colors::NAMES)
 }
 
 /// The Wayland window: the host, the chrome and the targets. The session is beside it, so the
@@ -862,6 +872,7 @@ impl App {
     fn new(mut host: Host, ping: calloop::ping::Ping, options: Options) -> Result<Self, String> {
         let paths = Paths::from_env();
         let (mut registry, modes) = engines::build();
+        registry.use_experience(options.experience);
         let mut env = registry.environment(chrome::checks_all(), &Colors::NAMES);
         env.after_crash = options.after_crash.clone();
         // A configuration file that can't be used stops sig before anything starts.

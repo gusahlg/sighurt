@@ -21,10 +21,10 @@
 //! configuration that enables it, then logs through that one. The frontend's start function
 //! calls [`claim_logger`] and, when it wins, Servo's `setup_logging`.
 //!
-//! The experience compiled into the build (`sighurt-config-example`) is taken apart here
-//! ([`experience`]): its keys and interface go to the core in its [`Environment`], checked
-//! whole, and an experience with any problem is not used. Drawing the interface is the
-//! frontend's.
+//! The experience the executable passes in is taken apart here, once ([`Checked`], held by the
+//! [`Registry`]): its keys and interface go to the core in its [`Environment`], checked whole,
+//! and an experience with any problem is not used. This crate never chooses the experience
+//! (only the executable does), and drawing the interface is the frontend's.
 //!
 //! What each engine supports, and which settings of `[engines.<name>]` it honors, is the
 //! build's [`crate::engines::descriptors`], so every frontend's [`Environment`] says the same
@@ -47,7 +47,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use sighurt_api::commands::CommandSet;
 use sighurt_api::engine::{EngineCapabilities, EngineRuntime, EngineWaker, PumpStatus};
 use sighurt_api::keymap::Keys;
 use sighurt_api::ui::Interface;
@@ -213,32 +212,80 @@ pub fn claim_logger() -> bool {
     LOGGER.swap(true, Ordering::SeqCst)
 }
 
-/// The experience's keys and interface, as the core gets them ([`Environment::keys`],
-/// [`Environment::interface`]), and what `sig` says about them ([`Environment::notices`]):
-/// those of the configuration compiled into `sig` (`sighurt_config_example::configure`). An
-/// experience with any problem, noted while it was written or found by `Keys::check` or
-/// `Interface::check` on its own (bounds, modes, a mode switch to no mode, a binding that
-/// starts another, a tree a frontend can't show), is not used at all: the default experience
-/// is, with a notice naming the problems. What depends on the configuration file (its
-/// `[commands]`, its layout tables) is checked when the file loads.
-pub fn experience() -> (Keys, Interface, Vec<String>) {
-    let experience = sighurt_config_example::configure();
-    let (interface, mut problems) = experience.interface();
-    let (keys, keys_problems) = experience.finish();
-    problems.extend(keys_problems);
-    problems.extend(keys.check(&CommandSet::ANY, Frontend::Gui));
-    if problems.is_empty() {
-        return (keys, interface, Vec::new());
+/// The experience `sig` runs, taken apart once and checked once, as the core gets it
+/// ([`Environment::keys`], [`Environment::interface`]), with what `sig` says about it
+/// ([`Environment::notices`]). The executable builds the experience and passes it in; this
+/// crate never picks one. An experience with any problem of its own (`Experience::check`:
+/// noted while it was written, its keys' in either frontend, its interface's) is not used at
+/// all: the default experience is, with a notice naming the problems, which stay readable
+/// ([`Checked::problems`], for `sig --check-config`). What depends on the configuration file
+/// (its `[commands]`, its layout tables) is checked when the file loads.
+#[derive(Clone, Debug)]
+pub struct Checked {
+    keys: Keys,
+    interface: Interface,
+    commands: BTreeMap<String, sighurt_api::commands::Definition>,
+    problems: Vec<String>,
+}
+
+impl Checked {
+    /// `experience`, checked; the default experience in its place if it has any problem.
+    pub fn new(experience: sighurt_config::Experience) -> Self {
+        let problems = experience.check();
+        let used = match problems.is_empty() {
+            true => experience,
+            false => sighurt_config::Experience::default(),
+        };
+        let (interface, _) = used.interface();
+        let commands = used.commands.value().clone();
+        let (keys, _) = used.finish();
+        Self {
+            keys,
+            interface,
+            commands,
+            problems,
+        }
     }
-    let default = sighurt_config::Experience::default();
-    let (interface, _) = default.interface();
-    let (keys, _) = default.finish();
-    let notice = format!(
-        "The configuration compiled into sig has problems, so sig uses its default \
-         experience: {}",
-        problems.join("; ")
-    );
-    (keys, interface, vec![notice])
+
+    /// The keys the core gets.
+    pub fn keys(&self) -> &Keys {
+        &self.keys
+    }
+
+    /// The interface the core gets.
+    pub fn interface(&self) -> &Interface {
+        &self.interface
+    }
+
+    /// The experience's own commands the core gets.
+    pub fn commands(&self) -> &BTreeMap<String, sighurt_api::commands::Definition> {
+        &self.commands
+    }
+
+    /// The problems of the experience that was passed in, even though the default runs in its
+    /// place; empty when it is the one in use.
+    pub fn problems(&self) -> &[String] {
+        &self.problems
+    }
+
+    /// What `sig` says about the experience: one notice when the default runs in its place.
+    pub fn notices(&self) -> Vec<String> {
+        match self.problems.is_empty() {
+            true => Vec::new(),
+            false => vec![format!(
+                "The configuration compiled into sig has problems, so sig uses its default \
+                 experience: {}",
+                self.problems.join("; ")
+            )],
+        }
+    }
+}
+
+impl Default for Checked {
+    /// The default experience.
+    fn default() -> Self {
+        Self::new(sighurt_config::Experience::default())
+    }
 }
 
 /// What a runtime is started with.
@@ -394,6 +441,8 @@ impl<T: 'static, P: 'static> Engine<T, P> {
 /// Every compiled-in engine.
 pub struct Registry<T: 'static, P: 'static> {
     engines: Vec<Engine<T, P>>,
+    /// The experience `sig` runs ([`Self::use_experience`]); the default until it is given.
+    experience: Checked,
     /// A runtime that was shut down is still running ([`Running::leaked`]).
     leaked: bool,
 }
@@ -404,8 +453,14 @@ impl<T: 'static, P: 'static> Registry<T, P> {
     pub fn new(engines: Vec<Engine<T, P>>) -> Self {
         Self {
             engines,
+            experience: Checked::default(),
             leaked: false,
         }
+    }
+
+    /// Takes `experience` as the one `sig` runs: the executable's, built and checked once.
+    pub fn use_experience(&mut self, experience: Checked) {
+        self.experience = experience;
     }
 
     /// The build's engines, each bound once, in descriptor order (the shutdown order). `bindings`
@@ -453,7 +508,7 @@ impl<T: 'static, P: 'static> Registry<T, P> {
             .map(|desc| desc.name.to_owned())
             .collect();
         let engines = self.engines.iter();
-        let (keys, interface, notices) = experience();
+        let experience = &self.experience;
         Environment {
             engines: engines
                 .clone()
@@ -462,9 +517,10 @@ impl<T: 'static, P: 'static> Registry<T, P> {
             web_engines,
             engine_settings: engines.map(|e| (e.name.into(), e.honors)).collect(),
             home_dir: dirs::home_dir(),
-            keys,
-            notices,
-            interface,
+            keys: experience.keys.clone(),
+            notices: experience.notices(),
+            interface: experience.interface.clone(),
+            commands: experience.commands.clone(),
             chromes,
             color_names,
             renderers: sighurt_core::config::RENDERERS,
@@ -864,7 +920,7 @@ mod tests {
         let registry = Registry::<(), ()>::new(Vec::new());
         let env = registry.environment(Vec::new(), &[]);
         assert!(env.engines.is_empty());
-        // Equal but for the custom actions, which are new functions on every call.
+        // Equal but for the custom actions, which are new functions on every build.
         let described = |keys: &Keys| keys.describe(Frontend::Gui);
         let (default, _) = sighurt_config::Experience::default().finish();
         assert_eq!(
@@ -878,11 +934,46 @@ mod tests {
     }
 
     #[test]
+    fn an_experience_with_a_problem_is_not_used_and_its_problems_stay_readable() {
+        let described = |keys: &Keys| keys.describe(Frontend::Gui);
+        let (default, _) = sighurt_config::Experience::default().finish();
+        let mut faulty = sighurt_config::Experience::default();
+        faulty
+            .keys
+            .normal()
+            .bind("r", "input.mode nowhere")
+            .bind("g hyper-x", "tab.new");
+        let checked = Checked::new(faulty);
+        assert_eq!(checked.problems().len(), 2, "{:?}", checked.problems());
+        assert!(checked.problems()[0].contains("unknown modifier"));
+        assert!(checked.problems()[1].contains("no mode \"nowhere\""));
+        let mut registry = Registry::<(), ()>::new(Vec::new());
+        registry.use_experience(checked);
+        let env = registry.environment(Vec::new(), &[]);
+        assert_eq!(described(&env.keys), described(&default));
+        assert_eq!(env.notices.len(), 1);
+        assert!(env.notices[0].contains("uses its default experience"));
+        assert!(env.notices[0].contains("nowhere"));
+        // A good one is used as it is, built once: every environment has the same functions.
+        let mut good = sighurt_config::Experience::default();
+        good.keys.normal().bind("Q", "browser.quit");
+        registry.use_experience(Checked::new(good));
+        let (first, second) = (
+            registry.environment(Vec::new(), &[]),
+            registry.environment(Vec::new(), &[]),
+        );
+        assert!(first.notices.is_empty());
+        assert_eq!(first.keys, second.keys, "one value, built once");
+        assert_ne!(described(&first.keys), described(&default));
+    }
+
+    #[test]
     fn the_experiences_terminal_chrome_commands_exist() {
         use sighurt_api::commands::Command;
         use sighurt_api::keymap::{Action, Frontend};
         use sighurt_core::config::TERMINAL_CHROME_COMMANDS;
-        let (keys, ..) = experience();
+        let checked = Checked::default();
+        let keys = checked.keys();
         let tables = keys
             .modes
             .iter()

@@ -227,6 +227,21 @@ pub fn startup_config(path: Option<&Path>, env: &Environment) -> Result<Config, 
         .map_err(|error| format!("{}: {error}\n{DID_NOT_START}", shown(path)))
 }
 
+/// The configuration file at `path` checked as [`startup_config`] would, for `sig
+/// --check-config`: its notices, or every problem; a file that can't be read is one problem.
+/// No path, or no file there, is the built-in configuration.
+pub fn check_config(path: Option<&Path>, env: &Environment) -> Result<Vec<String>, Vec<String>> {
+    let text = match read_config(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(vec![format!("cannot read {}: {error}", shown(path))]),
+    };
+    match Config::parse(text.as_deref(), env) {
+        Ok(config) => Ok(config.notices().to_vec()),
+        Err(error) => Err(error.problems().to_vec()),
+    }
+}
+
 /// The last line of a [`startup_config`] error. The executable exits with status 2 (a usage
 /// error, as for bad arguments) when a start fails with this line, and 1 for any other failure.
 pub const DID_NOT_START: &str =

@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
+use sighurt_api::commands::Command;
 use sighurt_api::engine::{
     EngineCapabilities, EngineCommand, EngineError, FindCommand, ViewOptions,
 };
@@ -3832,6 +3833,42 @@ fn a_keymap_reads_the_tabs_it_decides_with() {
 }
 
 #[test]
+fn a_panicking_action_is_a_notice_and_the_browser_goes_on() {
+    use sighurt_api::keymap::{Action, Custom, Outcome};
+    // The classic: a title cut inside a multibyte character.
+    let cut = Action::Custom(Custom::new("the first byte of the title", |browser| {
+        let title = browser.active().and_then(|tab| tab.title).unwrap_or("");
+        Outcome::run(vec![Command::ClipboardCopy(title[..1].to_owned())])
+    }));
+    let keys = script::keys(vec![
+        script::bind("x", cut),
+        script::bind("t", script::run(&["tab.new"])),
+    ]);
+    let mut b = Harness::start_keys(keys, "", &["https://a.test/"]);
+    let view = b.shown();
+    b.engine(EngineEvent::TitleChanged {
+        view,
+        title: Some("ärger".into()),
+    });
+    let press = typed("x");
+    let effects = b.key(press.clone());
+    let said = notices(&effects);
+    assert_eq!(said.len(), 1, "{effects:?}");
+    assert!(
+        said[0].contains("\"the first byte of the title\" panicked"),
+        "{said:?}"
+    );
+    assert!(!effects
+        .iter()
+        .any(|e| matches!(e, Effect::ClipboardWrite(_) | Effect::Engine { .. })));
+    // The key was taken: its release goes nowhere either.
+    assert!(!delivers(&b.key(release(&press)), view));
+    // And the browser carries on.
+    b.key(typed("t"));
+    assert_eq!(b.state.tabs().len(), 2);
+}
+
+#[test]
 fn a_keymap_reads_the_hovered_link() {
     let keys = script::keys(vec![script::bind("y", script::custom(script::copy_link))]);
     let mut b = Harness::start_keys(keys, "", &["https://a.test/"]);
@@ -5601,4 +5638,275 @@ fn a_paste_while_a_file_choice_holds_the_line_carries_no_files() {
     assert_eq!(b.state.focus(), KeyboardFocus::Chrome);
     let (_, effects) = b.request(view, paste(MAX_PASTE));
     assert_ne!(paste_granted(&effects).map(|(files, _)| files), Some(true));
+}
+
+// ── Commands of the experience (docs/rewrite/customization-2026-11-29.md, D) ───────────────
+
+mod defined {
+    use std::collections::BTreeMap;
+
+    use sighurt_api::commands::{Command, Definition};
+    use sighurt_api::keymap::{Action, Keys};
+    use sighurt_core::Environment;
+
+    /// `title [suffix]`: copies the selected tab's title, the argument after it.
+    pub fn title() -> Definition {
+        Definition::computed("copy the title", |argument, browser| {
+            let title = browser.active().and_then(|tab| tab.title).unwrap_or("");
+            vec![Command::ClipboardCopy(format!("{title}{argument}"))]
+        })
+    }
+
+    /// The test build with `keys` and the experience's commands `commands`.
+    pub fn env(keys: Keys, commands: &[(&str, Definition)]) -> Environment {
+        Environment {
+            commands: BTreeMap::from_iter(
+                commands.iter().map(|(n, d)| ((*n).to_owned(), d.clone())),
+            ),
+            ..super::script::env(keys)
+        }
+    }
+
+    pub fn custom(name: &str, argument: Option<&str>) -> Command {
+        Command::Custom(name.into(), argument.map(Into::into))
+    }
+
+    pub fn run(commands: Vec<Command>) -> Action {
+        Action::Run(commands)
+    }
+}
+
+impl Harness {
+    /// Starts with the build `env`, `config` and a tab for each of `urls`.
+    fn start_env(env: Environment, config: &str, urls: &[&str]) -> Self {
+        let mut harness = Self::with_env(config, env);
+        harness.apply(BrowserEvent::Start {
+            session: None,
+            open: urls.iter().map(|url| open(url)).collect(),
+        });
+        harness
+    }
+
+    /// The selected tab's view gets the title `title`.
+    fn titled(&mut self, index: usize, title: &str) {
+        let Content::View(view) = self.tab(index).content else {
+            panic!("tab {index} shows no view");
+        };
+        self.engine(EngineEvent::TitleChanged {
+            view,
+            title: Some(title.into()),
+        });
+    }
+}
+
+fn copied(effects: &[Effect]) -> Option<String> {
+    effects.iter().find_map(|e| match e {
+        Effect::ClipboardWrite(text) => Some(text.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_experiences_commands_run_from_the_line_a_toml_binding_and_a_button() {
+    use sighurt_api::commands::Definition;
+    let two = Definition::Alias(vec![Command::TabNew(None), Command::TabNew(None)]);
+    let env = defined::env(
+        script::keys(Vec::new()),
+        &[("title", defined::title()), ("two", two)],
+    );
+    let config = "[keys]\n\"ctrl-t\" = \"title !\"\n[input.buttons]\nback = \"two\"\n";
+    let mut b = Harness::start_env(env, config, &["https://a.test/"]);
+    b.titled(0, "A");
+    // Typed on the line: the chrome parses it with the descriptors and hands it over.
+    let typed_line = b.update(BrowserEvent::Command(defined::custom("title", Some("?"))));
+    assert_eq!(copied(&typed_line).as_deref(), Some("A?"));
+    // A TOML binding with an argument.
+    assert_eq!(copied(&b.key(press(20, "t", CTRL))).as_deref(), Some("A!"));
+    // A mouse button.
+    let view = b.shown();
+    b.click(view, PointerButton::Back, ButtonState::Pressed);
+    assert_eq!(b.state.tabs().len(), 3);
+    // An alias takes no argument, even when a reload changed what it is since it was typed.
+    let effects = b.update(BrowserEvent::Command(defined::custom("two", Some("x"))));
+    assert_eq!(notices(&effects), ["two takes no argument"]);
+    assert_eq!(b.state.tabs().len(), 3);
+}
+
+#[test]
+fn a_computed_command_sees_what_the_commands_before_it_did() {
+    let keys = script::keys(vec![script::bind(
+        "y",
+        defined::run(vec![Command::TabNext, defined::custom("title", None)]),
+    )]);
+    let env = defined::env(keys, &[("title", defined::title())]);
+    let mut b = Harness::start_env(env, "", &["https://a.test/", "https://b.test/"]);
+    b.titled(0, "A");
+    b.titled(1, "B");
+    b.apply(command("tab.select 1"));
+    // Not the title of the tab shown before the press: of the one `tab.next` selected.
+    assert_eq!(copied(&b.key(typed("y"))).as_deref(), Some("B"));
+}
+
+#[test]
+fn a_computed_result_that_is_not_built_in_commands_runs_nothing() {
+    use sighurt_api::commands::{Definition, MAX_COMPUTED};
+    let nested = Definition::computed("nested", |_, _| {
+        vec![Command::TabNew(None), defined::custom("title", None)]
+    });
+    let many = Definition::computed("many", |_, _| vec![Command::TabNew(None); MAX_COMPUTED + 1]);
+    let panics = Definition::computed("the second tab's title", |_, browser| {
+        let title = browser.tab(1).and_then(|tab| tab.title).unwrap_or("ä");
+        vec![Command::ClipboardCopy(title[..1].to_owned())]
+    });
+    let env = defined::env(
+        script::keys(Vec::new()),
+        &[("nested", nested), ("many", many), ("panics", panics)],
+    );
+    let mut b = Harness::start_env(env, "", &["https://a.test/"]);
+    for (name, said) in [
+        (
+            "nested",
+            "computed title, which is no built-in command; none ran",
+        ),
+        ("many", "computed 65 commands, more than 64; none ran"),
+        ("panics", "\"the second tab's title\" panicked"),
+    ] {
+        let effects = b.update(BrowserEvent::Command(defined::custom(name, None)));
+        let notices = notices(&effects);
+        assert_eq!(notices.len(), 1, "{name}: {effects:?}");
+        assert!(notices[0].contains(said), "{name}: {notices:?}");
+        assert_eq!(b.state.tabs().len(), 1, "{name} ran something");
+    }
+}
+
+#[test]
+fn the_built_in_file_yields_to_the_experience_and_the_experience_to_the_users_file() {
+    use sighurt_api::commands::{CustomCommand, Definition};
+    let reload = Definition::Alias(vec![Command::PageReload]);
+    let env = defined::env(script::keys(Vec::new()), &[("help", reload.clone())]);
+    // The built-in file's `help` (tab.new sig://help) does not override the experience's.
+    let config = Config::parse(Some("version = 1\n"), &env).unwrap();
+    assert_eq!(config.command("help"), Some(&reload));
+    // The user's file does, arity included.
+    let env = defined::env(script::keys(Vec::new()), &[("help", defined::title())]);
+    let user = "version = 1\n[commands]\nhelp = \"tab.reopen\"\n";
+    let config = Config::parse(Some(user), &env).unwrap();
+    assert_eq!(
+        config.command("help"),
+        Some(&Definition::Alias(vec![Command::TabReopen]))
+    );
+    assert!(config.custom_commands().contains(&CustomCommand {
+        name: "help".into(),
+        argument: false
+    }));
+    // Without a file of the user's, the computed one stands, and takes an argument.
+    let config = Config::parse(Some("version = 1\n"), &env).unwrap();
+    assert!(config
+        .command("help")
+        .is_some_and(Definition::takes_argument));
+    let bound = "version = 1\n[keys]\n\"h\" = \"help keys\"\n";
+    assert!(Config::parse(Some(bound), &env).is_ok());
+}
+
+#[test]
+fn a_rust_binding_may_name_a_command_the_users_file_defines() {
+    let keys = script::keys(vec![script::bind(
+        "u",
+        defined::run(vec![defined::custom("up", None)]),
+    )]);
+    let env = defined::env(keys, &[]);
+    let with = "version = 1\n[commands]\nup = \"page.back\"\n";
+    assert!(Config::parse(Some(with), &env).is_ok());
+    let error = Config::parse(Some("version = 1\n"), &env).unwrap_err();
+    assert!(
+        error.to_string().contains("unknown command \"up\""),
+        "{error}"
+    );
+}
+
+// ── A mode by address (docs/rewrite/customization-2026-11-29.md, E) ───────────────────────
+
+/// `script`, which gives the page text, and `strict` (indicator STRICT), which doesn't and
+/// starts on https://b.test/docs.
+fn strict_on_docs() -> sighurt_api::keymap::Keys {
+    use sighurt_api::keymap::{Fallback, Mode};
+    let mut keys = script::keys(Vec::new());
+    let mut strict = Mode::new("strict")
+        .indicator("STRICT")
+        .page_text(false)
+        .unmatched(Fallback::Take);
+    strict.auto_on = vec!["https://b.test/docs".parse().unwrap()];
+    keys.modes.push(strict);
+    keys
+}
+
+#[test]
+fn a_same_document_commit_into_a_pattern_starts_its_mode_in_that_update() {
+    let mut b = Harness::start_keys(strict_on_docs(), "", &["https://b.test/"]);
+    let view = b.shown();
+    let document = b.document(view);
+    let text = TextInputState {
+        caret: SurfaceRect::default(),
+        surrounding: None,
+        purpose: TextPurpose::Normal,
+        multiline: false,
+    };
+    let effects = b.engine(EngineEvent::TextInputChanged {
+        view,
+        state: Some(text.clone()),
+    });
+    assert_eq!(effects, [Effect::PageTextInput(Some(text.clone()))]);
+    assert_eq!(b.state.keymap_indicator(), None);
+    // pushState into the pattern: the document stays, the address changes, and the mode, its
+    // indicator and the page's text input change in the same update.
+    let commit = |b: &mut Harness, url: &str| {
+        b.engine(EngineEvent::NavigationCommitted {
+            view,
+            navigation: NavigationId::next(),
+            url: url.into(),
+            document,
+            history: None,
+        })
+    };
+    let effects = commit(&mut b, "https://b.test/docs/1");
+    assert!(
+        effects.contains(&Effect::PageTextInput(None)),
+        "{effects:?}"
+    );
+    assert_eq!(b.state.keymap_indicator(), Some("STRICT"));
+    // Leaving it hands the mode back, and the page its text input, in that update too.
+    let effects = commit(&mut b, "https://b.test/other");
+    assert!(
+        effects.contains(&Effect::PageTextInput(Some(text))),
+        "{effects:?}"
+    );
+    assert_eq!(b.state.keymap_indicator(), None);
+}
+
+#[test]
+fn a_mode_by_address_follows_the_shown_tab_and_one_left_by_hand_stays_left() {
+    let mut b = Harness::start_keys(
+        strict_on_docs(),
+        "",
+        &["https://b.test/docs", "https://a.test/"],
+    );
+    // The first tab shown is on the pattern.
+    b.apply(command("tab.select 1"));
+    assert_eq!(b.state.keymap_indicator(), Some("STRICT"));
+    b.apply(command("tab.select 2"));
+    assert_eq!(b.state.keymap_indicator(), None);
+    b.apply(command("tab.select 1"));
+    assert_eq!(b.state.keymap_indicator(), Some("STRICT"));
+    // Left by hand, it stays left while the tab stays on the pattern.
+    b.apply(command("input.mode script"));
+    let view = b.shown();
+    b.apply(command("page.reload"));
+    b.engine(EngineEvent::NavigationCommitted {
+        view,
+        navigation: NavigationId::next(),
+        url: "https://b.test/docs#again".into(),
+        document: b.document(view),
+        history: None,
+    });
+    assert_eq!(b.state.keymap_indicator(), None);
 }

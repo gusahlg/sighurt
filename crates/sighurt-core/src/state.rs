@@ -160,6 +160,10 @@ pub struct Environment {
     /// checked whole (`Interface::check`) and which `[chrome.standard]`, `[ui.layout]` and
     /// `[tui.layout]` are applied over. The standard one when left out.
     pub interface: Interface,
+    /// The experience's own commands, by name ([`sighurt_api::commands::Definition`]): the
+    /// file's `[commands]` override them, and they override the built-in file's. None when
+    /// left out.
+    pub commands: BTreeMap<String, sighurt_api::commands::Definition>,
     /// The build's chromes, as the core checks them.
     pub chromes: Vec<ChromeChecks>,
     /// The color names `[ui.colors]` takes: the chrome's (`sighurt_ui::Colors::NAMES`).
@@ -1193,9 +1197,10 @@ fn engine_capabilities(env: &Environment, engine: &str) -> EngineCapabilities {
     env.engines.get(engine).copied().unwrap_or_default()
 }
 
-/// The browser a keymap reads for one key press. Borrowed from the state before the press is
-/// applied, and dropped before any command runs (guarantee 7).
-struct CoreBrowser<'a> {
+/// The browser a keymap reads for one key press, borrowed from the state before the press is
+/// applied and dropped before any command runs (guarantee 7); and what a computed command
+/// reads when it runs ([`BrowserState::browser`]).
+pub(crate) struct CoreBrowser<'a> {
     tabs: &'a [Tab],
     views: &'a BTreeMap<ViewId, View>,
     active: usize,
@@ -1203,9 +1208,15 @@ struct CoreBrowser<'a> {
     env: &'a Environment,
     /// The view whose element is fullscreen, if any.
     fullscreen: Option<ViewId>,
+    /// The key engine's mode.
+    mode: &'a str,
 }
 
 impl Browser for CoreBrowser<'_> {
+    fn mode(&self) -> &str {
+        self.mode
+    }
+
     fn frontend(&self) -> Frontend {
         self.env.frontend
     }
@@ -3453,6 +3464,8 @@ impl BrowserState {
                 // ends before any command of this press changes them.
                 let context = self.key_context();
                 let outcome = {
+                    // Owned: the engine below is borrowed mutably while the view is read.
+                    let mode = self.keys.mode_name().to_owned();
                     let browser = CoreBrowser {
                         tabs: &self.tabs,
                         views: &self.views,
@@ -3460,11 +3473,15 @@ impl BrowserState {
                         context,
                         env: &self.env,
                         fullscreen: self.page_fullscreen(),
+                        mode: &mode,
                     };
                     let aliases = self.config.commands();
                     self.keys
                         .handle(context, event.seat, key, &browser, aliases)
                 };
+                for panicked in self.keys.take_panics() {
+                    notice(panicked.to_string(), fx);
+                }
                 let (commands, pass) = match outcome {
                     KeyOutcome::Consumed => return,
                     KeyOutcome::Deliver => (Vec::new(), true),
@@ -3546,12 +3563,27 @@ impl BrowserState {
         }
     }
 
-    /// Runs the commands a key press came to, in order, through one runner: a command of
-    /// `[commands]` runs its built-in commands in its place, `input.mode` switches the mode at
-    /// once, and `page.send-key` sends a repeat for a repeat. The list gives a page that came
-    /// to the front by itself its typing back only if it runs some command other than
-    /// `input.mode`. Returns `origin`, the page and document the press was made in, if it
-    /// still has the keyboard: what the press may still let start a program.
+    /// What the browser shows now, as a computed command reads it when it runs.
+    pub(crate) fn browser(&self) -> CoreBrowser<'_> {
+        CoreBrowser {
+            tabs: &self.tabs,
+            views: &self.views,
+            active: self.active,
+            context: self.key_context(),
+            env: &self.env,
+            fullscreen: self.page_fullscreen(),
+            mode: self.keys.mode_name(),
+        }
+    }
+
+    /// Runs the commands a key press came to, in order, through one runner: a command of the
+    /// configuration's own runs its built-in commands in its place (an alias's now, a computed
+    /// command's when its turn comes, so it sees what the commands before it did),
+    /// `input.mode` switches the mode at once, and `page.send-key` sends a repeat for a
+    /// repeat. The list gives a page that came to the front by itself its typing back only if
+    /// it runs some command other than `input.mode`, just before the first. Returns `origin`,
+    /// the page and document the press was made in, if it still has the keyboard: what the
+    /// press may still let start a program.
     fn run_key_commands(
         &mut self,
         commands: Vec<Command>,
@@ -3560,25 +3592,34 @@ impl BrowserState {
         at: Instant,
         fx: &mut Fx,
     ) -> Option<(ViewId, DocumentGeneration)> {
-        let mut expanded = Vec::new();
+        let mut queue = std::collections::VecDeque::new();
         for command in commands {
             match command {
-                Command::Custom(name) => expanded.extend(self.expand(&name, fx)),
-                command => expanded.push(command),
+                Command::Custom(name, argument) if !self.is_computed(&name) => {
+                    queue.extend(self.resolve_custom(&name, argument.as_deref(), fx));
+                }
+                command => queue.push_back(command),
             }
-        }
-        if expanded
-            .iter()
-            .any(|command| !matches!(command, Command::InputMode(_)))
-        {
-            self.release_input();
         }
         // `settle` runs once, after this press. When several commands run, tell the engines
         // which view is shown after each one, so a later `page.send-key` follows that view's
         // focus and visibility, as when the commands run one by one. One command is left
         // entirely to `settle`.
-        let between = expanded.len() > 1;
-        for command in expanded {
+        let between = queue.len() > 1 || queue.iter().any(|c| matches!(c, Command::Custom(..)));
+        let mut released = false;
+        while let Some(command) = queue.pop_front() {
+            // A computed command, at its turn: what it returns runs in its place.
+            if let Command::Custom(name, argument) = command {
+                let run = self.resolve_custom(&name, argument.as_deref(), fx);
+                for command in run.into_iter().rev() {
+                    queue.push_front(command);
+                }
+                continue;
+            }
+            if !released && !matches!(command, Command::InputMode(_)) {
+                self.release_input();
+                released = true;
+            }
             // A command before this one that moved the keyboard to another page, or away and
             // back, keeps the press from starting a program.
             origin = origin.filter(|&o| Some(o) == self.keyboard_document());
@@ -3920,7 +3961,8 @@ impl BrowserState {
     /// the page has it), at the tab's zoom, the host knows the page's cursor and text field (if
     /// the keymap gives the page text), and the keymap knows the context and what is shown (the
     /// tab, its view and document: an unfinished sequence ends when that changes); a changed
-    /// keymap indicator redraws the chrome.
+    /// keymap indicator redraws the chrome. The mode the shown tab's committed address starts in
+    /// is settled first (`Mode::auto_on`).
     fn settle(&mut self, fx: &mut Fx) {
         self.settle_choice(fx);
         self.settle_fullscreen(fx);
@@ -3933,6 +3975,12 @@ impl BrowserState {
             self.cursor = cursor;
             fx.push(Effect::PageCursor(cursor));
         }
+        // The modes by address, before what follows from the mode: the page's text input here
+        // and the indicator below describe the mode this update ends in. The engine's own
+        // switch: no hold lifted, no file choice dismissed, nothing granted.
+        let tab = self.tabs.get(self.active);
+        let address = tab.and_then(|tab| self::shown(tab, &self.views, &self.env).url);
+        self.keys.reconcile(tab.map(|tab| tab.id), address);
         let text_input = focused
             .filter(|_| self.page_typing && self.keys.page_takes_text())
             .and_then(|id| self.views[&id].text_input.clone());

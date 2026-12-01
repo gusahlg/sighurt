@@ -29,6 +29,11 @@
 //! `--dump URL` needs neither: it prints the page as text from a session with no terminal
 //! (`sighurt_tui::dump`).
 //!
+//! The experience is `run`'s argument (docs/rewrite/customization-2026-11-29.md, B): `main`
+//! passes the configuration crate's `configure()`, `run` checks it once (`Checked`) and hands
+//! it to the frontend. `--check-config` prints what is wrong with it and with the
+//! configuration file, for each frontend the build has.
+//!
 //! Must not own: browser policy (the core), the owner loop (the frontend), drawing (the chrome
 //! and the engines), or any engine's internals.
 //!
@@ -40,6 +45,7 @@ use std::process::ExitCode;
 use sighurt_core::config::DEFAULT_CONFIG;
 use sighurt_core::router;
 use sighurt_core::OpenRequest;
+use sighurt_runtime::registry::Checked;
 use sighurt_runtime::signals::Signals;
 
 #[cfg(unix)]
@@ -53,6 +59,9 @@ Opens each URL or file in its own tab, or the home page when none is given. In a
 it opens a Wayland window.
 
 Options:
+      --check-config       Print the experience compiled into sig (the file SIGHURT_EXPERIENCE
+                           named when sig was built) and every problem of it and of the
+                           configuration file, and exit: 1 when there is one
       --default-config     Print the built-in configuration and exit
       --dump URL           Print URL's page as reflowed text with numbered links on stdout and
                            exit, with no terminal or window (needs an engine that gives page
@@ -97,6 +106,8 @@ struct Args {
     dump: Option<Dump>,
     /// `--no-restart`: no crash supervisor.
     no_restart: bool,
+    /// `--check-config`.
+    check_config: bool,
 }
 
 /// What `--dump` is asked for. Only the terminal frontend runs it.
@@ -123,6 +134,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, ExitCode> 
         frontend: None,
         dump: None,
         no_restart: false,
+        check_config: false,
     };
     let (mut width, mut timeout) = (None, None);
     let mut args = args.into_iter();
@@ -145,6 +157,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, ExitCode> 
                 print_out(format_args!("{DEFAULT_CONFIG}"));
                 return Err(ExitCode::SUCCESS);
             }
+            "--check-config" => parsed.check_config = true,
             "--diagnostics" => match args.next() {
                 Some(file) => parsed.diagnostics = Some(file.into()),
                 None => return Err(usage_error("--diagnostics needs a file")),
@@ -278,10 +291,16 @@ fn names_a_terminal(term: Option<&str>) -> bool {
     }
 }
 
-/// The panic hook of decision 26: the default report, logged too, and never an exit.
+/// The panic hook of decision 26: the default report, logged too, and never an exit. A
+/// function of the experience that panics inside its guard (`sighurt_core::guard`) is caught,
+/// and its payload may hold page text: only that it panicked is logged.
 fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if sighurt_core::guard::guarded() {
+            log::error!("a function of the experience panicked; sig carries on (see the notice)");
+            return;
+        }
         // Panics Servo catches itself (image decoding).
         #[cfg(feature = "engine-servo")]
         if sighurt_engine_servo::should_panic_hook_suppress_termination() {
@@ -485,12 +504,16 @@ fn install_signal_handlers() -> std::io::Result<Signals> {
     Ok(Signals::none())
 }
 
+fn main() -> ExitCode {
+    run(sighurt_config_example::configure())
+}
+
 // With no frontend every arm of the frontend's match is unreachable, and so is what follows it.
 #[cfg_attr(
     not(any(feature = "frontend-gui", feature = "frontend-tui")),
     allow(unreachable_code, unused_variables)
 )]
-fn main() -> ExitCode {
+fn run(experience: sighurt_config::Experience) -> ExitCode {
     #[cfg(feature = "engine-wpe")]
     {
         keep_webkit_off_sigusr1();
@@ -500,6 +523,19 @@ fn main() -> ExitCode {
         Ok(args) => args,
         Err(code) => return code,
     };
+    // Built and checked once, for both frontends.
+    let experience = Checked::new(experience);
+    // Like `--dump`, never supervised: it starts nothing and ends here.
+    if args.check_config {
+        let config = sighurt_runtime::persistence::Paths::from_env().config;
+        let (report, fine) = check_config(&experience, config.as_deref());
+        print_out(format_args!("{report}"));
+        return if fine {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
     let term = std::env::var("TERM").ok();
     // `--dump` runs neither frontend (parse_args refuses it with --gui or --tui), so a build
@@ -549,7 +585,7 @@ fn main() -> ExitCode {
         }
     };
     if let Some(dump) = args.dump {
-        return run_dump(dump, args.engine, signals);
+        return run_dump(dump, args.engine, experience, signals);
     }
     // The core applies this on top of the configuration, including every reload. It has to be
     // set on this thread: that is the thread that reads the configuration.
@@ -562,6 +598,7 @@ fn main() -> ExitCode {
                 open: args.open,
                 diagnostics: args.diagnostics,
                 after_crash,
+                experience,
             };
             sighurt_gui::run(options, signals).map_err(|error| {
                 let no_display = std::env::var_os("WAYLAND_DISPLAY").is_none();
@@ -577,6 +614,7 @@ fn main() -> ExitCode {
                 open: args.open,
                 diagnostics: args.diagnostics,
                 after_crash,
+                experience,
             };
             sighurt_tui::run(options, signals)
         }
@@ -607,13 +645,14 @@ fn failed(error: &str) -> ExitCode {
 /// is `--engine`; without it, the engine the routing names when that one gives page text, else
 /// one that does (WPE WebKit first).
 #[cfg(feature = "frontend-tui")]
-fn run_dump(dump: Dump, engine: Option<String>, signals: Signals) -> ExitCode {
+fn run_dump(dump: Dump, engine: Option<String>, experience: Checked, signals: Signals) -> ExitCode {
     let mut open = dump.open;
     open.engine = engine;
     let options = sighurt_tui::DumpOptions {
         open,
         width: dump.width,
         timeout: std::time::Duration::from_secs(dump.timeout),
+        experience,
     };
     match sighurt_tui::dump(options, &signals) {
         Ok(code) => code,
@@ -622,9 +661,82 @@ fn run_dump(dump: Dump, engine: Option<String>, signals: Signals) -> ExitCode {
 }
 
 #[cfg(not(feature = "frontend-tui"))]
-fn run_dump(_: Dump, _: Option<String>, _: Signals) -> ExitCode {
+fn run_dump(_: Dump, _: Option<String>, _: Checked, _: Signals) -> ExitCode {
     eprintln!("sig: this sig was built without the terminal frontend (feature frontend-tui)");
     ExitCode::from(2)
+}
+
+/// Which experience this `sig` was built with: the file `SIGHURT_EXPERIENCE` named when it was
+/// built, or the configuration crate's own (which a build may have patched).
+fn experience_source() -> String {
+    match option_env!("SIGHURT_EXPERIENCE") {
+        Some(file) if !file.is_empty() => format!("{file} (SIGHURT_EXPERIENCE)"),
+        _ => "sighurt-config-example's configure()".into(),
+    }
+}
+
+/// `--check-config`: what is wrong with `experience` and with the configuration file at
+/// `config` (none: the built-in one), for each frontend this build has, and whether nothing is.
+#[cfg_attr(
+    not(any(feature = "frontend-gui", feature = "frontend-tui")),
+    allow(unused_variables, unused_mut)
+)]
+#[allow(clippy::vec_init_then_push)]
+fn check_config(experience: &Checked, config: Option<&Path>) -> (String, bool) {
+    use std::fmt::Write;
+    let mut report = format!("experience: {}\n", experience_source());
+    let listed = |report: &mut String, problems: &[String]| {
+        for problem in problems {
+            let _ = writeln!(report, "  - {problem}");
+        }
+    };
+    let mut fine = experience.problems().is_empty();
+    match fine {
+        true => report.push_str("experience: no problems\n"),
+        false => {
+            let _ = writeln!(
+                report,
+                "experience: {} problems (sig would run its default experience instead):",
+                experience.problems().len()
+            );
+            listed(&mut report, experience.problems());
+        }
+    }
+    let file = match config {
+        Some(path) if path.exists() => path.display().to_string(),
+        Some(path) => format!(
+            "the built-in configuration ({} does not exist)",
+            path.display()
+        ),
+        None => "the built-in configuration".to_owned(),
+    };
+    // One push per frontend the build has: each is behind its feature.
+    let mut frontends: Vec<(&str, sighurt_core::Environment)> = Vec::new();
+    #[cfg(feature = "frontend-gui")]
+    frontends.push(("window", sighurt_gui::environment(experience.clone())));
+    #[cfg(feature = "frontend-tui")]
+    frontends.push(("terminal", sighurt_tui::environment(experience.clone())));
+    let ours = experience.notices();
+    for (name, env) in frontends {
+        match sighurt_runtime::persistence::check_config(config, &env) {
+            Ok(notices) => {
+                let notices: Vec<String> =
+                    notices.into_iter().filter(|n| !ours.contains(n)).collect();
+                let _ = writeln!(report, "{file}, in the {name}: no problems");
+                listed(&mut report, &notices);
+            }
+            Err(problems) => {
+                fine = false;
+                let _ = writeln!(
+                    report,
+                    "{file}, in the {name}: {} problems:",
+                    problems.len()
+                );
+                listed(&mut report, &problems);
+            }
+        }
+    }
+    (report, fine)
 }
 
 #[cfg(test)]
@@ -717,6 +829,42 @@ mod tests {
                 .no_restart
         );
         assert!(USAGE.contains("--no-restart") && USAGE.contains("SIG_NO_RESTART"));
+    }
+
+    #[test]
+    fn check_config_reports_the_experience_and_the_file() {
+        assert!(args(&["--check-config"]).ok().unwrap().check_config);
+        assert!(USAGE.contains("--check-config"));
+        let frontends = cfg!(feature = "frontend-gui") || cfg!(feature = "frontend-tui");
+        let good = Checked::default();
+        let (report, fine) = check_config(&good, None);
+        assert!(fine, "{report}");
+        assert!(report.starts_with("experience: "), "{report}");
+        assert!(report.contains("experience: no problems"), "{report}");
+        // A faulty experience: its own problems, though a start would run the default.
+        let mut faulty = sighurt_config::Experience::default();
+        faulty.keys.normal().bind("r", "input.mode nowhere");
+        let (report, fine) = check_config(&Checked::new(faulty), None);
+        assert!(!fine);
+        assert!(report.contains("experience: 1 problems"), "{report}");
+        assert!(report.contains("no mode \"nowhere\""), "{report}");
+        // A faulty file, in every frontend the build has.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "version = 1\n[ui]\nnope = 1\n").unwrap();
+        let (report, fine) = check_config(&good, Some(&file));
+        assert_eq!(fine, !frontends, "{report}");
+        if frontends {
+            assert!(report.contains("nope"), "{report}");
+        }
+        // A file that names a command the experience lacks but the file defines is fine.
+        std::fs::write(
+            &file,
+            "version = 1\n[commands]\nup = \"page.back\"\n[keys]\n\"g u\" = \"up\"\n",
+        )
+        .unwrap();
+        let (report, fine) = check_config(&good, Some(&file));
+        assert!(fine, "{report}");
     }
 
     #[test]

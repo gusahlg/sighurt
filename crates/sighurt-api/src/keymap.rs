@@ -60,8 +60,8 @@ mod keys;
 
 pub use keys::{
     bind, unbind, Action, Binding, Custom, CustomFn, Fallback, FallbackFn, Found, KeySeq, KeyTable,
-    Keys, Mode, Outcome, Situation, When, LINE, MAX_ACTION_COMMANDS, MAX_BINDINGS, MAX_INDICATOR,
-    MAX_KEYS, MAX_MODES, PLAIN_MODE,
+    Keys, Mode, Outcome, Situation, When, LINE, MAX_ACTION_COMMANDS, MAX_AUTO_ON, MAX_BINDINGS,
+    MAX_INDICATOR, MAX_KEYS, MAX_MODES, PLAIN_MODE,
 };
 
 /// What a key press happens in.
@@ -105,6 +105,14 @@ pub trait Browser {
     fn active_tab(&self) -> usize;
     /// Tab `index`, or `None` past the end.
     fn tab(&self, index: usize) -> Option<TabInfo<'_>>;
+    /// The selected tab.
+    fn active(&self) -> Option<TabInfo<'_>> {
+        self.tab(self.active_tab())
+    }
+    /// The key engine's current mode, by name; empty where the caller has no key engine.
+    fn mode(&self) -> &str {
+        ""
+    }
 }
 
 /// One tab, as a computed action sees it.
