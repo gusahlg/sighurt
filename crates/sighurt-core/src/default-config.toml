@@ -300,10 +300,10 @@ ctrl-wheel-down = "page.zoom-out"
 # sighurt-config (the README says how). [keys] binds commands.
 #
 # Commands: tab.new [address], tab.duplicate, tab.move left|right|<n>, tab.reopen,
-# tab.close [n], tab.next, tab.previous, tab.select <n>, tab.last, tab.open-clipboard,
-# page.open <url>, page.open-in <engine> [url], page.switch-engine, page.reload [hard],
-# page.stop, page.back, page.forward, page.zoom-in, page.zoom-out, page.zoom-reset,
-# page.send-key <key>, page.copy, page.scroll up|down|left|right [n|half|page],
+# tab.close [n], tab.unload [n], tab.next, tab.previous, tab.select <n>, tab.last,
+# tab.open-clipboard, page.open <url>, page.open-in <engine> [url], page.switch-engine,
+# page.reload [hard], page.stop, page.back, page.forward, page.zoom-in, page.zoom-out,
+# page.zoom-reset, page.send-key <key>, page.copy, page.scroll up|down|left|right [n|half|page],
 # page.scroll top|bottom, page.open-clipboard,
 # page.find [text], page.find-next, page.find-previous, page.find-stop,
 # page.exit-fullscreen, clipboard.copy <text>, file.choose <path>, location.focus [text],

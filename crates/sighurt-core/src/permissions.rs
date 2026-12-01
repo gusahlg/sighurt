@@ -360,6 +360,11 @@ impl Ptys {
             .any(|pty| pty.view == view && pty.document == document)
     }
 
+    /// Whether `view` has a terminal, of any document, in any state.
+    pub(crate) fn any(&self, view: ViewId) -> bool {
+        self.0.values().any(|pty| pty.view == view)
+    }
+
     /// Moves `request`'s terminal to closing; whether it was not closing yet.
     pub(crate) fn close_one(&mut self, request: RequestId) -> bool {
         match self.0.get_mut(&request) {

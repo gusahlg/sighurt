@@ -183,6 +183,10 @@ impl BrowserState {
                 }
                 Some(KeyboardFocus::Page)
             }
+            Command::TabUnload(n) => {
+                self.unload_tabs(n.map(|n| n.get() - 1), fx);
+                None
+            }
             Command::TabNext => self.select((active + 1) % count, fx),
             Command::TabPrevious => self.select((active + count - 1) % count, fx),
             Command::TabSelect(n) => self.select(tab_number(n).unwrap_or(active), fx),
