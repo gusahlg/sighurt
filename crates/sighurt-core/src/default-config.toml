@@ -307,7 +307,7 @@ ctrl-wheel-down = "page.zoom-out"
 # page.scroll top|bottom, page.open-clipboard,
 # page.find [text], page.find-next, page.find-previous, page.find-stop,
 # page.exit-fullscreen, clipboard.copy <text>, file.choose <path>, location.focus [text],
-# input.mode <name>, history.clear, download.cancel,
+# input.mode <name>, history.clear, download.cancel, page.save,
 # browser.home, browser.fullscreen, browser.quit, site.forget [host], the chrome's own,
 # chrome.<action>, and the ones [commands] below defines, such as help. Tabs count from 1.
 #
@@ -337,7 +337,10 @@ ctrl-wheel-down = "page.zoom-out"
 # the search found ("3 of 12"). The page's engine searches (Servo and Wasm can't, and say so);
 # in the terminal's text mode sig searches the page's text itself.
 # history.clear forgets the pages you visited ([history] below). download.cancel stops every
-# download in progress and removes what it wrote. browser.fullscreen puts the
+# download in progress and removes what it wrote. page.save downloads the page shown (its
+# document as the server gives it for that address now: one file, not its pictures and styles; a
+# data: page its bytes) into [downloads] directory; file:, sig: and about: pages say there is
+# nothing to save. browser.fullscreen puts the
 # window in fullscreen, or takes it out (in the window only; the compositor decides), and leaves a
 # page's fullscreen with it; page.exit-fullscreen leaves the fullscreen a page put one of its
 # elements in (a video, a game). A page gets that only right after a click or key press in

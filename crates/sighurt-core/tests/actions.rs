@@ -17,7 +17,8 @@ use sighurt_api::input::{
 };
 use sighurt_api::keymap::{Action, Binding, Browser, Custom, Keys, Outcome};
 use sighurt_api::services::{
-    ClipboardData, Selection, Service, ServiceError, ServiceReply, ServiceRequest, ServiceResult,
+    ClipboardData, DownloadSource, Selection, Service, ServiceError, ServiceReply, ServiceRequest,
+    ServiceResult,
 };
 use sighurt_core::config::Config;
 use sighurt_core::tabs::Content;
@@ -65,7 +66,12 @@ impl Harness {
             ..EngineCapabilities::default()
         };
         let env = Environment {
-            engines: [("web".into(), web), ("plain".into(), plain)].into(),
+            engines: [
+                ("web".into(), web.clone()),
+                ("servo".into(), web),
+                ("plain".into(), plain),
+            ]
+            .into(),
             keys: copy_link_keys(),
             ..Environment::default()
         };
@@ -651,4 +657,131 @@ fn the_link_a_text_view_focuses_is_the_one_a_keymap_reads() {
         link: Some("javascript:alert(1)".into()),
     });
     assert!(copies(&press(&mut h)).is_empty());
+}
+
+fn downloads(effects: &[Effect]) -> Vec<(RequestId, &DownloadSource, Option<&str>)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Service {
+                request,
+                service:
+                    Service::Download {
+                        source,
+                        suggested_name,
+                    },
+                ..
+            } => Some((*request, source, suggested_name.as_deref())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn page_save_downloads_the_committed_address_as_the_users_own_request() {
+    let mut h = Harness::start("web", "https://a.test/docs/intro?x=1#top", "");
+    // No click in the page, and the page throttle is not its: two in a row both go ahead.
+    for _ in 0..2 {
+        let effects = h.command("page.save");
+        let saves = downloads(&effects);
+        assert_eq!(saves.len(), 1, "{effects:?}");
+        assert_eq!(
+            saves[0].1,
+            &DownloadSource::Url("https://a.test/docs/intro?x=1#top".into())
+        );
+        assert_eq!(saves[0].2, None);
+        assert!(notices(&effects).is_empty());
+    }
+    // The page moved on: its new address, not the first.
+    h.command("page.open https://b.test/");
+    let effects = h.command("page.save");
+    assert_eq!(
+        downloads(&effects)[0].1,
+        &DownloadSource::Url("https://b.test/".into())
+    );
+}
+
+#[test]
+fn page_save_in_the_middle_of_a_load_saves_the_committed_document() {
+    let mut h = Harness::start("web", "https://a.test/", "");
+    let view = h.shown();
+    h.engine(EngineEvent::LoadingChanged {
+        view,
+        loading: true,
+    });
+    let effects = h.command("page.save");
+    assert_eq!(
+        downloads(&effects)[0].1,
+        &DownloadSource::Url("https://a.test/".into())
+    );
+}
+
+#[test]
+fn page_save_of_a_data_page_is_its_bytes() {
+    let mut h = Harness::start("web", "data:text/html;base64,PHA+aGk8L3A+", "");
+    let effects = h.command("page.save");
+    let saves = downloads(&effects);
+    assert_eq!(saves.len(), 1, "{effects:?} {:?}", notices(&effects));
+    assert_eq!(saves[0].1, &DownloadSource::Data(b"<p>hi</p>".to_vec()));
+    assert_eq!(saves[0].2, Some("page.html"));
+
+    let mut h = Harness::start("web", "data:text/plain;charset=utf-8,a%20b%0Ac#frag", "");
+    let effects = h.command("page.save");
+    let saves = downloads(&effects);
+    assert_eq!(saves[0].1, &DownloadSource::Data(b"a b\nc".to_vec()));
+    assert_eq!(saves[0].2, Some("page.txt"));
+
+    // Bad base64 is nothing to save, not a half file.
+    let mut h = Harness::start("web", "data:text/html;base64,@@@", "");
+    let effects = h.command("page.save");
+    assert!(downloads(&effects).is_empty());
+    assert_eq!(notices(&effects), ["There is nothing to save here."]);
+}
+
+#[test]
+fn page_save_has_nothing_to_save_on_other_pages() {
+    for address in [
+        "file:///tmp/x.html",
+        "about:blank",
+        "blob:https://a.test/1234",
+        "sig://help",
+        "sig://home",
+    ] {
+        let mut h = Harness::start("web", address, "");
+        let effects = h.command("page.save");
+        assert!(downloads(&effects).is_empty(), "{address}: {effects:?}");
+        assert_eq!(
+            notices(&effects),
+            ["There is nothing to save here."],
+            "{address}"
+        );
+    }
+}
+
+#[test]
+fn a_page_save_that_fails_says_so_and_a_good_one_says_nothing() {
+    let mut h = Harness::start("web", "https://a.test/", "");
+    let effects = h.command("page.save");
+    let (request, ..) = downloads(&effects)[0];
+    let effects = h.apply(BrowserEvent::ServiceDone {
+        request,
+        result: Ok(ServiceReply::Done),
+    });
+    assert!(notices(&effects).is_empty());
+
+    let effects = h.command("page.save");
+    let (request, ..) = downloads(&effects)[0];
+    let effects = h.apply(BrowserEvent::ServiceDone {
+        request,
+        result: Err(ServiceError::Failed("no folder".into())),
+    });
+    assert_eq!(notices(&effects), ["Couldn't save the page: no folder"]);
+    // The answer is the core's own: it goes to no page.
+    assert!(!effects.iter().any(|e| matches!(
+        e,
+        Effect::Engine {
+            command: EngineCommand::ResolveServiceRequest { .. },
+            ..
+        }
+    )));
 }

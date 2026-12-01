@@ -23,7 +23,7 @@
 //! - Four actions computed from the browser: `y y` copies the page's address, `y t` its title,
 //!   `y f` the link under the pointer (in the terminal's text mode, the link its focus is on),
 //!   `c o` closes the other tabs. `y s`, and Ctrl+C in the window, copy what is selected in the
-//!   page (`page.copy`).
+//!   page (`page.copy`). Ctrl+S in NORMAL saves the page shown (`page.save`).
 //! - **The interface** is the standard one: tabs at the top, the toolbar, the page and the status
 //!   strip in the window; the summary line, the page and the command line in the terminal.
 //!
@@ -117,6 +117,9 @@ pub fn experience() -> Experience {
     // Copying what is selected in the page: Ctrl+C in the window; in the terminal Ctrl+C quits.
     keys.normal().in_window().bind("ctrl-c", "page.copy");
     keys.normal().bind("y s", "page.copy");
+    // Saving the page shown (a download of its address): NORMAL only, so a web application's own
+    // Ctrl+S keeps working in INSERT.
+    keys.normal().bind("ctrl-s", "page.save");
     // Terminal only: its chrome's commands, and Ctrl+C, a terminal's usual way out.
     keys.normal()
         .in_terminal()

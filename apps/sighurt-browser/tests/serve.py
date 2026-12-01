@@ -25,6 +25,7 @@ and the path), so the tests can count loads. Besides the files in PAGES:
                        without); /dl/again redirects to it; /dl/away redirects to 127.0.0.2,
                        whose /dl/echo is an attachment holding the Cookie header it got (or
                        "none"); /dl/archive.zip is a zip with no name; /dl/plain.txt is text;
+                       /dl/private.html is an HTML page only with that cookie (page.save);
                        /dl/slow.bin sends 64 KiB every half second of 16 MiB
 
 SERVE_BIND (default 127.0.0.1) and SERVE_PORT (default: any) choose the address.
@@ -188,6 +189,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if cookie and "sid=s3cret" in cookie:
                 self.blob(b"secret bytes for a logged-in user\n", "application/octet-stream",
                           "secret.bin")
+            else:
+                self.send_error(403)
+        elif name == "private.html":
+            # A page, not an attachment: page.save of it needs the cookie too.
+            if cookie and "sid=s3cret" in cookie:
+                self.blob(b"<p>private page for a logged-in user</p>\n", "text/html; charset=utf-8")
             else:
                 self.send_error(403)
         elif name == "again":

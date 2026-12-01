@@ -502,7 +502,8 @@ In this order:
 6. The default engine.
 
 `page.open-in <engine>` overrides all of it for one page. There is no network probe: an engine
-that gets content it can't show downloads it or says so.
+that gets content it can't show downloads it, in the engines that can ("Downloads and saving
+pages"), or says so.
 
 `sig --engine <name>` is the engine this run starts with, overriding `[engines] default`: the
 engine that opens http(s) and file URLs no routing rule claims. An engine the build lacks, or
@@ -555,6 +556,7 @@ command, typed into the address line) all run them.
 | `location.focus [text]` | focus the address line with its text selected; with text, the line holds that text instead (`location.focus :` opens the command line) |
 | `history.clear` | forget the pages you visited: the history file is emptied at once (in a `sig` that doesn't own it, only its own memory, and it says so) |
 | `download.cancel` | stop every download in progress; what they wrote is removed (a notice says how many) |
+| `page.save` | save the page shown into the download folder: a download of the document's address (see "Downloads and saving pages"); a `file:`, `sig:` or `about:` page says there is nothing to save |
 | `browser.fullscreen` | put the window in [fullscreen](#fullscreen), or take it out (and a page's with it); not in the terminal |
 | `input.mode <name>` | switch the key [mode](#keys) at once (`normal`, `insert`, or a mode of your own); it moves no focus |
 | `clipboard.copy <text>` | put the text on the clipboard |
@@ -677,6 +679,7 @@ the keys marked "from the address line too" run their commands.
 | `y t` | copy its title |
 | `y f` | copy the link the pointer is over (in the terminal's text mode, the link the focus is on) |
 | `y s`, and in the window `ctrl-c` | `page.copy`: copy what is selected in the page |
+| `ctrl-s` | `page.save`: save the page shown into the download folder (NORMAL only: in INSERT a web application's own Ctrl+S gets the key) |
 | `c o` | close every tab but the one shown |
 | terminal only: `ctrl-c` | `browser.quit` (only while the page has the keyboard) |
 | terminal only: `m` | `chrome.toggle-mode` (text or graphics) |
@@ -836,6 +839,37 @@ Known limits:
   cancel the paste event (it may still have used the files), `was not pasted` when the page had
   changed, `may not have reached` when it did not answer within 10 seconds.
 - Pages write only text and HTML to the clipboard: a page's copy of anything else is dropped.
+
+### Downloads and saving pages
+
+Everything that saves a file goes through one path: the core allows it, the executable writes
+it into `[downloads] directory` (the desktop's download folder, else `~/Downloads`, made when
+first needed). A file is `name`, then `name (1)`, `name (2)`, ... and never overwrites one; a
+name never leaves the folder, is never a dot file and fits the file system. Progress is status
+text, and a notice says `Saved <path>`; at most 8 downloads run at once.
+
+- **Clicking a download.** WPE WebKit downloads what WebKit decides to download (an attachment, a
+  type it can't show, `<a download>`): WebKit's network process writes the file itself, with its
+  own cookies and login. Servo has no downloads of its own, so `sig` notices content it can't
+  show (a zip, a PDF), `<a download>` links and files a script makes (a blob, FileSaver.js) and
+  fetches them itself with Servo's cookies; a displayable page sent as an attachment is shown,
+  not saved. CEF, Ladybird and NetSurf hand over what they would download; the Wasm engine's
+  apps save what they ask for. A page may ask for a download only after a click or key press in
+  it, and at most one a second per tab.
+- **`page.save`** (`ctrl-s` in NORMAL mode, in both frontends) saves the page shown: a download
+  of the address it committed, as the user's own request (no click in the page is needed). For
+  an http or https page `sig` fetches that address with the engine's cookies (so a page behind a
+  login saves what the address gives you), for a `data:` page it writes the bytes in the
+  address. It is the document as the server gives it for that address now: one file, the HTML,
+  or the image or PDF when the tab shows one. It is not a snapshot of the page as it is now
+  (what scripts changed, what you typed), and not the page's pictures and styles. The name is
+  the server's `Content-Disposition` name, else the address's last path segment, else the host
+  (`example.com`), and `.html` is added to an HTML page's name that has no extension. A `file:`
+  page, `sig:` pages, `about:` and `blob:` pages, and a tab with no document say there is
+  nothing to save. CEF fetches without cookies, as it has no jar of its own to ask.
+- **`download.cancel`** stops every download in progress and removes the files they were writing.
+- Not there: a list of downloads, resuming one that stopped, a place to choose the folder per
+  download.
 
 ### Choosing files
 

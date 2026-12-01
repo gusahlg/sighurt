@@ -78,7 +78,8 @@
 #           to it (a second file beside the first), a redirect to another site (which gets no
 #           cookie), a zip with no name, a text file a `download` link names, a file the page's
 #           script makes (a detached link to a blob, revoked at once), the tab keeping its page;
-#           then download.cancel on a slow download, which leaves no file behind
+#           page.save (ctrl-s) of an HTML page behind the cookie and of a data: page, and a
+#           notice with no file for sig://help; then download.cancel on a slow download, which leaves no file behind
 #   choose  choosing files for a page's file field, in Servo and in WPE: a click on the field
 #           opens the address line holding :file.choose, the path typed there (a name with a
 #           space and a percent sign; in WPE one named a%2fb.txt next to a/b.txt, which WebKit
@@ -1799,6 +1800,27 @@ CONF
     step "$engine: a file the page's script makes"
     row 5
     check "$engine: the script's blob, under the name it gave" "$(has made.txt "made by the page")"
+    step "$engine: page.save of a page behind the cookie (ctrl-s)"
+    open ":page.open $2/dl/private.html"
+    check "$engine: the private page opens" "$(back_on_page "$engine" "$2/dl/private.html")"
+    sleep 1
+    key -M ctrl s -m ctrl
+    check "$engine: ctrl-s saves the document the server gives with the cookie, as private.html" "$(has private.html "<p>private page for a logged-in user</p>")"
+    step "$engine: page.save of a data: page"
+    open ":page.open data:text/html,%3Cp%3Efrom%20data%3C/p%3E"
+    sleep 2
+    open ":page.save"
+    check "$engine: the data page's bytes, as page.html" "$(has page.html "<p>from data</p>")"
+    step "$engine: page.save of an internal page is a notice and no file"
+    local before
+    before=$(ls -A "$dir" | wc -l)
+    open ":page.open sig://help"
+    sleep 2
+    open ":page.save"
+    check "$engine: sig://help has nothing to save: a notice" "$(dg 5 "d['status']=='notice', d['status']")"
+    check "$engine: and no file was made" "$(answer "$([[ $(ls -A "$dir" | wc -l) == "$before" ]]; echo $?)" "$(ls -A "$dir" | tr '\n' '|')")"
+    open ":page.open $2/dl/start.html"
+    back_on_page "$engine" "$url" > /dev/null
     step "$engine: a slow download, then download.cancel"
     row 6
     for _ in $(seq 40); do [[ -e "$dir/slow.bin" ]] && break; sleep 0.25; done

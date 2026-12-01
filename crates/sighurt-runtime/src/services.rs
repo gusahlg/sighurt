@@ -29,7 +29,9 @@
 //! has had the first URL's origin (`strict`, for `SameSite=Strict` cookies). A cookie, and a URL
 //! with userinfo, is never logged. The file's name is, in this order: the page's suggested name,
 //! the final response's `Content-Disposition` (`filename*` before `filename`), the last
-//! segment of the final URL, `download`; always through [`sanitize`]. A download of
+//! segment of the final URL, else its host, else `download`; `.html` is added to the name of an
+//! HTML response that has none (`page.save` of an address ending in a slash is `example.com.html`);
+//! always through [`sanitize`]. A download of
 //! `DownloadSource::Engine` is a transfer the engine carries out itself: the browser makes
 //! the folder and an empty file under a free name, answers with that path
 //! (`ServiceReply::Destination`) and follows the engine's `DownloadProgress` and
@@ -655,9 +657,8 @@ impl Services {
         if self.downloads.len() + self.transfers.len() < MAX_DOWNLOADS {
             return Ok(());
         }
-        let message = format!(
-            "A page's download was refused: {MAX_DOWNLOADS} downloads are running already."
-        );
+        let message =
+            format!("A download was refused: {MAX_DOWNLOADS} downloads are running already.");
         self.reporter().send(Completion::Status(message.clone()));
         Err(ServiceError::Failed(message))
     }
@@ -1188,13 +1189,16 @@ fn save(source: DownloadSource, dir: &Path, control: &Control<'_>) -> Result<Pat
                 return Err(format!("HTTP {}", response.status()));
             }
             if !control.fixed {
-                let named = response
-                    .headers()
-                    .get(reqwest::header::CONTENT_DISPOSITION)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(content_disposition_name)
-                    .map(|name| sanitize(&name));
-                let name = named.unwrap_or_else(|| filename_from_url(last.as_str()));
+                let header = |name| {
+                    response
+                        .headers()
+                        .get(name)
+                        .and_then(|value| value.to_str().ok())
+                };
+                let named =
+                    header(reqwest::header::CONTENT_DISPOSITION).and_then(content_disposition_name);
+                let html = header(reqwest::header::CONTENT_TYPE).is_some_and(is_html);
+                let name = response_name(named, last.as_str(), html);
                 *control.name.lock().unwrap_or_else(PoisonError::into_inner) = name;
             }
             let total = response.content_length();
@@ -1481,20 +1485,52 @@ fn is_format(c: char) -> bool {
         | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
 }
 
-/// A reasonable filename from a URL, falling back to `"download"`. The name never leads out of
-/// the download folder, whatever the URL's escapes decode to.
+/// A reasonable filename from a URL: its last path segment, else its host (a page's address
+/// ends in a slash or has no path), else `"download"`. The name never leads out of the download
+/// folder, whatever the URL's escapes decode to.
 fn filename_from_url(url: &str) -> String {
-    let last_segment = url::Url::parse(url)
-        .ok()
-        .and_then(|u| Some(u.path_segments()?.next_back()?.to_string()));
-    let decoded = last_segment
-        .map(|name| {
-            percent_encoding::percent_decode_str(&name)
-                .decode_utf8_lossy()
-                .into_owned()
-        })
-        .unwrap_or_default();
+    let parsed = url::Url::parse(url).ok();
+    let last_segment = parsed
+        .as_ref()
+        .and_then(|u| Some(u.path_segments()?.next_back()?.to_string()))
+        .filter(|segment| !segment.is_empty());
+    let decoded = match (last_segment, parsed.as_ref().and_then(url::Url::host_str)) {
+        (Some(segment), _) => percent_encoding::percent_decode_str(&segment)
+            .decode_utf8_lossy()
+            .into_owned(),
+        (None, Some(host)) => host.to_owned(),
+        (None, None) => String::new(),
+    };
     sanitize(&decoded)
+}
+
+/// Whether a `Content-Type` value is an HTML document's.
+fn is_html(content_type: &str) -> bool {
+    let essence = content_type.split(';').next().unwrap_or("").trim();
+    essence.eq_ignore_ascii_case("text/html")
+        || essence.eq_ignore_ascii_case("application/xhtml+xml")
+}
+
+/// The name for a response: the `Content-Disposition` name (`named`), else the final URL's
+/// ([`filename_from_url`]), with `.html` added when the response is HTML and the name has no
+/// extension (a host name's `.com` is not one).
+fn response_name(named: Option<String>, last: &str, html: bool) -> String {
+    let from_host = named.is_none()
+        && url::Url::parse(last).is_ok_and(|u| {
+            u.path_segments()
+                .and_then(|mut s| s.next_back().map(str::is_empty))
+                .unwrap_or(true)
+        });
+    let name = named.unwrap_or_else(|| filename_from_url(last));
+    let has_extension = !from_host
+        && std::path::Path::new(&name)
+            .extension()
+            .is_some_and(|e| !e.is_empty());
+    if html && !has_extension {
+        sanitize(&format!("{name}.html"))
+    } else {
+        sanitize(&name)
+    }
 }
 
 /// Creates `dir/name`, or `name (1)`, `name (2)`, ... if it exists: the first free one when
@@ -1602,8 +1638,9 @@ mod tests {
             filename_from_url("https://example.com/path/to/file.zip"),
             "file.zip"
         );
-        assert_eq!(filename_from_url("https://example.com/"), "download");
-        assert_eq!(filename_from_url("https://example.com"), "download");
+        assert_eq!(filename_from_url("https://example.com/"), "example.com");
+        assert_eq!(filename_from_url("https://example.com"), "example.com");
+        assert_eq!(filename_from_url("data:text/plain,x"), "download");
         assert_eq!(
             filename_from_url("https://example.com/hello%20world.pdf"),
             "hello world.pdf"
@@ -2181,6 +2218,66 @@ mod tests {
         assert!(get("/bare", None).ends_with("bare"));
         // The final URL's segment, not the first's.
         assert!(get("/go", None).ends_with("last.zip"));
+    }
+
+    #[test]
+    fn a_page_saves_under_a_name_that_says_what_it_is() {
+        let name = response_name;
+        // The server's name, else the last segment, else the host; `.html` for an HTML response
+        // with no extension (a host's `.com` is not one).
+        assert_eq!(name(None, "https://a.test/docs/intro", true), "intro.html");
+        assert_eq!(name(None, "https://a.test/page.php", true), "page.php");
+        assert_eq!(name(None, "https://example.com/", true), "example.com.html");
+        assert_eq!(name(None, "https://example.com", true), "example.com.html");
+        assert_eq!(name(None, "https://a.test/intro", false), "intro");
+        assert_eq!(name(None, "https://example.com/", false), "example.com");
+        assert_eq!(name(None, "https://a.test/pic.png", true), "pic.png");
+        assert_eq!(
+            name(Some("a report".into()), "https://a.test/x.pdf", true),
+            "a report.html"
+        );
+        assert_eq!(
+            name(Some("r.pdf".into()), "https://a.test/x", true),
+            "r.pdf"
+        );
+        assert_eq!(
+            name(Some("../.htaccess".into()), "https://a.test/", true),
+            "htaccess.html"
+        );
+        assert!(is_html("text/html; charset=utf-8"));
+        assert!(is_html("Application/XHTML+xml"));
+        assert!(!is_html("text/plain"));
+        assert!(!is_html("image/png"));
+    }
+
+    #[test]
+    fn a_saved_page_is_named_by_its_response() {
+        let html = |body: &str| {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let (address, _requests) = serve_with(move |head| match head.split(' ').nth(1).unwrap() {
+            "/" | "/intro" => html("<p>hi</p>"),
+            _ => ok("x"),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let get = |path: &str| {
+            finish_with(
+                DownloadSource::Url(format!("{address}{path}")),
+                dir.path(),
+                None,
+                None,
+            )
+        };
+        assert!(get("/intro").ends_with("intro.html"));
+        assert!(get("/").ends_with("127.0.0.1.html"));
+        assert!(get("/plain").ends_with("plain"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("intro.html")).unwrap(),
+            "<p>hi</p>"
+        );
     }
 
     fn transfer(

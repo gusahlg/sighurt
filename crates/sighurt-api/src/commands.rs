@@ -133,6 +133,9 @@ pub enum Command {
     HistoryClear,
     /// `download.cancel`: stop every download in progress and remove what they wrote.
     DownloadCancel,
+    /// `page.save`: save the document the page shown has committed, as the server gives it for
+    /// its address now, as a download.
+    PageSave,
     /// `browser.fullscreen`: put the window in fullscreen, or take it out.
     BrowserFullscreen,
     /// `browser.home`: open the home page in the selected tab.
@@ -167,7 +170,7 @@ pub enum Command {
 
 impl Command {
     /// Every command name. The chrome's commands, `chrome.<action>`, depend on the chrome.
-    pub const NAMES: [&'static str; 40] = [
+    pub const NAMES: [&'static str; 41] = [
         "tab.new",
         "tab.duplicate",
         "tab.move",
@@ -202,6 +205,7 @@ impl Command {
         "input.mode",
         "history.clear",
         "download.cancel",
+        "page.save",
         "browser.home",
         "browser.fullscreen",
         "browser.quit",
@@ -248,6 +252,7 @@ impl Command {
             Self::InputMode(_) => "input.mode",
             Self::HistoryClear => "history.clear",
             Self::DownloadCancel => "download.cancel",
+            Self::PageSave => "page.save",
             Self::BrowserHome => "browser.home",
             Self::BrowserFullscreen => "browser.fullscreen",
             Self::BrowserQuit => "browser.quit",
@@ -303,7 +308,7 @@ const fn doc(name: &'static str, argument: &'static str, description: &'static s
 }
 
 /// Every built-in command, in [`Command::NAMES`] order, with what it does.
-pub const DOCS: [CommandDoc; 40] = [
+pub const DOCS: [CommandDoc; 41] = [
     doc(
         "tab.new",
         "[address]",
@@ -406,6 +411,7 @@ pub const DOCS: [CommandDoc; 40] = [
         "",
         "Stop every download in progress and remove what it wrote",
     ),
+    doc("page.save", "", "Save the page shown into the download folder"),
     doc("browser.home", "", "Open the home page in this tab"),
     doc(
         "browser.fullscreen",
@@ -548,6 +554,7 @@ impl FromStr for Command {
             "page.exit-fullscreen" => Self::PageExitFullscreen,
             "history.clear" => Self::HistoryClear,
             "download.cancel" => Self::DownloadCancel,
+            "page.save" => Self::PageSave,
             "browser.home" => Self::BrowserHome,
             "browser.fullscreen" => Self::BrowserFullscreen,
             "browser.quit" => Self::BrowserQuit,
@@ -1262,6 +1269,7 @@ mod tests {
             "page.find-stop",
             "history.clear",
             "download.cancel",
+            "page.save",
             "browser.fullscreen",
             "browser.quit",
             "site.forget",
