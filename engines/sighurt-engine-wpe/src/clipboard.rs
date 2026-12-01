@@ -82,6 +82,9 @@ unsafe extern "C" fn clipboard_read<T: ClipboardImpl>(
     format: *const c_char,
 ) -> *mut GBytes {
     let instance = unsafe { &*(clipboard as *mut T::Instance) };
+    if format.is_null() {
+        return ptr::null_mut();
+    }
     let format = unsafe { CStr::from_ptr(format) }.to_string_lossy();
     match instance.imp().read(&format) {
         Some(bytes) => unsafe { glib::ffi::g_bytes_new(bytes.as_ptr().cast(), bytes.len()) },

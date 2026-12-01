@@ -171,7 +171,8 @@ pub fn snapshot(
         home,
         keymap: core.keymap_indicator().map(str::to_owned),
         fullscreen: core.fullscreen().window,
-        commands: core.config().commands().keys().cloned().collect(),
+        commands: core.config().custom_commands(),
+        labels: core.labels().to_vec(),
         ..Snapshot::default()
     };
     let count = cache.tabs.len();

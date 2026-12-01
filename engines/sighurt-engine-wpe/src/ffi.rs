@@ -536,6 +536,7 @@ functions! {
     pub fn webkit_web_view_get_settings(web_view: *mut WebKitWebView) -> *mut GObject;
     pub fn webkit_web_view_load_uri(web_view: *mut WebKitWebView, uri: *const c_char);
     pub fn webkit_web_view_reload(web_view: *mut WebKitWebView);
+    pub fn webkit_web_view_reload_bypass_cache(web_view: *mut WebKitWebView);
     pub fn webkit_web_view_stop_loading(web_view: *mut WebKitWebView);
     pub fn webkit_web_view_get_back_forward_list(
         web_view: *mut WebKitWebView,
@@ -660,6 +661,10 @@ functions! {
     pub fn webkit_download_get_request(download: *mut WebKitDownload) -> *mut WebKitURIRequest;
     pub fn webkit_download_get_response(download: *mut WebKitDownload) -> *mut WebKitURIResponse;
     pub fn webkit_download_cancel(download: *mut WebKitDownload);
+    pub fn webkit_download_set_destination(download: *mut WebKitDownload, destination: *const c_char);
+    pub fn webkit_download_set_allow_overwrite(download: *mut WebKitDownload, allowed: gboolean);
+    pub fn webkit_download_get_received_data_length(download: *mut WebKitDownload) -> u64;
+    pub fn webkit_uri_response_get_content_length(response: *mut WebKitURIResponse) -> u64;
     pub fn webkit_hit_test_result_context_is_link(result: *mut WebKitHitTestResult) -> gboolean;
     pub fn webkit_hit_test_result_get_link_uri(result: *mut WebKitHitTestResult) -> *const c_char;
     pub fn webkit_authentication_request_cancel(request: *mut WebKitAuthenticationRequest);

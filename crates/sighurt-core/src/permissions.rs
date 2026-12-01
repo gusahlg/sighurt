@@ -130,7 +130,7 @@ pub(crate) fn requirement(service: &Service) -> Requirement {
         }
         Service::OpenExternal { .. } => Requirement::Refused,
         Service::Download {
-            source: DownloadSource::Url(url),
+            source: DownloadSource::Url(url) | DownloadSource::Engine(url),
             ..
         } if url.len() > MAX_URL || url::Url::parse(url).is_err() => Requirement::Refused,
         Service::Download { .. } => Requirement::Throttle,
@@ -175,7 +175,7 @@ const NEVER_EXTERNAL: [&str; 29] = [
 
 /// Whether `url` is one to hand to the desktop (`mailto:`, a custom scheme) rather than one the
 /// browser opens itself, that runs code, or that reaches files or machines ([`NEVER_EXTERNAL`]).
-fn is_external(url: &str) -> bool {
+pub(crate) fn is_external(url: &str) -> bool {
     const OURS: [&str; 10] = [
         "http",
         "https",
@@ -360,6 +360,11 @@ impl Ptys {
             .any(|pty| pty.view == view && pty.document == document)
     }
 
+    /// Whether `view` has a terminal, of any document, in any state.
+    pub(crate) fn any(&self, view: ViewId) -> bool {
+        self.0.values().any(|pty| pty.view == view)
+    }
+
     /// Moves `request`'s terminal to closing; whether it was not closing yet.
     pub(crate) fn close_one(&mut self, request: RequestId) -> bool {
         match self.0.get_mut(&request) {
@@ -473,6 +478,20 @@ mod tests {
         );
         let long = format!("https://a.test/{}", "x".repeat(MAX_URL));
         assert_eq!(requirement(&download(long)), Requirement::Refused);
+        let engine = |url: String| Service::Download {
+            source: DownloadSource::Engine(url),
+            suggested_name: None,
+        };
+        assert_eq!(
+            requirement(&engine("https://a.test/x.zip".into())),
+            Requirement::Throttle
+        );
+        assert_eq!(
+            requirement(&engine("not a url".into())),
+            Requirement::Refused
+        );
+        let long = format!("https://a.test/{}", "x".repeat(MAX_URL));
+        assert_eq!(requirement(&engine(long)), Requirement::Refused);
         assert_eq!(
             requirement(&Service::Permission(Permission::Camera)),
             Requirement::Prompt(Permission::Camera)

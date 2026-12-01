@@ -21,6 +21,8 @@ pub enum Action {
     Load(String),
     /// Reload.
     Reload,
+    /// Reload past the cache.
+    ReloadIgnoreCache,
     /// Stop loading.
     Stop,
     /// Go back (negative) or forward (positive) that many entries.
@@ -92,6 +94,7 @@ impl Action {
                     }
                 }
                 Self::Reload => call!(b, reload),
+                Self::ReloadIgnoreCache => call!(b, reload_ignore_cache),
                 Self::Stop => call!(b, stop_load),
                 Self::History(steps) => {
                     for _ in 0..steps.unsigned_abs().min(64) {

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<meta charset=utf-8>
+<title>downloads</title>
+<!-- engines.sh downloads: served as /dl/start.html, which sets the cookie sid=s3cret. Each row
+     is a block 50 px tall, 60 px apart, from 10 px down: the test clicks their middles. -->
+<style>
+  body { margin: 0; font: 20px sans-serif; }
+  .row { position: absolute; left: 20px; width: 900px; height: 50px; display: block;
+         background: #36c; color: #fff; line-height: 50px; padding-left: 10px; border: 0;
+         text-align: left; font: inherit; }
+</style>
+<a class=row style="top:10px" href="/dl/secret.bin">an attachment behind the cookie</a>
+<a class=row style="top:70px" href="/dl/again">a redirect to it</a>
+<a class=row style="top:130px" href="/dl/away">a redirect to another site</a>
+<a class=row style="top:190px" href="/dl/archive.zip">a zip without a name</a>
+<a class=row style="top:250px" href="/dl/plain.txt" download="named.txt">a text file the link names</a>
+<button class=row style="top:310px" id=made>a file the script makes</button>
+<a class=row style="top:370px" href="/dl/slow.bin">a slow download</a>
+<script>
+  // How web apps save what they make: a detached link to a blob, clicked, the URL revoked at once.
+  document.getElementById('made').addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['made by the page\n'], { type: 'text/plain' }));
+    a.download = 'made.txt';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+</script>

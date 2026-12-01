@@ -20,16 +20,33 @@
 //! it; [`UiBuilder::finish`] applies that to the trees it starts from (the standard ones, or
 //! those [`UiBuilder::window`] and [`TerminalUi::tree`] set) in a fixed order: the address bar,
 //! the tabs, the status line, then the terminal's summary and line, each place first and its
-//! fields after. They are the operations of `sighurt_api::ui`, the same the configuration
+//! fields after, and last the labels in the order they were added ([`UiBuilder::label`],
+//! [`UiBuilder::overlay_label`], [`TerminalUi::label`]), each with the next id its tree has
+//! free. They are the operations of `sighurt_api::ui`, the same the configuration
 //! file's `[ui.layout]` and `[tui.layout]` run, so what one can say the other says the same
 //! way. The result is checked once, whole (`Interface::check`); an experience with any problem
 //! is not used.
+//!
+//! A label is a line of text the experience computes ([`crate::label`]):
+//!
+//! ```
+//! use sighurt_config::prelude::*;
+//!
+//! let mut sig = Experience::default();
+//! let place = label("place and mode", |b| vec![
+//!     Span::new(format!("[{}/{}] ", b.active_tab() + 1, b.tab_count()), Tone::Dim),
+//!     Span::new(b.mode().to_uppercase(), Tone::Accent),
+//! ]);
+//! sig.ui.label(Side::Bottom, place.clone());
+//! sig.ui.terminal.label(Side::Bottom, place);
+//! assert!(sig.interface().1.is_empty());
+//! ```
 //!
 //! Must not own: how a tree is shown (the frontends'), or what a tree may be
 //! (`sighurt_api::ui`'s check).
 
 use sighurt_api::ui::{
-    Anchor, Button, Component, Density, Interface, Kind, Node, Show, Side, Size,
+    Anchor, Button, Component, Density, Interface, Kind, Label, LabelText, Node, Show, Side, Size,
 };
 
 /// The interface, being written.
@@ -45,6 +62,14 @@ pub struct UiBuilder {
     pub terminal: TerminalUi,
     window: Option<Node>,
     compact: Option<bool>,
+    labels: Vec<(LabelPlace, LabelText)>,
+}
+
+/// Where a label goes in the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LabelPlace {
+    Line(Side),
+    Layer(Anchor),
 }
 
 /// Where a part goes: at a side of the page, or nowhere.
@@ -257,12 +282,21 @@ pub struct TerminalUi {
     /// The command line: the address, status and notices, and the editor.
     pub line: LinePart,
     tree: Option<Node>,
+    labels: Vec<(Side, LabelText)>,
 }
 
 impl TerminalUi {
     /// Starts from `tree` instead of the standard terminal tree.
     pub fn tree(&mut self, tree: Node) -> &mut Self {
         self.tree = Some(tree);
+        self
+    }
+
+    /// A line saying `text` at the top ([`Side::Top`], above the summary) or bottom
+    /// ([`Side::Bottom`], above the command line) of the terminal. It is the first line dropped
+    /// when the page would lose its last row. At most three labels.
+    pub fn label(&mut self, side: Side, text: impl Into<LabelText>) -> &mut Self {
+        self.labels.push((side, text.into()));
         self
     }
 }
@@ -277,6 +311,21 @@ impl UiBuilder {
     /// A lower tab strip and toolbar: 32 and 36 px instead of 40 and 44, at 14 px.
     pub fn compact(&mut self, on: bool) -> &mut Self {
         self.compact = Some(on);
+        self
+    }
+
+    /// A line of the window saying `text`: at the top ([`Side::Top`], above the tabs) or
+    /// bottom ([`Side::Bottom`], above the status strip), as tall as the status strip. It is
+    /// the first line dropped when the page would lose its last room. At most three labels.
+    pub fn label(&mut self, side: Side, text: impl Into<LabelText>) -> &mut Self {
+        self.labels.push((LabelPlace::Line(side), text.into()));
+        self
+    }
+
+    /// `text` over the page's corner `at`, taking no room from it, shown while it says
+    /// something and taking no pointer input then.
+    pub fn overlay_label(&mut self, at: Anchor, text: impl Into<LabelText>) -> &mut Self {
+        self.labels.push((LabelPlace::Layer(at), text.into()));
         self
     }
 
@@ -346,6 +395,19 @@ impl UiBuilder {
             changes,
             &mut problems,
         );
+        let window = &mut interface.window;
+        for (place, text) in &self.labels {
+            let label = Component::Label(Label::new(free_id(window), text.clone()));
+            match *place {
+                LabelPlace::Line(side) => window.place(label, side),
+                LabelPlace::Layer(anchor) => window.overlay(label, anchor, Show::WhenNeeded),
+            }
+        }
+        let terminal = &mut interface.terminal;
+        for (side, text) in &self.terminal.labels {
+            let label = Component::Label(Label::new(free_id(terminal), text.clone()));
+            terminal.place(label, *side);
+        }
         // Checked once, whole: a part may leave a tree no frontend shows until a later one.
         problems.extend(interface.check());
         (interface, problems)
@@ -379,6 +441,15 @@ fn part(
             None => {}
         },
     }
+}
+
+/// The id after the highest of `tree`'s labels, from 1.
+fn free_id(tree: &Node) -> u16 {
+    let ids = tree.components().into_iter().filter_map(|(c, _)| match c {
+        Component::Label(label) => Some(label.id),
+        _ => None,
+    });
+    ids.max().map_or(1, |id| id.saturating_add(1))
 }
 
 fn set<T: Copy>(field: &mut T, value: Option<T>) {
@@ -459,6 +530,51 @@ mod tests {
         sig.ui.tabs.new_tab(false);
         let (_, problems) = sig.interface();
         assert_eq!(problems, ["ui.tabs: there is no TabBar to change"]);
+    }
+
+    #[test]
+    fn labels_go_where_they_are_asked_with_ids_of_their_own() {
+        let mut sig = Experience::default();
+        sig.ui.label(Side::Bottom, "bottom");
+        sig.ui.label(Side::Top, crate::label("top", |_| Vec::new()));
+        sig.ui.overlay_label(Anchor::BottomRight, "corner");
+        sig.ui.terminal.label(Side::Bottom, "line");
+        let (interface, problems) = sig.interface();
+        assert_eq!(problems, Vec::<String>::new());
+        let ids = |tree: &Node| -> Vec<(u16, bool)> {
+            tree.components()
+                .into_iter()
+                .filter_map(|(c, layer)| match c {
+                    Component::Label(label) => Some((label.id, layer.is_some())),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Tree order: the top line, the layer after the page, the bottom line.
+        assert_eq!(ids(&interface.window), [(2, false), (3, true), (1, false)]);
+        assert_eq!(ids(&interface.terminal), [(1, false)]);
+        let Node::Column(lines) = &interface.terminal else {
+            panic!()
+        };
+        assert!(matches!(&lines[2], Node::Leaf(Component::Label(_))));
+
+        // Four labels, a label in a row: problems, and the experience is not used.
+        let mut sig = Experience::default();
+        for _ in 0..4 {
+            sig.ui.label(Side::Bottom, "x");
+        }
+        sig.ui.terminal.label(Side::Left, "y");
+        let (_, problems) = sig.interface();
+        assert!(
+            problems.iter().any(|p| p.contains("4 Labels")),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("Label outside a Column")),
+            "{problems:?}"
+        );
     }
 
     /// A tree can be invalid between parts: the status line taken out of the column and laid

@@ -24,6 +24,10 @@ use xkbcommon::xkb;
 use crate::ffi::{self, WPEEvent};
 use crate::platform::View;
 
+/// What WebKit multiplies a mouse's or touchpad's precise scroll delta by
+/// (`WebEventFactory::createWebWheelEvent` in WebEventFactoryWPE.cpp).
+const WEBKIT_PRECISE_SCALE: f64 = 2.5;
+
 /// One view's input state.
 pub struct Input {
     start: Instant,
@@ -136,10 +140,15 @@ impl Input {
                 modifiers,
             } => {
                 // WebKit scrolls content down for negative deltas, as Wayland's own platform
-                // passes `-value`; Sighurt's positive y is down.
+                // passes `-value`; Sighurt's positive y is down. WebKit multiplies precise deltas
+                // from a mouse or touchpad by 2.5 (`WebEventFactory::createWebWheelEvent`,
+                // WebEventFactoryWPE.cpp); the contract's pixels are the distance to scroll, so
+                // they go in divided by that.
                 let (dx, dy, precise) = match *delta {
                     ScrollDelta::Wheel { x, y } => (-x as f64 / 120.0, -y as f64 / 120.0, false),
-                    ScrollDelta::Pixels { x, y } => (-x, -y, true),
+                    ScrollDelta::Pixels { x, y } => {
+                        (-x / WEBKIT_PRECISE_SCALE, -y / WEBKIT_PRECISE_SCALE, true)
+                    }
                 };
                 let mods = modifier_bits(modifiers) | self.buttons();
                 unsafe {

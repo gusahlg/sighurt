@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>actions: scroll</title>
+<!-- A page far taller and wider than the window; its address says "scrollX,scrollY,innerHeight,
+     maxScrollY" (rounded) after each scroll. -->
+<style>html, body { margin: 0; scroll-behavior: auto; }
+#big { width: 6000px; height: 6000px; background: linear-gradient(135deg, #cde, #edc); }</style>
+<div id="big"></div>
+<script>
+  const rep = () => history.replaceState(null, "", location.pathname + "#" +
+    [scrollX, scrollY, innerHeight, document.documentElement.scrollHeight - innerHeight].map(Math.round).join(","));
+  addEventListener("scroll", rep);
+  addEventListener("load", rep);
+</script>

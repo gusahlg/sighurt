@@ -3,6 +3,9 @@
 # apps/sighurt-browser/tests/headless.sh), in the synced copy under tools/heavy. Each step's
 # output in ~/sig-out/r3-perf/final/<step>.log and a PASS or FAIL line per step.
 set -u
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 o=$HOME/sig-out/r3-perf/final
 mkdir -p "$o"
 step() { local name=$1; shift; if "$@" > "$o/$name.log" 2>&1; then echo "PASS $name"; else echo "FAIL $name ($?)"; fi; }

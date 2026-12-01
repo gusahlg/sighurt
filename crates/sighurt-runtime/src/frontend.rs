@@ -1,7 +1,7 @@
 //! What the runtime asks a frontend to do.
 //!
 //! Effects the runtime cannot carry out itself — a view's target, focus, the chrome and its
-//! find field, the page's cursor and text field, notices, the window's fullscreen, redraws — are handed to the frontend here, one at a
+//! find field, a page shown as text scrolling itself, the page's cursor and text field, notices, the window's fullscreen, redraws — are handed to the frontend here, one at a
 //! time, in the order the core returned them. Opening a target is a handshake: the frontend
 //! returns the target or an error, the runtime records the view and asks for a placement, and
 //! only then does the engine receive the target. A command for a view is never sent before
@@ -13,8 +13,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
+use sighurt_api::commands::{ScrollAmount, ScrollDirection};
 use sighurt_api::engine::FindCommand;
 use sighurt_api::events::Cursor;
+use sighurt_api::geometry::LogicalSize;
 use sighurt_api::ids::{RequestId, TargetId, ViewId};
 use sighurt_api::input::{InputEvent, KeyboardFocus, TextInputState};
 use sighurt_api::semantic::SemanticSnapshot;
@@ -98,6 +100,21 @@ pub trait Frontend: Clipboard {
     ) -> bool {
         let _ = (view, request, queue);
         false
+    }
+
+    /// `page.scroll` by `amount` in `direction` in `view`'s page, before its engine is asked.
+    /// A frontend that shows the page as text scrolls that text itself and returns `None`;
+    /// otherwise it returns the logical size of the view's target, which the runtime sizes the
+    /// wheel event it sends the engine from (`sighurt_core::actions::scroll_delta`). `None` from
+    /// a frontend with no such view sends nothing.
+    fn scroll(
+        &mut self,
+        view: ViewId,
+        direction: ScrollDirection,
+        amount: ScrollAmount,
+    ) -> Option<LogicalSize> {
+        let _ = (view, direction, amount);
+        None
     }
 
     /// Keyboard input for the chrome. Pointer and window-focus input are not chrome input;

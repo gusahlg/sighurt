@@ -26,6 +26,9 @@
 #
 # Exits with the number of failed checks.
 set -u
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$repo"
 
@@ -63,6 +66,8 @@ rm -rf "$out"
 mkdir -p "$out/config/sighurt" "$out/state"
 export XDG_CONFIG_HOME=$out/config XDG_STATE_HOME=$out/state
 export SIG_DIAG=1 RUST_LOG=${RUST_LOG:-info}
+# sig's crash supervisor off: these tests signal and measure the pid they start (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 config=$out/config/sighurt/config.toml
 # configure TOP [KEYS]: the scenario's configuration TOP, the demo engine and keys, and KEYS.
 configure() {

@@ -330,6 +330,27 @@ pub enum EngineEvent {
         /// Whether an element is fullscreen now.
         fullscreen: bool,
     },
+    /// How the transfer of the download `download` goes, which the engine carries out itself
+    /// ([`DownloadSource::Engine`](crate::services::DownloadSource::Engine)): the bytes written so
+    /// far, and the size the server announced. Not about a view: a download outlives the page
+    /// that started it. Not replaceable; an engine sends it at most a few times a second.
+    DownloadProgress {
+        /// The download: the id of the request that started it.
+        download: RequestId,
+        /// Bytes written so far.
+        received: u64,
+        /// The whole size, if the server said.
+        total: Option<u64>,
+    },
+    /// The transfer of the download `download` ended, reported once: `Ok` when its file is
+    /// complete at the path the browser gave, `Err` with why not (it failed, or was cancelled),
+    /// and then the engine has removed what it wrote. Not replaceable.
+    DownloadEnded {
+        /// The download: the id of the request that started it.
+        download: RequestId,
+        /// Whether it is complete.
+        result: Result<(), String>,
+    },
     /// [`crate::engine::SiteDataRequest::Forget`] or [`ForgetAll`](crate::engine::SiteDataRequest::ForgetAll)
     /// finished. Not replaceable. [`EngineEvent::check`] drops an empty `removed` name or one
     /// longer than [`MAX_SITE_NAME`] bytes, and cuts an error message to [`MAX_SITE_MESSAGE`].
@@ -343,8 +364,9 @@ pub enum EngineEvent {
 }
 
 impl EngineEvent {
-    /// The view the event is about, or `None` for [`EngineEvent::RuntimeFailed`] and the
-    /// site-data reports ([`EngineEvent::SitesListed`], [`EngineEvent::SiteDataDone`]).
+    /// The view the event is about, or `None` for [`EngineEvent::RuntimeFailed`], the
+    /// site-data reports ([`EngineEvent::SitesListed`], [`EngineEvent::SiteDataDone`]) and the
+    /// downloads' ([`EngineEvent::DownloadProgress`], [`EngineEvent::DownloadEnded`]).
     pub fn view(&self) -> Option<ViewId> {
         match self {
             Self::ViewReady { view }
@@ -371,9 +393,11 @@ impl EngineEvent {
             | Self::SemanticRefused { view, .. }
             | Self::FullscreenChanged { view, .. } => Some(*view),
             Self::ServiceRequested(request) => Some(request.view),
-            Self::RuntimeFailed { .. } | Self::SitesListed { .. } | Self::SiteDataDone { .. } => {
-                None
-            }
+            Self::RuntimeFailed { .. }
+            | Self::SitesListed { .. }
+            | Self::SiteDataDone { .. }
+            | Self::DownloadProgress { .. }
+            | Self::DownloadEnded { .. } => None,
         }
     }
 

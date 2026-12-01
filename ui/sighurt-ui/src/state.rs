@@ -13,6 +13,7 @@
 //! command.
 
 use sighurt_api::ids::{RequestId, TabId};
+use sighurt_api::ui::{Span, MAX_LABEL_CHARS};
 
 use crate::extension::{contained, is_contained, InlineCompletion};
 use crate::hit_test::Target;
@@ -43,9 +44,13 @@ pub struct Snapshot {
     /// [`Snapshot::status`] is `Some`, and while it draws the page area; otherwise it lists none
     /// and puts the page at the whole window.
     pub fullscreen: bool,
-    /// The configuration's own commands (`[commands]`), by name: the bare words the command
-    /// line runs besides the built-in commands.
-    pub commands: Vec<String>,
+    /// The configuration's own commands (`[commands]` and the experience's), by name, each
+    /// saying whether it takes an argument: the bare words the command line runs besides the
+    /// built-in commands.
+    pub commands: Vec<sighurt_api::commands::CustomCommand>,
+    /// What the tree's labels say, by label id (the core's `BrowserState::labels`): each span's
+    /// text contained to 256 characters.
+    pub labels: Vec<(u16, Vec<Span>)>,
 }
 
 /// A search in the page (`page.find`), as the chrome shows it.
@@ -123,6 +128,11 @@ impl Snapshot {
         }
         if let Some(find) = &mut self.find {
             contain(&mut find.text, MAX_FIND_TEXT);
+        }
+        for (_, spans) in &mut self.labels {
+            for span in spans {
+                contain(&mut span.text, MAX_LABEL_CHARS);
+            }
         }
         let home = &mut self.home;
         contain(&mut home.version, MAX_VERSION);

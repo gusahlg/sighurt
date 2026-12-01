@@ -1053,7 +1053,7 @@ impl Asked {
                     view,
                     command:
                         EngineCommand::Navigate { navigation, .. }
-                        | EngineCommand::Reload { navigation }
+                        | EngineCommand::Reload { navigation, .. }
                         | EngineCommand::Traverse { navigation, .. },
                 } => self.navigations.push((*view, *navigation)),
                 _ => {}

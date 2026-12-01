@@ -20,7 +20,7 @@ use crate::geometry::Metrics;
 use crate::ids::{DocumentGeneration, NavigationId, RequestId, ViewId};
 use crate::input::InputEvent;
 use crate::semantic::SemanticAction;
-use crate::services::ServiceResult;
+use crate::services::{CookieJar, ServiceResult};
 
 /// One engine kind's runtime, serving any number of views.
 ///
@@ -80,6 +80,22 @@ pub trait EngineRuntime {
     /// [`EngineEvent::SiteDataDone`], carrying the request's id. The default refuses.
     fn site_data(&mut self, _request: SiteDataRequest) -> Result<(), EngineError> {
         Err(EngineError::Unsupported("site data"))
+    }
+
+    /// Stops the transfer this runtime carries out for the download `download`
+    /// ([`DownloadSource::Engine`](crate::services::DownloadSource::Engine)), whose view may
+    /// be gone: it removes what it wrote, and [`EngineEvent::DownloadEnded`] follows from
+    /// [`pump`](Self::pump). Stopping one that has ended does nothing. The default refuses: an
+    /// engine that starts no such transfer has none to stop.
+    fn cancel_download(&mut self, _download: RequestId) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported("downloads"))
+    }
+
+    /// The cookies of this runtime's pages, for the browser's own fetch of a download one of
+    /// them asked for ([`DownloadSource::Url`](crate::services::DownloadSource::Url)). The
+    /// default has none: such a fetch sends no cookie.
+    fn cookie_jar(&self) -> Option<Arc<dyn CookieJar>> {
+        None
     }
 
     /// Does a bounded slice of the work that is due and appends what happened to `events`.
@@ -167,6 +183,10 @@ pub struct EngineCapabilities {
     /// the nodes [`EngineCommand::Semantic`] takes. Only an engine with
     /// [`semantics`](Self::semantics) can have it.
     pub hints: bool,
+    /// Copying the document's selection with the engine's own copy ([`EngineCommand::Copy`]).
+    pub copy: bool,
+    /// Reloading past the engine's HTTP cache ([`EngineCommand::Reload`] with `bypass_cache`).
+    pub reload_bypass_cache: bool,
 }
 
 /// Which kinds of site data an engine keeps, and can list or forget.
@@ -286,6 +306,10 @@ pub enum EngineCommand {
     Reload {
         /// Identifies the reload in the events it causes.
         navigation: NavigationId,
+        /// Fetch the document and what it loads again from the network, past the engine's
+        /// cache ([`EngineCapabilities::reload_bypass_cache`]). The core sets it only for an
+        /// engine that declares it; one that gets it anyway reloads normally.
+        bypass_cache: bool,
     },
     /// Stop loading.
     Stop,
@@ -368,6 +392,11 @@ pub enum EngineCommand {
     /// [`EngineEvent::FullscreenChanged`] with `fullscreen: false` follows. An engine without
     /// the capability refuses it.
     ExitFullscreen,
+    /// Copy the document's selection as the engine's own copy does: the page's `copy` event,
+    /// then its clipboard write, asked for as a [`Service::ClipboardWrite`](crate::services::Service::ClipboardWrite)
+    /// like any of the page's ([`EngineCapabilities::copy`]). With nothing selected the engine
+    /// writes nothing. An engine without the capability refuses it.
+    Copy,
 }
 
 /// What [`EngineCommand::Find`] does. Each names the search it belongs to, so the engine can

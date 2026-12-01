@@ -1,0 +1,164 @@
+initial	normal
+mode	normal	""	false	Take	[]
+mode	insert	"INSERT MODE"	true	Pass	[]
+command	help	tab.new sig://help
+Gui	NORMAL	q	browser.quit	in the page
+Gui	NORMAL	o	location.focus	in the page
+Gui	NORMAL	:	location.focus :	in the page
+Gui	NORMAL	/	page.find	in the page
+Gui	NORMAL	n	page.find-next	in the page
+Gui	NORMAL	N	page.find-previous	in the page
+Gui	NORMAL	ctrl-o	location.focus	also in the address line
+Gui	NORMAL	t	tab.new	in the page
+Gui	NORMAL	x	tab.close	in the page
+Gui	NORMAL	d	tab.close	in the page
+Gui	NORMAL	u	tab.reopen	in the page
+Gui	NORMAL	J	tab.next	in the page
+Gui	NORMAL	K	tab.previous	in the page
+Gui	NORMAL	H	page.back	in the page
+Gui	NORMAL	L	page.forward	in the page
+Gui	NORMAL	r	page.reload	in the page
+Gui	NORMAL	R	page.reload hard	in the page
+Gui	NORMAL	s	page.stop	in the page
+Gui	NORMAL	D	tab.duplicate	in the page
+Gui	NORMAL	<	tab.move left	in the page
+Gui	NORMAL	>	tab.move right	in the page
+Gui	NORMAL	g $	tab.last	in the page
+Gui	NORMAL	g h	browser.home	in the page
+Gui	NORMAL	p	page.open-clipboard	in the page
+Gui	NORMAL	P	tab.open-clipboard	in the page
+Gui	NORMAL	ctrl-r	page.reload	also in the address line
+Gui	NORMAL	f11	browser.fullscreen	also in the address line
+Gui	NORMAL	?	help	in the page
+Gui	NORMAL	f1	help	also in the address line
+Gui	NORMAL	e	page.switch-engine	in the page
+Gui	NORMAL	j	page.send-key ArrowDown	in the page
+Gui	NORMAL	k	page.send-key ArrowUp	in the page
+Gui	NORMAL	ctrl-d	page.scroll down half	in the page
+Gui	NORMAL	ctrl-u	page.scroll up half	in the page
+Gui	NORMAL	h	page.scroll left	in the page
+Gui	NORMAL	l	page.scroll right	in the page
+Gui	NORMAL	g g	page.scroll top	in the page
+Gui	NORMAL	G	page.scroll bottom	in the page
+Gui	NORMAL	+	page.zoom-in	in the page
+Gui	NORMAL	-	page.zoom-out	in the page
+Gui	NORMAL	=	page.zoom-reset	in the page
+Gui	NORMAL	down	page.send-key ArrowDown	in the page
+Gui	NORMAL	up	page.send-key ArrowUp	in the page
+Gui	NORMAL	left	page.send-key ArrowLeft	in the page
+Gui	NORMAL	right	page.send-key ArrowRight	in the page
+Gui	NORMAL	pagedown	page.send-key PageDown	in the page
+Gui	NORMAL	pageup	page.send-key PageUp	in the page
+Gui	NORMAL	home	page.send-key Home	in the page
+Gui	NORMAL	end	page.send-key End	in the page
+Gui	NORMAL	tab	page.send-key Tab	in the page
+Gui	NORMAL	shift-tab	page.send-key shift-Tab	in the page
+Gui	NORMAL	space	page.send-key space	in the page, not in a text field
+Gui	NORMAL	shift-space	page.send-key shift-space	in the page, not in a text field
+Gui	NORMAL	enter	page.send-key Enter	in the page, not in a text field
+Gui	NORMAL	alt-1	tab.select 1	also in the address line
+Gui	NORMAL	alt-2	tab.select 2	also in the address line
+Gui	NORMAL	alt-3	tab.select 3	also in the address line
+Gui	NORMAL	alt-4	tab.select 4	also in the address line
+Gui	NORMAL	alt-5	tab.select 5	also in the address line
+Gui	NORMAL	alt-6	tab.select 6	also in the address line
+Gui	NORMAL	alt-7	tab.select 7	also in the address line
+Gui	NORMAL	alt-8	tab.select 8	also in the address line
+Gui	NORMAL	alt-9	tab.select 9	also in the address line
+Gui	NORMAL	ctrl-c	page.copy	in the page
+Gui	NORMAL	y s	page.copy	in the page
+Gui	NORMAL	ctrl-s	page.save	in the page
+Gui	NORMAL	escape	INSERT mode (or leave a page's fullscreen)	in the page
+Gui	NORMAL	y y	copy the page's address	in the page
+Gui	NORMAL	y f	copy the link under the pointer	in the page
+Gui	NORMAL	y t	copy the page's title	in the page
+Gui	NORMAL	c o	close the other tabs	in the page
+Gui	NORMAL	f	page.hint	in the page
+Gui	NORMAL	F	page.hint tab	in the page
+Gui	NORMAL	y l	page.hint copy	in the page
+Gui	INSERT	escape	NORMAL mode (or leave a page's fullscreen)	in the page, except on sig://terminal, sig://config
+Gui	INSERT	ctrl-escape	NORMAL mode	on sig://terminal
+Gui	INSERT	f12	NORMAL mode	on sig://terminal
+Gui	INSERT	ctrl-escape	NORMAL mode	on sig://config
+Gui	INSERT	f12	NORMAL mode	on sig://config
+Terminal	NORMAL	q	browser.quit	in the page
+Terminal	NORMAL	o	location.focus	in the page
+Terminal	NORMAL	:	location.focus :	in the page
+Terminal	NORMAL	/	page.find	in the page
+Terminal	NORMAL	n	page.find-next	in the page
+Terminal	NORMAL	N	page.find-previous	in the page
+Terminal	NORMAL	ctrl-o	location.focus	also in the address line
+Terminal	NORMAL	t	tab.new	in the page
+Terminal	NORMAL	x	tab.close	in the page
+Terminal	NORMAL	d	tab.close	in the page
+Terminal	NORMAL	u	tab.reopen	in the page
+Terminal	NORMAL	J	tab.next	in the page
+Terminal	NORMAL	K	tab.previous	in the page
+Terminal	NORMAL	H	page.back	in the page
+Terminal	NORMAL	L	page.forward	in the page
+Terminal	NORMAL	r	page.reload	in the page
+Terminal	NORMAL	R	page.reload hard	in the page
+Terminal	NORMAL	s	page.stop	in the page
+Terminal	NORMAL	D	tab.duplicate	in the page
+Terminal	NORMAL	<	tab.move left	in the page
+Terminal	NORMAL	>	tab.move right	in the page
+Terminal	NORMAL	g $	tab.last	in the page
+Terminal	NORMAL	g h	browser.home	in the page
+Terminal	NORMAL	p	page.open-clipboard	in the page
+Terminal	NORMAL	P	tab.open-clipboard	in the page
+Terminal	NORMAL	ctrl-r	page.reload	also in the address line
+Terminal	NORMAL	f11	browser.fullscreen	also in the address line
+Terminal	NORMAL	?	help	in the page
+Terminal	NORMAL	f1	help	also in the address line
+Terminal	NORMAL	e	page.switch-engine	in the page
+Terminal	NORMAL	j	page.send-key ArrowDown	in the page
+Terminal	NORMAL	k	page.send-key ArrowUp	in the page
+Terminal	NORMAL	ctrl-d	page.scroll down half	in the page
+Terminal	NORMAL	ctrl-u	page.scroll up half	in the page
+Terminal	NORMAL	h	page.scroll left	in the page
+Terminal	NORMAL	l	page.scroll right	in the page
+Terminal	NORMAL	g g	page.scroll top	in the page
+Terminal	NORMAL	G	page.scroll bottom	in the page
+Terminal	NORMAL	+	page.zoom-in	in the page
+Terminal	NORMAL	-	page.zoom-out	in the page
+Terminal	NORMAL	=	page.zoom-reset	in the page
+Terminal	NORMAL	down	page.send-key ArrowDown	in the page
+Terminal	NORMAL	up	page.send-key ArrowUp	in the page
+Terminal	NORMAL	left	page.send-key ArrowLeft	in the page
+Terminal	NORMAL	right	page.send-key ArrowRight	in the page
+Terminal	NORMAL	pagedown	page.send-key PageDown	in the page
+Terminal	NORMAL	pageup	page.send-key PageUp	in the page
+Terminal	NORMAL	home	page.send-key Home	in the page
+Terminal	NORMAL	end	page.send-key End	in the page
+Terminal	NORMAL	tab	page.send-key Tab	in the page
+Terminal	NORMAL	shift-tab	page.send-key shift-Tab	in the page
+Terminal	NORMAL	space	page.send-key space	in the page, not in a text field
+Terminal	NORMAL	shift-space	page.send-key shift-space	in the page, not in a text field
+Terminal	NORMAL	enter	page.send-key Enter	in the page, not in a text field
+Terminal	NORMAL	alt-1	tab.select 1	also in the address line
+Terminal	NORMAL	alt-2	tab.select 2	also in the address line
+Terminal	NORMAL	alt-3	tab.select 3	also in the address line
+Terminal	NORMAL	alt-4	tab.select 4	also in the address line
+Terminal	NORMAL	alt-5	tab.select 5	also in the address line
+Terminal	NORMAL	alt-6	tab.select 6	also in the address line
+Terminal	NORMAL	alt-7	tab.select 7	also in the address line
+Terminal	NORMAL	alt-8	tab.select 8	also in the address line
+Terminal	NORMAL	alt-9	tab.select 9	also in the address line
+Terminal	NORMAL	y s	page.copy	in the page
+Terminal	NORMAL	ctrl-s	page.save	in the page
+Terminal	NORMAL	ctrl-c	browser.quit	in the page
+Terminal	NORMAL	m	chrome.toggle-mode	in the page
+Terminal	NORMAL	ctrl-l	chrome.refresh	also in the address line
+Terminal	NORMAL	escape	INSERT mode (or leave a page's fullscreen)	in the page
+Terminal	NORMAL	y y	copy the page's address	in the page
+Terminal	NORMAL	y f	copy the link under the pointer	in the page
+Terminal	NORMAL	y t	copy the page's title	in the page
+Terminal	NORMAL	c o	close the other tabs	in the page
+Terminal	NORMAL	f	page.hint	in the page
+Terminal	NORMAL	F	page.hint tab	in the page
+Terminal	NORMAL	y l	page.hint copy	in the page
+Terminal	INSERT	escape	NORMAL mode (or leave a page's fullscreen)	in the page, except on sig://terminal, sig://config
+Terminal	INSERT	ctrl-escape	NORMAL mode	on sig://terminal
+Terminal	INSERT	f12	NORMAL mode	on sig://terminal
+Terminal	INSERT	ctrl-escape	NORMAL mode	on sig://config
+Terminal	INSERT	f12	NORMAL mode	on sig://config

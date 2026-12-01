@@ -97,6 +97,7 @@ use std::time::{Duration, Instant};
 use calloop::generic::Generic;
 use calloop::ping::make_ping;
 use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction};
+use sighurt_api::commands::{ScrollAmount, ScrollDirection};
 use sighurt_api::engine::{EngineCommand, EngineWaker, PresentOutcome};
 use sighurt_api::events::Cursor;
 use sighurt_api::geometry::{LogicalSize, Scale, WindowRect};
@@ -132,6 +133,8 @@ use sighurt_wayland::{
 use crate::chrome::{self, ChromeTargets, Placing, SnapshotCache};
 use crate::{engines, render};
 
+/// Longest page title, in bytes, the window title carries.
+const MAX_WINDOW_TITLE: usize = 256;
 /// Most host events handled in one pass.
 pub const MAX_HOST_EVENTS: usize = 256;
 /// Most passes of steps 1–6 in one iteration before the loop goes round without sleeping.
@@ -151,6 +154,19 @@ pub struct Options {
     pub open: Vec<OpenRequest>,
     /// Where to write the diagnostics as JSON.
     pub diagnostics: Option<PathBuf>,
+    /// Set when this browser follows one that crashed (`sig`'s supervisor started it again):
+    /// the core's [`sighurt_core::Environment::after_crash`].
+    pub after_crash: Option<sighurt_core::AfterCrash>,
+    /// The experience `sig` runs, built and checked once by the executable.
+    pub experience: sighurt_runtime::registry::Checked,
+}
+
+/// What the window checks a configuration against, running `experience`: for `sig
+/// --check-config`. Nothing starts.
+pub fn environment(experience: sighurt_runtime::registry::Checked) -> sighurt_core::Environment {
+    let (mut registry, _) = engines::build();
+    registry.use_experience(experience);
+    registry.environment(chrome::checks_all(), &Colors::NAMES)
 }
 
 /// The Wayland window: the host, the chrome and the targets. The session is beside it, so the
@@ -230,6 +246,10 @@ struct Gui {
     page_text_target: Option<TargetId>,
     /// Targets of forgotten views whose leases their engines still hold, placed hidden.
     retiring: Vec<TargetId>,
+    /// Each live view's target, for [`Frontend::scroll`].
+    view_targets: BTreeMap<ViewId, TargetId>,
+    /// The title the window was last given.
+    title: String,
     /// The hints overlay, while there are labels to show.
     hints: Option<HintOverlay>,
     /// The page area and scale hint mode started with (or the last time they were looked at),
@@ -402,6 +422,7 @@ impl Frontend for Gui {
             .create_target(self.window, mode, Some(view))
             .map_err(|e| e.to_string())?;
         let id = lease.id();
+        self.view_targets.insert(view, id);
         self.layout_changed();
         Ok((id, lease))
     }
@@ -443,6 +464,7 @@ impl Frontend for Gui {
     fn forget_target(&mut self, target: TargetId) {
         // Listed, hidden, until the engine drops the lease.
         self.retiring.push(target);
+        self.view_targets.retain(|_, t| *t != target);
         self.layout_changed();
         if self.page_text_target == Some(target) {
             self.host.set_text_input(self.window, target, None);
@@ -523,6 +545,17 @@ impl Frontend for Gui {
 
     fn redraw(&mut self) {
         self.snapshot_dirty = true;
+    }
+
+    fn scroll(
+        &mut self,
+        view: ViewId,
+        _direction: ScrollDirection,
+        _amount: ScrollAmount,
+    ) -> Option<LogicalSize> {
+        // Every view's target is placed at the page rectangle.
+        let size = self.placing_buf.page.size();
+        (self.view_targets.contains_key(&view) && !size.is_empty()).then_some(size)
     }
 
     fn show(&mut self, _view: ViewId, _visible: bool) {
@@ -901,7 +934,9 @@ impl App {
     fn new(mut host: Host, ping: calloop::ping::Ping, options: Options) -> Result<Self, String> {
         let paths = Paths::from_env();
         let (mut registry, modes) = engines::build();
-        let env = registry.environment(chrome::checks_all(), &Colors::NAMES);
+        registry.use_experience(options.experience);
+        let mut env = registry.environment(chrome::checks_all(), &Colors::NAMES);
+        env.after_crash = options.after_crash.clone();
         // A configuration file that can't be used stops sig before anything starts.
         let config = persistence::startup_config(paths.config.as_deref(), &env)?;
         let servo_wake = ping.clone();
@@ -999,6 +1034,8 @@ impl App {
             retiring: Vec::new(),
             hints: None,
             hints_area: None,
+            view_targets: BTreeMap::new(),
+            title: "Sighurt".into(),
         };
         gui.chrome_actions(session.queue_mut(), configured);
         session.queue_mut().push_back(BrowserEvent::Start {
@@ -1309,6 +1346,9 @@ impl App {
             self.session.release_inactive_navigations();
         }
         worked |= self.sync_hints();
+        if worked {
+            self.update_title();
+        }
         worked |= self.session.place(&mut self.gui);
         let shown = self.session.shown_view().map(|(_, entry)| entry.target);
         let focus = self.session.core().focus();
@@ -1453,6 +1493,40 @@ impl App {
             Err(error) => diag.error(format!("rendering the hints overlay failed: {error}")),
         }
         self.gui.hints = Some(overlay);
+    }
+
+    /// Gives the window the shown tab's title, `<title> — Sighurt`, when it changed. Only the
+    /// title request is sent: nothing is committed or redrawn. The title is the page's own, with no
+    /// address fallback (`TabSummary::page_title`). Untrusted: control
+    /// characters dropped, at most 256 bytes.
+    fn update_title(&mut self) {
+        let core = self.session.core();
+        let Some(tab) = core.tabs().nth(core.active()) else {
+            return;
+        };
+        let mut page: String = tab
+            .page_title
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        if page.len() > MAX_WINDOW_TITLE {
+            let mut end = MAX_WINDOW_TITLE;
+            while !page.is_char_boundary(end) {
+                end -= 1;
+            }
+            page.truncate(end);
+        }
+        let page = page.trim();
+        let title = if page.is_empty() {
+            "Sighurt".to_owned()
+        } else {
+            format!("{page} \u{2014} Sighurt")
+        };
+        if title != self.gui.title {
+            self.gui.host.set_title(self.gui.window, &title);
+            self.gui.title = title;
+        }
     }
 
     /// What the chrome shows: the core's tabs, the status line and the home page, contained.

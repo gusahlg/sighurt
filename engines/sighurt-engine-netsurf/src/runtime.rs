@@ -817,7 +817,7 @@ impl<T: CpuTarget> EngineRuntime for NetSurfRuntime<T> {
             EngineCommand::Navigate { navigation, url } => {
                 self.navigate(id, navigation, url, HistoryEffect::Push)
             }
-            EngineCommand::Reload { navigation } => {
+            EngineCommand::Reload { navigation, .. } => {
                 let url = self.views[&id].url.clone();
                 match url {
                     Some(url) => self.navigate(id, navigation, url, HistoryEffect::Replace),
@@ -940,6 +940,7 @@ impl<T: CpuTarget> EngineRuntime for NetSurfRuntime<T> {
             }
             EngineCommand::Hints { .. } => return Err(EngineError::Unsupported("link hints")),
             EngineCommand::ExitFullscreen => return Err(EngineError::Unsupported("fullscreen")),
+            EngineCommand::Copy => return Err(EngineError::Unsupported("copying the selection")),
         }
         self.collect();
         Ok(())

@@ -44,4 +44,6 @@ pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
     site_data: SiteDataKinds::NONE,
     fullscreen: false,
     hints: false,
+    copy: false,
+    reload_bypass_cache: false,
 };

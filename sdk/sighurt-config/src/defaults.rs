@@ -19,17 +19,18 @@
 //!   and Ctrl+Escape or F12 leaves insert. Ctrl+Escape works in the window and in terminals
 //!   that speak the kitty keyboard protocol; a terminal with legacy key encoding (and tmux by
 //!   default) sends it as a plain Escape, so F12, which every terminal sends, is the key there.
-//! - Three actions computed from the browser: `y y` copies the page's address, `y f` the link
-//!   under the pointer, `c o` closes the other tabs.
+//! - **help**, a command of this experience: `sig://help` in a new tab (`?`, F1, `:help`).
+//! - Four actions computed from the browser: `y y` copies the page's address, `y t` its title,
+//!   `y f` the link under the pointer (in the terminal's text mode, the link its focus is on),
+//!   `c o` closes the other tabs. `y s`, and Ctrl+C in the window, copy what is selected in the
+//!   page (`page.copy`). Ctrl+S in NORMAL saves the page shown (`page.save`).
 //! - **Link hints**: `f` labels what one can click in the visible page and follows the label
 //!   typed, `F` opens a labelled link in a new tab, `y l` copies a labelled link's address.
 //! - **The interface** is the standard one: tabs at the top, the toolbar, the page and the status
 //!   strip in the window; the summary line, the page and the command line in the terminal.
 //!
-//! Must not own: anything but this experience's data and its three functions, which read only
+//! Must not own: anything but this experience's data and its four functions, which read only
 //! the `Browser` they are given.
-
-use std::num::NonZeroUsize;
 
 use crate::prelude::*;
 
@@ -37,14 +38,10 @@ use crate::prelude::*;
 pub fn experience() -> Experience {
     let mut sig = Experience::empty();
     let keys = &mut sig.keys;
-    keys.add_mode(
-        Mode::new("normal")
-            .page_text(false)
-            .unmatched(Fallback::Take),
-    )
-    .add_mode(Mode::new("insert").indicator("INSERT MODE"))
-    .initial("normal")
-    .remove_mode(PLAIN_MODE);
+    keys.add_mode(Mode::strict("normal"))
+        .add_mode(Mode::new("insert").indicator("INSERT MODE"))
+        .initial("normal")
+        .remove_mode(PLAIN_MODE);
 
     // The terminal's keys of 0.9.0 for both frontends, the page's own navigation keys, help.
     keys.normal()
@@ -66,21 +63,35 @@ pub fn experience() -> Experience {
         .bind("K", "tab.previous")
         .bind("H", "page.back")
         .bind("L", "page.forward")
-        .bind("r", "page.reload");
+        .bind("r", "page.reload")
+        .bind("R", "page.reload hard")
+        .bind("s", "page.stop")
+        .bind("D", "tab.duplicate")
+        .bind("<", "tab.move left")
+        .bind(">", "tab.move right")
+        .bind("g $", "tab.last")
+        .bind("g h", "browser.home")
+        .bind("p", "page.open-clipboard")
+        .bind("P", "tab.open-clipboard");
     keys.tables(["normal", "line"])
         .bind("ctrl-r", "page.reload")
         .bind("f11", "browser.fullscreen");
-    // `help` is the configuration's own command (`[commands]`): sig://help in a new tab.
+    // `help` is this experience's own command (and the built-in file's `[commands]`, with the
+    // same meaning): sig://help in a new tab.
+    sig.commands.define("help", "tab.new sig://help");
+    let keys = &mut sig.keys;
     keys.normal().bind("?", "help");
     keys.tables(["normal", "line"]).bind("f1", "help");
     keys.normal()
         .bind("e", "page.switch-engine")
         .bind("j", "page.send-key down")
         .bind("k", "page.send-key up")
-        .bind("ctrl-d", "page.send-key pagedown")
-        .bind("ctrl-u", "page.send-key pageup")
-        .bind("g", "page.send-key home")
-        .bind("G", "page.send-key end")
+        .bind("ctrl-d", "page.scroll down half")
+        .bind("ctrl-u", "page.scroll up half")
+        .bind("h", "page.scroll left")
+        .bind("l", "page.scroll right")
+        .bind("g g", "page.scroll top")
+        .bind("G", "page.scroll bottom")
         .bind("+", "page.zoom-in")
         .bind("-", "page.zoom-out")
         .bind("=", "page.zoom-reset")
@@ -105,6 +116,12 @@ pub fn experience() -> Experience {
     for n in 1..=9 {
         both.bind(&format!("alt-{n}"), format!("tab.select {n}"));
     }
+    // Copying what is selected in the page: Ctrl+C in the window; in the terminal Ctrl+C quits.
+    keys.normal().in_window().bind("ctrl-c", "page.copy");
+    keys.normal().bind("y s", "page.copy");
+    // Saving the page shown (a download of its address): NORMAL only, so a web application's own
+    // Ctrl+S keeps working in INSERT.
+    keys.normal().bind("ctrl-s", "page.save");
     // Terminal only: its chrome's commands, and Ctrl+C, a terminal's usual way out.
     keys.normal()
         .in_terminal()
@@ -124,6 +141,7 @@ pub fn experience() -> Experience {
     keys.normal()
         .bind("y y", custom("copy the page's address", copy_address))
         .bind("y f", custom("copy the link under the pointer", copy_link))
+        .bind("y t", custom("copy the page's title", copy_title))
         .bind("c o", custom("close the other tabs", close_other_tabs));
     // Link hints: label what one can click, type a label (docs/rewrite/hints-2026-11-29.md).
     keys.normal()
@@ -162,47 +180,42 @@ pub fn experience() -> Experience {
 
 /// `page.exit-fullscreen` while the page shown holds an element fullscreen, so Escape leaves
 /// it as on the web; otherwise `input.mode <mode>`.
-fn leave_fullscreen_or(mode: &str, browser: &dyn Browser) -> Outcome {
-    let tab = browser.tab(browser.active_tab());
-    Outcome::run(vec![match tab.is_some_and(|tab| tab.fullscreen) {
+fn leave_fullscreen_or(mode: &str, browser: &dyn Browser) -> Command {
+    match browser.active().is_some_and(|tab| tab.fullscreen) {
         true => Command::PageExitFullscreen,
         false => Command::InputMode(mode.into()),
-    }])
+    }
 }
 
 /// `y y`: copy the selected tab's address. Nothing to copy: the key is taken and nothing runs.
 pub fn copy_address(browser: &dyn Browser) -> Outcome {
-    let url = browser.tab(browser.active_tab()).and_then(|tab| tab.url);
+    let url = browser.active().and_then(|tab| tab.url);
+    url.map(|url| Command::ClipboardCopy(url.to_owned())).into()
+}
+
+/// `y t`: copy the selected tab's title. No title: the key is taken and nothing runs.
+pub fn copy_title(browser: &dyn Browser) -> Outcome {
+    let title = browser.tab(browser.active_tab()).and_then(|tab| tab.title);
     Outcome::run(
-        url.map(|url| Command::ClipboardCopy(url.to_owned()))
+        title
+            .map(|title| Command::ClipboardCopy(title.to_owned()))
             .into_iter()
             .collect(),
     )
 }
 
-/// `y f`: copy the link the pointer is over in the selected tab. No link: the key is taken and
-/// nothing runs.
+/// `y f`: copy the link the pointer is over in the selected tab (in the terminal's text mode,
+/// the link its focus is on). No link: the key is taken and nothing runs.
 pub fn copy_link(browser: &dyn Browser) -> Outcome {
-    let link = browser.tab(browser.active_tab()).and_then(|tab| tab.link);
-    Outcome::run(
-        link.map(|link| Command::ClipboardCopy(link.to_owned()))
-            .into_iter()
-            .collect(),
-    )
+    let link = browser.active().and_then(|tab| tab.link);
+    link.map(|link| Command::ClipboardCopy(link.to_owned()))
+        .into()
 }
 
 /// `c o`: close every tab but the selected one, highest number first so the numbers of the ones
 /// still to close don't move.
 pub fn close_other_tabs(browser: &dyn Browser) -> Outcome {
-    let active = browser.active_tab();
-    Outcome::run(
-        (0..browser.tab_count())
-            .rev()
-            .filter(|&index| index != active)
-            .filter_map(|index| NonZeroUsize::new(index + 1))
-            .map(|number| Command::TabClose(Some(number)))
-            .collect(),
-    )
+    close_tabs_where(browser, |index, active| index != active).into()
 }
 
 #[cfg(test)]
@@ -215,10 +228,7 @@ mod tests {
             .lines()
             .filter(|line| line.trim_start().starts_with("use "))
             .collect();
-        assert_eq!(
-            uses,
-            ["use std::num::NonZeroUsize;", "use crate::prelude::*;"]
-        );
+        assert_eq!(uses, ["use crate::prelude::*;"]);
         for word in ["sighurt_api", "crate::", "super::", "value_mut"] {
             let outside_use = code
                 .lines()
@@ -230,6 +240,8 @@ mod tests {
 
     #[test]
     fn the_defaults_have_no_problem() {
+        // On their own, in both frontends, with no configuration file: help is theirs.
+        assert_eq!(super::experience().check(), Vec::<String>::new());
         let (keys, problems) = super::experience().finish();
         assert_eq!(problems, Vec::<String>::new());
         let help = ["help".to_owned()];

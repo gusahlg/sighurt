@@ -18,11 +18,16 @@
 //! After the
 //! address editor's text, with the cursor at its end, the rest of a visited
 //! address it completes to shows in grey ([`ChromeState::address_ghost`]).
+//!
+//! A label line is a `Label` of the tree: the experience's text, spans in tones, drawn from
+//! column 0 and cut to the row's width ([`ChromeState::labels`], by label id). It takes its
+//! row after every other line, and only if more than that row is left, so it is the first line
+//! dropped before the page loses its last row; a label with no spans is a blank row.
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use sighurt_api::ui::{Kind, Node};
+use sighurt_api::ui::{Component, Kind, Node, Span, Tone};
 
 use crate::grid::{Attrs, Color, Grid};
 use crate::sanitize::sanitize;
@@ -77,6 +82,9 @@ pub struct ChromeState {
     pub notice: Option<String>,
     /// The status line: a hovered link, or the page's own status.
     pub status: Option<String>,
+    /// What each label of the terminal tree says, by label id. Page-independent text of the
+    /// configuration, still sanitized by [`Self::contain`].
+    pub labels: Vec<(u16, Vec<Span>)>,
 }
 
 impl Default for ChromeState {
@@ -93,6 +101,7 @@ impl Default for ChromeState {
             keymap_indicator: None,
             notice: None,
             status: None,
+            labels: Vec::new(),
         }
     }
 }
@@ -126,6 +135,11 @@ impl ChromeState {
         if let Some(editor) = &mut self.address_editing {
             editor.resanitize();
         }
+        for (_, spans) in &mut self.labels {
+            for span in spans {
+                span.text = sanitize(&span.text);
+            }
+        }
     }
 
     /// Draw the chrome into `grid` as the standard terminal tree puts it: the summary line at
@@ -140,12 +154,16 @@ impl ChromeState {
     pub fn draw_tree(&self, grid: &mut Grid, tree: &Node) -> PageArea {
         let cols = grid.cols();
         let (lines, mut page) = arrange(tree, grid.rows(), cols);
-        for (kind, row) in lines {
+        for (line, row) in lines {
             grid.clear_row(row);
-            match kind {
-                Kind::Summary => put_fitted(grid, row, &top_line(self, cols)),
-                Kind::CommandLine => page.cursor = self.command_line(grid, row, cols),
-                _ => {}
+            match line {
+                Line::Summary => put_fitted(grid, row, &top_line(self, cols)),
+                Line::CommandLine => page.cursor = self.command_line(grid, row, cols),
+                Line::Label(id) => {
+                    if let Some((_, spans)) = self.labels.iter().find(|(label, _)| *label == id) {
+                        put_spans(grid, row, spans, cols);
+                    }
+                }
             }
         }
         page
@@ -173,13 +191,26 @@ impl ChromeState {
     }
 }
 
+/// What a chrome line is, as [`arrange`] names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// The summary line.
+    Summary,
+    /// The command line.
+    CommandLine,
+    /// A label line, by the label's id.
+    Label(u16),
+}
+
 /// Where `tree` (a column of lines and the page; anything else is taken as the standard
 /// terminal tree) puts its lines in a terminal `rows` high and `cols` wide: each line its row,
 /// and the page's rows. Lines take a row each in tree order while rows remain; the page gets
 /// the rest, and none at all (at row 0) when there is no row left for it. With the standard
 /// tree that is the summary on the first row and the command line on the last, the page
-/// between, and in a terminal of one row the summary alone.
-pub fn arrange(tree: &Node, rows: u16, cols: u16) -> (Vec<(Kind, u16)>, PageArea) {
+/// between, and in a terminal of one row the summary alone. A label line takes a row after all
+/// of those, and only if more than one row is left (the page keeps its last row); otherwise it
+/// is dropped.
+pub fn arrange(tree: &Node, rows: u16, cols: u16) -> (Vec<(Line, u16)>, PageArea) {
     let standard = Node::terminal();
     let children = match tree {
         Node::Column(children) if children.iter().all(|c| matches!(c, Node::Leaf(_))) => children,
@@ -188,17 +219,29 @@ pub fn arrange(tree: &Node, rows: u16, cols: u16) -> (Vec<(Kind, u16)>, PageArea
             _ => unreachable!("the terminal's tree is a column"),
         },
     };
-    let kinds: Vec<Kind> = children
+    let kinds: Vec<(Kind, u16)> = children
         .iter()
         .filter_map(|child| match child {
-            Node::Leaf(component) => Some(component.kind()),
+            Node::Leaf(component) => Some((
+                component.kind(),
+                match component {
+                    Component::Label(label) => label.id,
+                    _ => 0,
+                },
+            )),
             _ => None,
         })
         .collect();
     let mut left = rows;
     let mut gets = vec![0u16; kinds.len()];
-    for (i, kind) in kinds.iter().enumerate() {
-        if *kind != Kind::PageView && left > 0 {
+    for (i, (kind, _)) in kinds.iter().enumerate() {
+        if !matches!(kind, Kind::PageView | Kind::Label) && left > 0 {
+            gets[i] = 1;
+            left -= 1;
+        }
+    }
+    for (i, (kind, _)) in kinds.iter().enumerate() {
+        if *kind == Kind::Label && left > 1 {
             gets[i] = 1;
             left -= 1;
         }
@@ -211,13 +254,19 @@ pub fn arrange(tree: &Node, rows: u16, cols: u16) -> (Vec<(Kind, u16)>, PageArea
         cursor: None,
     };
     let mut row = 0;
-    for (i, kind) in kinds.iter().enumerate() {
+    for (i, (kind, id)) in kinds.iter().enumerate() {
         if *kind == Kind::PageView {
             page.rows = left;
             page.row = if left > 0 { row } else { 0 };
             row += left;
         } else if gets[i] > 0 {
-            lines.push((*kind, row));
+            let line = match kind {
+                Kind::Summary => Line::Summary,
+                Kind::CommandLine => Line::CommandLine,
+                Kind::Label => Line::Label(*id),
+                _ => continue,
+            };
+            lines.push((line, row));
             row += 1;
         }
     }
@@ -649,6 +698,31 @@ fn put_fitted(grid: &mut Grid, row: u16, text: &str) {
     );
 }
 
+/// A label's spans from column 0, each in its tone's foreground, cut at the row's width.
+fn put_spans(grid: &mut Grid, row: u16, spans: &[Span], cols: u16) {
+    let mut column = 0u16;
+    for span in spans {
+        let room = cols - column;
+        if room == 0 {
+            break;
+        }
+        let whole = span.text.width() <= usize::from(room);
+        let text = fit_cols(&span.text, room);
+        let fg = match span.tone {
+            Tone::Text => Color::Default,
+            Tone::Muted => Color::Indexed(7),
+            Tone::Dim => GHOST,
+            Tone::Accent => Color::Indexed(4),
+            Tone::Error => Color::Indexed(1),
+        };
+        grid.put_text(column, row, &text, fg, Color::Default, Attrs::default());
+        if !whole {
+            break;
+        }
+        column += u16::try_from(text.width()).unwrap_or(room).min(room);
+    }
+}
+
 fn fit_cols(text: &str, cols: u16) -> String {
     let cols = usize::from(cols);
     if text.width() <= cols {
@@ -743,6 +817,7 @@ mod tests {
             keymap_indicator: Some("NOR\u{1b}[0mMAL".into()),
             notice: None,
             status: Some("ok".into()),
+            labels: Vec::new(),
         }
     }
 
@@ -828,6 +903,122 @@ mod tests {
                 assert_eq!(row_text(&grid, page.0), "", "{what}: the page's first row");
             }
         }
+    }
+
+    /// Label lines at 1, 2, 3, 4 and 24 rows: a label takes its row after the other lines and
+    /// only while more than that row is left, so the page keeps one.
+    #[test]
+    fn a_label_line_is_the_first_dropped_before_the_page() {
+        use sighurt_api::ui::{Component, Label};
+        let leaf = |kind| Node::Leaf(Component::new(kind));
+        let label = || Node::Leaf(Component::Label(Label::new(7, "x".into())));
+        let top = Node::Column(vec![
+            label(),
+            leaf(Kind::Summary),
+            leaf(Kind::PageView),
+            leaf(Kind::CommandLine),
+        ]);
+        let bottom = Node::Column(vec![
+            leaf(Kind::Summary),
+            leaf(Kind::PageView),
+            label(),
+            leaf(Kind::CommandLine),
+        ]);
+        let bare = Node::Column(vec![leaf(Kind::PageView), label(), leaf(Kind::CommandLine)]);
+        let l = Line::Label(7);
+        let (s, c) = (Line::Summary, Line::CommandLine);
+        for (tree, rows, lines, page) in [
+            (&top, 1, vec![(s, 0)], (0, 0)),
+            (&top, 2, vec![(s, 0), (c, 1)], (0, 0)),
+            (&top, 3, vec![(s, 0), (c, 2)], (1, 1)),
+            (&top, 4, vec![(l, 0), (s, 1), (c, 3)], (2, 1)),
+            (&top, 24, vec![(l, 0), (s, 1), (c, 23)], (2, 21)),
+            (&bottom, 3, vec![(s, 0), (c, 2)], (1, 1)),
+            (&bottom, 4, vec![(s, 0), (l, 2), (c, 3)], (1, 1)),
+            (&bottom, 24, vec![(s, 0), (l, 22), (c, 23)], (1, 21)),
+            (&bare, 1, vec![(c, 0)], (0, 0)),
+            (&bare, 2, vec![(c, 1)], (0, 1)),
+            (&bare, 3, vec![(l, 1), (c, 2)], (0, 1)),
+            (&bare, 24, vec![(l, 22), (c, 23)], (0, 22)),
+        ] {
+            let (got, area) = arrange(tree, rows, 30);
+            let what = format!("{tree:?} at {rows} rows");
+            assert_eq!(got, lines, "{what}");
+            assert_eq!((area.row, area.rows), page, "{what}");
+        }
+    }
+
+    fn label_state(spans: Vec<Span>) -> ChromeState {
+        ChromeState {
+            labels: vec![(7, spans)],
+            ..ChromeState::default()
+        }
+    }
+
+    fn bottom_label() -> Node {
+        use sighurt_api::ui::{Component, Label};
+        Node::Column(vec![
+            Node::Leaf(Component::new(Kind::PageView)),
+            Node::Leaf(Component::Label(Label::new(7, "x".into()))),
+            Node::Leaf(Component::new(Kind::CommandLine)),
+        ])
+    }
+
+    /// A label's spans follow each other from column 0 in their tones' colours; with no spans
+    /// the row is blank.
+    #[test]
+    fn a_label_draws_its_spans_in_their_tones() {
+        let state = label_state(vec![
+            Span::new("[1/1] ", Tone::Dim),
+            Span::new("NORMAL", Tone::Accent),
+            Span::new(" 100%", Tone::Muted),
+            Span::new("!", Tone::Error),
+            Span::new("?", Tone::Text),
+        ]);
+        let mut grid = Grid::new(30, 4);
+        state.draw_tree(&mut grid, &bottom_label());
+        assert_eq!(row_text(&grid, 2), "[1/1] NORMAL 100%!?");
+        let fg = |col| grid.cell(col, 2).unwrap().fg;
+        assert_eq!(
+            [fg(0), fg(6), fg(12), fg(17), fg(18)],
+            [
+                Color::Indexed(8),
+                Color::Indexed(4),
+                Color::Indexed(7),
+                Color::Indexed(1),
+                Color::Default
+            ]
+        );
+        let mut grid = Grid::new(30, 4);
+        label_state(Vec::new()).draw_tree(&mut grid, &bottom_label());
+        assert_eq!(row_text(&grid, 2), "");
+    }
+
+    /// A label is cut at the row's width by display width, with a `…`, never inside a wide
+    /// character, and a later span is not drawn past the cut.
+    #[test]
+    fn a_label_is_cut_at_the_width() {
+        let state = label_state(vec![
+            Span::new("ab", Tone::Text),
+            Span::new("日本語日本語", Tone::Accent),
+            Span::new("zz", Tone::Error),
+        ]);
+        for (cols, text) in [(5, "ab日…"), (7, "ab日本…"), (30, "ab日本語日本語zz")] {
+            let mut grid = Grid::new(cols, 4);
+            state.draw_tree(&mut grid, &bottom_label());
+            assert_eq!(row_text(&grid, 2), text, "at {cols} columns");
+        }
+    }
+
+    /// A hostile label draws without escape or bidi characters.
+    #[test]
+    fn a_hostile_label_is_contained() {
+        let mut state = label_state(vec![Span::new("\u{1b}[31mX\u{202e}", Tone::Text)]);
+        state.contain();
+        let mut grid = Grid::new(30, 4);
+        state.draw_tree(&mut grid, &bottom_label());
+        assert_safe(&grid);
+        assert!(row_text(&grid, 2).contains('X'));
     }
 
     fn row_text(grid: &Grid, row: u16) -> String {

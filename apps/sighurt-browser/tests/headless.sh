@@ -28,6 +28,16 @@
 #               and the page; :tab.new with an address, :tab.move left, u (tab.reopen) after
 #               x; find in page (:page.find, n, N, the find field opened with /, Enter and
 #               Escape); q quits, and the session has the moved tab first
+#   commands    the experience's own command (the default experience's help) from the command
+#               line, a [keys] binding and a mouse button ([input.buttons]): each opens a tab
+#   actions     the default keys' page actions against the demo engine: the window's title
+#               (`<page title> — Sighurt`, changing with the tab); :page.scroll down half
+#               and h reach the page as a wheel event of the right size; y s puts the engine's
+#               selection on the clipboard (wl-paste); R reloads past the cache; p opens the
+#               clipboard's address in the tab and P in a new one (wl-copy); Ctrl+wheel zooms
+#               and the page gets no scroll. What the page received is read from the demo
+#               engine's own `demo-status:` lines in sig's log (SIG_DEMO_STATUS_LOG), since the
+#               diagnostics never carry page text
 #   settings    `zoom` for new tabs and page.zoom-reset, kept by open tabs across a reload;
 #               page.open-in, and its errors (an engine the build lacks, a sig: page, the
 #               latter in the status strip over the home page); an engine setting
@@ -94,6 +104,20 @@
 #               a page with nothing to click, and demo://hints-many
 #               (cut at 500), each give a notice; with hints off no `hints` target exists and an
 #               animating page repaints no chrome
+#   supervisor  sig with its crash supervisor (SIG_NO_RESTART unset): two processes, named
+#               sig-supervisor and sig; SIGUSR1 to the supervisor reaches the browser; the
+#               browser killed by SIGSEGV after 10 s comes back with its tabs, the notice in the
+#               status strip and one record in crashes.log (mode 0600); killed again within 10
+#               s, the next shows a home tab and loads none; a third crash within the minute
+#               ends the supervisor by SIGSEGV; then SIGTERM to a new supervisor saves and both
+#               exit 0, SIGKILL to one makes its browser quit by itself, and a normal quit's
+#               exit code passes through
+#   labels      the labels of tests/fixtures/experience.rs (a sig built with it
+#               as SIGHURT_EXPERIENCE, in a target directory of its own) in a GPU compositor with "cpu",
+#               "wgpu" and "vulkan": the two label lines are surfaces of their own, a page
+#               animating under them paints no chrome, a zoom repaints only label surfaces, the
+#               insert mode's corner layer comes and goes with the mode; f on demo://hints shows
+#               the hint overlay with the label lines kept, and Escape takes it away
 #   renderers   the chrome's renderers in a GPU compositor (--renderer gles2): the same steps
 #               (tab churn that hides the page surface right after a frame, a resize storm, a
 #               zero-height window and back, scale 1.5, a storm of scales (1.25, 2, 1.75, 1.33)
@@ -108,6 +132,9 @@
 #
 # Exits with the number of failed checks.
 set -u
+# The tree's own experience: a SIGHURT_EXPERIENCE from the caller would build another sig
+# under the same name in the shared target (docs/rewrite/customization-2026-11-29.md, B).
+unset SIGHURT_EXPERIENCE
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$repo"
 
@@ -117,7 +144,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: headless.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example settings history fullscreen pages home config-page terminal-page hints renderers)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(main config close disconnect example commands actions settings history fullscreen pages home config-page terminal-page supervisor hints renderers labels)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (with other features); this link keeps the binary these
   # runs use. It is made under the same hold of the machine's lock as the build, so no other
@@ -131,11 +158,25 @@ if [[ ${1:-} != --inside ]]; then
   else
     $link || exit 1
   fi
+  # `labels` runs a sig with tests/fixtures/experience.rs compiled in: built with
+  # SIGHURT_EXPERIENCE in a target directory of its own, so the shared one keeps the tree's.
+  if [[ " ${scenarios[*]} " == *" labels "* ]]; then
+    fixture=$repo/apps/sighurt-browser/tests/fixtures/experience.rs
+    ftdir=$tdir/experience-fixture
+    flink="ln -f $ftdir/debug/sig $tdir/debug/sig-headless-labels"
+    if [[ $build == 1 ]]; then
+      SIG_WHAT="build sig (demo engine, the fixture experience) for headless tests" tools/heavy bash -c \
+        "SIGHURT_EXPERIENCE=$fixture CARGO_TARGET_DIR=$ftdir cargo build -p sighurt-browser --no-default-features \
+         --features engine-demo,engine-wasm,render-wgpu,render-vulkan --bins && $flink" || exit 1
+    else
+      $flink || exit 1
+    fi
+  fi
   failed=0
   for scenario in "${scenarios[@]}"; do
     # wgpu presents through Vulkan swapchains, which only a GPU compositor composites.
     sway=()
-    [[ $scenario == renderers ]] && sway=(--renderer gles2)
+    [[ $scenario == renderers || $scenario == labels ]] && sway=(--renderer gles2)
     tools/heavy tools/headless-sway "${sway[@]}" -- "$0" --inside "$out/$scenario" "$scenario"
     failed=$((failed + $?))
   done
@@ -154,6 +195,8 @@ rm -rf "$out"
 mkdir -p "$out/config/sighurt" "$out/state" "$out/downloads"
 export XDG_CONFIG_HOME=$out/config XDG_STATE_HOME=$out/state XDG_DOWNLOAD_DIR=$out/downloads
 export SIG_DIAG=1 RUST_LOG=${RUST_LOG:-info}
+# sig's crash supervisor off: these tests signal and measure the pid they start (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 cat > "$out/config/sighurt/config.toml" <<'CONF'
 version = 1
 [engines]
@@ -196,7 +239,7 @@ key() { wtype "$@"; sleep 0.25; }
 
 sig_pid=
 start_sig() {
-  "$tdir/debug/sig-headless-e2e" --diagnostics "$out/diag.json" "$@" > "$out/sig.log" 2>&1 &
+  "${sig_bin:-$tdir/debug/sig-headless-e2e}" --diagnostics "$out/diag.json" "$@" > "$out/sig.log" 2>&1 &
   sig_pid=$!
   sleep 2
 }
@@ -1162,6 +1205,76 @@ PY
   hints_round line
   ;;
 
+labels)
+  # The experience's labels (tests/fixtures/experience.rs, compiled into sig-headless-labels), with each
+  # renderer: a fixed line at the top, the tab's place, the mode and the zoom at the bottom, and
+  # the insert mode over the page's top-right corner while it is on.
+  if [[ ${SIG_SWAY_RENDERER:-} != gles2 ]]; then
+    check "a GPU compositor for wgpu" 1 "sway runs ${SIG_SWAY_RENDERER:-?}; this scenario needs gles2"
+    finish
+  fi
+  sed -i 's/^keymap = "bindings"/keymap = "example"/' "$out/config/sighurt/config.toml"
+  cp "$out/config/sighurt/config.toml" "$out/base.toml"
+  sig_bin=$tdir/debug/sig-headless-labels
+  point 640 400
+  roles="sorted(x['role'] for x in t if x['role'].startswith('label') and x['mapped'])"
+  paints="c['chrome_paints'], c['paints_chrome'], c['paints_status'], c['paints_page']"
+  for renderer in cpu wgpu vulkan; do
+    step "── $renderer"
+    { cat "$out/base.toml"; printf '[ui]\nrenderer = "%s"\n' "$renderer"; } > "$out/config/sighurt/config.toml"
+    rm -rf "$out/state" && mkdir -p "$out/state"
+    start_sig demo://animation demo://pattern demo://hints
+    key -M alt 1 -m alt
+    shot "$renderer-01-lines" 1
+    check "$renderer: the two label lines are surfaces" \
+      "$([[ $(diag "$roles") == "['label-1', 'label-3']" ]]; echo $?)" "$(diag "$roles")"
+    before=$(diag "$paints")
+    sleep 3
+    after=$(diag "$paints")
+    check "$renderer: the page animating under the labels paints no chrome" \
+      "$([[ $before == "$after" ]]; echo $?)" "$before → $after (all, chrome, status, page)"
+    key +
+    sleep 0.5
+    zoomed=$(diag "$paints")
+    check "$renderer: a changed label paints only label surfaces" \
+      "$(python3 -c "a=$after; b=$zoomed; print(0 if b[0]>a[0] and b[1:]==a[1:] else 1)")" \
+      "$after → $zoomed (all, chrome, status, page)"
+    shot "$renderer-02-zoomed"
+    key -k Escape
+    shot "$renderer-03-insert"
+    check "$renderer: the insert layer shows in insert" \
+      "$([[ $(diag "$roles") == "['label-1', 'label-2', 'label-3']" ]]; echo $?)" "$(diag "$roles")"
+    key -k Escape
+    sleep 0.5
+    check "$renderer: and goes with it" \
+      "$([[ $(diag "$roles") == "['label-1', 'label-3']" ]]; echo $?)" "$(diag "$roles")"
+    # Link hints with the label lines: the host's overlay over the page, the lines kept.
+    key -M alt 3 -m alt
+    sleep 0.5
+    key f
+    sleep 0.5
+    check "$renderer: hint labels show with the label lines" \
+      "$(diag "0 if any(x['role']=='hints' for x in t) and $roles==['label-1', 'label-3'] else 1")" \
+      "$(diag "[x['role'] for x in t if x['mapped']]")"
+    shot "$renderer-04-hints"
+    key -k Escape
+    sleep 0.5
+    check "$renderer: Escape takes the hint labels away and leaves the lines" \
+      "$(diag "0 if not any(x['role']=='hints' for x in t) and $roles==['label-1', 'label-3'] else 1")" \
+      "$(diag "[x['role'] for x in t if x['mapped']]")"
+    echo "$renderer: $(diag "d['renderer']['name'], d['renderer']['fallbacks']")" >> "$out/renderers.txt"
+    check "$renderer: drawn by $renderer, no fallback" \
+      "$(diag "0 if d['renderer']['name']=='$renderer' and d['renderer']['fallbacks']==0 else 1")" \
+      "$(diag "d['renderer']['name'], d['renderer']['fallbacks']")"
+    key -M ctrl q -m ctrl
+    wait "$sig_pid"; code=$?
+    check "$renderer: quits cleanly" "$code" "exit code $code"
+    grep -q panicked "$out/sig.log" && check "$renderer: no panic" 1 "see $renderer.log"
+    mv "$out/sig.log" "$out/$renderer.log"
+  done
+  : > "$out/sig.log"
+  ;;
+
 renderers)
   if [[ ${SIG_SWAY_RENDERER:-} != gles2 ]]; then
     check "a GPU compositor for wgpu" 1 "sway runs ${SIG_SWAY_RENDERER:-?}; this scenario needs gles2"
@@ -2043,6 +2156,226 @@ PY
 )
   check "and the page says how to turn it on" "${warned%% *}" "${warned#* }"
   normal
+  key q
+  wait "$sig_pid"
+  ;;
+
+supervisor)
+  unset SIG_NO_RESTART
+  # browser [OLD]: the supervisor's one child other than OLD, waited for up to 10 s.
+  browser() {
+    local pid
+    for _ in $(seq 100); do
+      pid=$(pgrep -P "$sig_pid" | grep -vx "${1:-none}" | head -1)
+      [[ -n $pid ]] && { echo "$pid"; return; }
+      sleep 0.1
+    done
+  }
+  crashes() { wc -l < "$out/state/sighurt/crashes.log" 2>/dev/null || echo 0; }
+  start_sig demo://pattern demo://animation
+  b1=$(browser)
+  check "two processes: sig-supervisor and its browser sig" \
+    "$([[ $(cat /proc/$sig_pid/comm) == sig-supervisor && $(cat /proc/$b1/comm 2>/dev/null) == sig ]]; echo $?)" \
+    "supervisor $sig_pid $(cat /proc/$sig_pid/comm), browser $b1 $(cat /proc/$b1/comm 2>/dev/null)"
+  check "SIGUSR1 to the supervisor is the browser's report" "$(diag "0 if len(d['tabs'])==2 else 1")" "$(tabs_now)"
+  sleep 10
+  step "SIGSEGV to the browser after 10 s"
+  kill -SEGV "$b1"
+  b2=$(browser "$b1")
+  sleep 2
+  shot 01-after-crash 0
+  check "a new browser, the same two tabs, the first shown" \
+    "$(( $([[ -n $b2 ]]; echo $?) + $(diag "0 if len(d['tabs'])==2 and d['active_tab']==1 else 1") ))" "browser $b2; $(tabs_now)"
+  check "the notice in the status strip" "$(diag "0 if d['status']=='notice' else 1")" "$(diag "d['status']")"
+  check "one record in crashes.log, mode 0600, nothing of a page" \
+    "$([[ $(crashes) == 1 && $(stat -c %a "$out/state/sighurt/crashes.log") == 600 ]] && ! grep -q demo "$out/state/sighurt/crashes.log"; echo $?)" \
+    "$(cat "$out/state/sighurt/crashes.log" 2>/dev/null)"
+  step "SIGSEGV again within 10 s of the restart"
+  kill -SEGV "$b2"
+  b3=$(browser "$b2")
+  sleep 2
+  shot 02-quick-crash 0
+  check "the guard: a home tab after the two restored, shown, and no page view" \
+    "$(diag "0 if len(d['tabs'])==3 and d['active_tab']==3 and not any(x['role']=='view' for x in t) else 1")" "$(tabs_now)"
+  step "the third crash within a minute"
+  kill -SEGV "$b3"
+  wait "$sig_pid"; code=$?
+  check "the supervisor gives up and dies by SIGSEGV" "$([[ $code == $((128 + 11)) && $(crashes) == 3 ]]; echo $?)" \
+    "exit $code; $(tail -1 "$out/state/sighurt/crashes.log")"
+  check "and says so on stderr" "$(grep -q 'not started again' "$out/sig.log"; echo $?)" "$(grep 'not started again' "$out/sig.log")"
+  check "no browser left" "$([[ -z $(pgrep -x sig -P "$sig_pid") ]] && ! kill -0 "$b3" 2>/dev/null; echo $?)" "browser $b3"
+
+  start_sig demo://pattern
+  b=$(browser)
+  kill -TERM "$sig_pid"
+  wait "$sig_pid"; code=$?
+  check "SIGTERM to the supervisor: the browser saves, both exit 0" \
+    "$([[ $code == 0 ]] && ! kill -0 "$b" 2>/dev/null && grep -q 'demo://pattern' "$out/state/sighurt/session.toml"; echo $?)" "exit $code"
+
+  start_sig demo://pattern
+  b=$(browser)
+  kill -KILL "$sig_pid"
+  wait "$sig_pid" 2>/dev/null
+  for _ in $(seq 100); do kill -0 "$b" 2>/dev/null || break; sleep 0.1; done
+  check "SIGKILL to the supervisor: its browser quits by itself" "$(! kill -0 "$b" 2>/dev/null; echo $?)" \
+    "browser $b $(cat /proc/$b/status 2>/dev/null | grep State)"
+
+  start_sig demo://pattern
+  key -M ctrl q -m ctrl
+  wait "$sig_pid"; code=$?
+  check "a normal quit: the exit code passes through" "$([[ $code == 0 ]]; echo $?)" "exit $code"
+  ;;
+
+commands)
+  # The experience's commands, reached three ways: the default experience defines help.
+  cat > "$out/config/sighurt/config.toml" <<'CONF'
+version = 1
+[engines]
+default = "demo"
+[routing.demo]
+schemes = ["demo"]
+[keys]
+"ctrl-g" = "help"
+[input.buttons]
+forward = "help"
+CONF
+  start_sig demo://pattern
+  tab_count="len(d['tabs'])"
+  check "the configuration is valid: no notice" "$(diag "0 if d['status']!='notice' else 1")" "$(diag "d['status']")"
+  step ":help from the command line"
+  key ':'
+  wtype help
+  key -k Return
+  sleep 1
+  check ":help opens a tab" "$(diag "0 if $tab_count==2 else 1")" "$(diag "$tab_count") tabs"
+  step "ctrl-g, bound to help in [keys]"
+  key -M alt 1 -m alt
+  key -M ctrl g -m ctrl
+  sleep 1
+  check "ctrl-g opens a tab" "$(diag "0 if $tab_count==3 else 1")" "$(diag "$tab_count") tabs"
+  step "the forward button over the page, help in [input.buttons]"
+  key -M alt 1 -m alt
+  point 640 400
+  echo click extra >&3
+  sleep 1
+  check "the forward button opens a tab" "$(diag "0 if $tab_count==4 else 1")" "$(diag "$tab_count") tabs"
+  key -M alt 1 -m alt
+  key q
+  wait "$sig_pid"
+  ;;
+
+actions)
+  # The default keymap, as `example`. The demo engine prints what it received (scroll, copy,
+  # reload) as `demo-status:` lines on stderr, which is sig.log.
+  cat > "$out/config/sighurt/config.toml" <<'CONF'
+version = 1
+[engines]
+default = "demo"
+[routing.demo]
+schemes = ["demo"]
+CONF
+  export SIG_DEMO_STATUS_LOG=1
+  session=$out/state/sighurt/session.toml
+  # win_title: the sig window's title as the compositor has it.
+  win_title() {
+    swaymsg -t get_tree | python3 -c '
+import json, sys
+def walk(n):
+    yield n
+    for c in n.get("nodes", []) + n.get("floating_nodes", []):
+        yield from walk(c)
+for n in walk(json.load(sys.stdin)):
+    if n.get("app_id") == "sighurt":
+        print(n.get("name")); break'
+  }
+  received() { grep -c "^demo-status: $1" "$out/sig.log"; }
+  run() { key :; key "$1"; key -k Return; }
+  start_sig demo://resize demo://pattern
+  dash=$'—'
+  title=$(win_title)
+  check "the window's title is the shown page's and Sighurt" "$([[ $title == "Demo: resize $dash Sighurt" ]]; echo $?)" "title '$title'"
+  step "tab 2 by :tab.select 2"
+  run 'tab.select 2'
+  sleep 0.3
+  title=$(win_title)
+  check "another tab changes the title" "$([[ $title == "Demo: pattern $dash Sighurt" ]]; echo $?)" "title '$title'"
+  run 'tab.select 1'
+  sleep 0.3
+
+  step ":page.scroll down half over demo://resize (pointer over the page)"
+  point 640 400
+  sleep 0.3
+  half=$(diag "[round(x['height']/2) for x in t if x['role']=='view' and x['shown']][0]")
+  before=$(received "scroll pixels")
+  run 'page.scroll down half'
+  sleep 0.4
+  line=$(grep "^demo-status: scroll pixels" "$out/sig.log" | tail -1)
+  check "page.scroll down half sends a pixel wheel of half the page's height" \
+    "$([[ $(received 'scroll pixels') == $((before + 1)) && $line == "demo-status: scroll pixels 0,$half at "* ]]; echo $?)" "'$line' (half height $half)"
+  shot 01-scroll-down-half
+  key h
+  line=$(grep "^demo-status: scroll wheel" "$out/sig.log" | tail -1)
+  check "h scrolls left by a line (a wheel of -40,0)" "$([[ $line == "demo-status: scroll wheel -40,0 at "* ]]; echo $?)" "'$line'"
+
+  step "y s: the page's selection reaches the clipboard"
+  key y
+  key s
+  sleep 0.5
+  clip=$(timeout 2 wl-paste --no-newline 2>&1)
+  check "y s asks the engine to copy and the clipboard holds its selection" \
+    "$([[ $clip == 'demo selection' && $(received 'copy requested') == 1 ]]; echo $?)" "clipboard '$clip', $(received 'copy requested') copy request(s)"
+  wl-copy cleared
+  key -M ctrl c -m ctrl
+  sleep 0.5
+  clip=$(timeout 2 wl-paste --no-newline 2>&1)
+  check "ctrl-c does the same" "$([[ $clip == 'demo selection' ]]; echo $?)" "clipboard '$clip'"
+
+  step "R: reload past the cache"
+  key -M shift r -m shift
+  sleep 0.4
+  check "R reloads past the cache" "$([[ $(received 'reloaded past the cache') == 1 ]]; echo $?)" \
+    "$(received 'reloaded past the cache') time(s)"
+  key -k F5
+  check "a plain reload does not" "$([[ $(received 'reloaded past the cache') == 1 ]]; echo $?)" \
+    "$(received 'reloaded past the cache') time(s) in all"
+
+  step "wl-copy demo://pattern; p opens it here, P in a new tab"
+  wl-copy demo://pattern
+  key p
+  sleep 0.7
+  check "p opens the clipboard's address in the tab" \
+    "$(diag "0 if d['active_tab']==1 and len(d['tabs'])==2 else 1")" "$(tabs_now)"
+  title=$(win_title)
+  check "and the tab shows it" "$([[ $title == "Demo: pattern $dash Sighurt" ]]; echo $?)" "title '$title'"
+  shot 02-pattern-by-p
+  key -M shift p -m shift
+  sleep 0.7
+  check "P opens it in a new tab" "$(diag "0 if len(d['tabs'])==3 and d['active_tab']==3 else 1")" "$(diag "len(d['tabs']), d['active_tab']") (tabs, active)"
+
+  step "ctrl+wheel over the page: zoom, and no scroll"
+  run 'tab.select 1'
+  run 'page.open demo://resize'
+  sleep 0.5
+  point 640 400
+  sleep 0.2
+  scrolls=$(received 'scroll')
+  wtype -M ctrl -s 1500 -m ctrl &
+  held=$!
+  sleep 0.5
+  echo "scroll -1" >&3
+  sleep 0.5
+  wait "$held"
+  for _ in $(seq 20); do
+    z=$(grep -m1 '^zoom = ' "$session" 2>/dev/null)
+    [[ -n $z && $z != 'zoom = 1.0' ]] && break
+    sleep 0.25
+  done
+  step "session first tab: $z"
+  check "ctrl+wheel up zooms in" "$([[ -n $z && $z != 'zoom = 1.0' ]]; echo $?)" "session first tab: ${z:-no zoom line}"
+  check "and the page gets no scroll" "$([[ $(received 'scroll') == "$scrolls" ]]; echo $?)" "$(received 'scroll') scroll lines (before: $scrolls)"
+  shot 03-ctrl-wheel-zoom
+  key q
+  wait "$sig_pid"
   key q
   wait "$sig_pid"
   ;;
