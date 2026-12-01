@@ -526,7 +526,11 @@ impl BrowserState {
             }
             HintAction::Image => {
                 let tab = Some(hints.tab);
-                match target.href.and_then(bounded).filter(|url| picture_address(url)) {
+                match target
+                    .href
+                    .and_then(bounded)
+                    .filter(|url| picture_address(url))
+                {
                     Some(url) => fx.push(Effect::CopyPicture {
                         view,
                         document,

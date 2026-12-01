@@ -1462,7 +1462,10 @@ fn read_picture(
     cookies: Option<&dyn CookieJar>,
     report: &Reporter,
 ) -> Result<Picture, String> {
-    if url.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("data:")) {
+    if url
+        .get(..5)
+        .is_some_and(|h| h.eq_ignore_ascii_case("data:"))
+    {
         let (mime, bytes) =
             sighurt_core::actions::decode_data(url).ok_or("its data: address is not valid")?;
         return picture::to_png(bytes, Some(&mime));
@@ -1485,7 +1488,10 @@ fn read_picture(
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .map(|value| header_text(value.as_bytes()));
-    if response.content_length().is_some_and(|n| n > MAX_PASTE as u64) {
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_PASTE as u64)
+    {
         return Err("too large: over 16 MiB".into());
     }
     let mut body = Vec::new();
@@ -2513,7 +2519,10 @@ mod tests {
             "/big" => with_body("200 OK", "image/png", &vec![0; MAX_PASTE + 1]),
             _ => with_body("404 Not Found", "text/plain", b""),
         });
-        assert_eq!(picture_of(&format!("{address}/403"), None).unwrap_err(), "HTTP 403");
+        assert_eq!(
+            picture_of(&format!("{address}/403"), None).unwrap_err(),
+            "HTTP 403"
+        );
         assert_eq!(
             picture_of(&format!("{address}/svg"), None).unwrap_err(),
             "not a picture sig can copy (image/svg+xml)"
@@ -2551,7 +2560,10 @@ mod tests {
         let mut url = String::from("data:image/png;base64,");
         let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         for chunk in png.chunks(3) {
-            let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
             for i in 0..4 {
                 if i <= chunk.len() {
                     url.push(table[(n >> (18 - 6 * i) & 63) as usize] as char);
@@ -3205,7 +3217,14 @@ mod paste_tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        let [(got, PictureEvent::Copied { width: 7, height: 5 })] = &done[..] else {
+        let [(
+            got,
+            PictureEvent::Copied {
+                width: 7,
+                height: 5,
+            },
+        )] = &done[..]
+        else {
             panic!("{done:?}")
         };
         assert_eq!(*got, request);

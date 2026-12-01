@@ -1927,7 +1927,11 @@ fn image_labels_only_pictures_and_follow_labels_no_picture() {
     assert_eq!(h.state.hints().unwrap().labels().len(), 2);
     let mut h = Harness::start(&["https://a.test/"]);
     h.hinting("page.hint", mixed.clone());
-    assert_eq!(h.state.hints().unwrap().labels().len(), 2, "link and button");
+    assert_eq!(
+        h.state.hints().unwrap().labels().len(),
+        2,
+        "link and button"
+    );
     let mut h = Harness::start(&["https://a.test/"]);
     h.hinting("page.hint tab", mixed);
     assert_eq!(h.state.hints().unwrap().labels().len(), 1);
@@ -1954,7 +1958,11 @@ fn a_data_address_is_copied_too() {
     let mut h = Harness::start(&["https://a.test/"]);
     h.hinting(
         "page.hint image",
-        vec![target(1, HintKind::Image, Some("data:image/png;base64,AAAA"))],
+        vec![target(
+            1,
+            HintKind::Image,
+            Some("data:image/png;base64,AAAA"),
+        )],
     );
     let effects = h.type_str("a");
     assert_eq!(copied(&effects).len(), 1, "{effects:?}");
@@ -1962,12 +1970,22 @@ fn a_data_address_is_copied_too() {
 
 #[test]
 fn a_picture_at_another_scheme_is_a_notice_and_no_effect() {
-    for url in ["blob:https://a.test/x", "file:///etc/passwd", "ftp://a.test/p.png"] {
+    for url in [
+        "blob:https://a.test/x",
+        "file:///etc/passwd",
+        "ftp://a.test/p.png",
+    ] {
         let mut h = Harness::start(&["https://a.test/"]);
-        h.hinting("page.hint image", vec![target(1, HintKind::Image, Some(url))]);
+        h.hinting(
+            "page.hint image",
+            vec![target(1, HintKind::Image, Some(url))],
+        );
         let effects = h.type_str("a");
         assert!(copied(&effects).is_empty(), "{url}: {effects:?}");
-        assert!(notice_with(&effects, "could not be copied"), "{url}: {effects:?}");
+        assert!(
+            notice_with(&effects, "could not be copied"),
+            "{url}: {effects:?}"
+        );
     }
 }
 
@@ -1994,5 +2012,8 @@ fn text_mode_says_it_shows_no_pictures() {
         }),
     });
     assert!(!h.on());
-    assert!(notice_with(&effects, "Text mode shows no pictures"), "{effects:?}");
+    assert!(
+        notice_with(&effects, "Text mode shows no pictures"),
+        "{effects:?}"
+    );
 }

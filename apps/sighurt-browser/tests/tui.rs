@@ -4848,7 +4848,12 @@ fn text_mode_hints_label_the_cells_of_the_links_and_typing_a_label_acts() {
 /// Text mode shows no pictures: `y i` (`page.hint image`) puts no label on the page and says so.
 #[test]
 fn text_mode_has_no_pictures_to_copy_and_says_so() {
-    let mut term = Terminal::start_in("hints-image", &["demo://picture"], REPLIES, "mode = \"text\"");
+    let mut term = Terminal::start_in(
+        "hints-image",
+        &["demo://picture"],
+        REPLIES,
+        "mode = \"text\"",
+    );
     let (plain, shown) = term.screen_until(Duration::from_secs(15), |s| {
         s.find("Demo: a picture").is_some()
     });

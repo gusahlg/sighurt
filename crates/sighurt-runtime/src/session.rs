@@ -551,9 +551,7 @@ impl<F: Frontend> Session<F> {
                     Ok(()) => {
                         self.pictures.insert(request, (view, document, false));
                     }
-                    Err(why) => {
-                        frontend.notice(format!("The picture could not be copied: {why}."))
-                    }
+                    Err(why) => frontend.notice(format!("The picture could not be copied: {why}.")),
                 }
             }
             Effect::ClipboardWrite(text) => {
