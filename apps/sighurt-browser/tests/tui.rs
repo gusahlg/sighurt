@@ -4164,13 +4164,13 @@ fn prompt_confirm_enter_down_enter_and_escape() {
 }
 
 #[test]
-fn prompt_text_starts_with_the_default_and_alert_is_dismissed_by_enter() {
+fn prompt_text_types_over_the_default_and_alert_is_dismissed_by_enter() {
     use Step::*;
     ask(
         "ask-text",
         "demo://ask-prompt",
         &[Pause, Shows("> "), Keys(b"Bo"), Pause, Keys(ENTER)],
-        "answer: text AnnBo",
+        "answer: text Bo",
         None,
     );
     ask(

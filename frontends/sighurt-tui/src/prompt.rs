@@ -310,7 +310,12 @@ fn bold() -> Attrs {
 
 fn start_editor(view: &PromptView) -> LineEditor {
     match &view.input {
-        Some(input) if !input.secret => LineEditor::from_text(input.initial.as_str()),
+        // The starting text is selected, as in the window: typing replaces it.
+        Some(input) if !input.secret => {
+            let mut editor = LineEditor::from_text(input.initial.as_str());
+            editor.select_all();
+            editor
+        }
         _ => LineEditor::new(),
     }
 }
@@ -783,6 +788,8 @@ mod tests {
     fn an_edit_is_reported_with_the_prompts_id_and_a_new_id_resets_the_editor() {
         let id = PromptId::next();
         let mut open = Open::new(with_input(id, false, "ab"));
+        // The starting text is selected: End keeps it and moves to its end.
+        assert!(open.key(&key("End")).is_empty());
         let events = open.key(&typed("c"));
         match events.as_slice() {
             [BrowserEvent::PromptText { prompt, text }] => {
