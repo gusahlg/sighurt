@@ -55,6 +55,8 @@ export XDG_CONFIG_HOME=$out/config XDG_STATE_HOME=$out/state XDG_DATA_HOME=$out/
 export XDG_CACHE_HOME=$out/cache XDG_DOWNLOAD_DIR=$out/downloads HOME=$out/home
 export FONTCONFIG_FILE=${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}
 export SIG_DIAG=1 RUST_LOG=${RUST_LOG:-warn}
+# sig's crash supervisor off: these tests signal and measure the pid they start (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 sig=${SIG_BIN:-$tdir/debug/sig}
 vptr=$tdir/debug/examples/virtual-pointer
 probe=apps/sighurt-browser/tests/probe.py

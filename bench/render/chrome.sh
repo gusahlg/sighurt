@@ -24,6 +24,8 @@
 # same interleaved order instead (labels are letters, digits and _), and CHROME_RENDERERS
 # ("cpu wgpu vulkan" by default) picks the renderers.
 set -u
+# sig's crash supervisor off: this script samples and signals the pid it starts (docs/rewrite/recover-2026-11-29.md)
+export SIG_NO_RESTART=1
 out=$(realpath -m "${2:?usage: chrome.sh SIG OUT [REPS]}")
 reps=${3:-3}
 builds=()

@@ -140,6 +140,9 @@ pub struct Options {
     pub open: Vec<OpenRequest>,
     /// Where to write the diagnostics as JSON.
     pub diagnostics: Option<PathBuf>,
+    /// Set when this browser follows one that crashed (`sig`'s supervisor started it again):
+    /// the core's [`sighurt_core::Environment::after_crash`].
+    pub after_crash: Option<sighurt_core::AfterCrash>,
 }
 
 /// The Wayland window: the host, the chrome and the targets. The session is beside it, so the
@@ -859,7 +862,8 @@ impl App {
     fn new(mut host: Host, ping: calloop::ping::Ping, options: Options) -> Result<Self, String> {
         let paths = Paths::from_env();
         let (mut registry, modes) = engines::build();
-        let env = registry.environment(chrome::checks_all(), &Colors::NAMES);
+        let mut env = registry.environment(chrome::checks_all(), &Colors::NAMES);
+        env.after_crash = options.after_crash.clone();
         // A configuration file that can't be used stops sig before anything starts.
         let config = persistence::startup_config(paths.config.as_deref(), &env)?;
         let servo_wake = ping.clone();

@@ -23,6 +23,9 @@
 //! while that quit is under way ends the process at once), and setting the named event
 //! `Local\sighurt-report-<pid>` asks for the report, as SIGUSR1 does on Unix
 //! (docs/rewrite/PORTING.md).
+//! On Unix an interactive run forks before any of that (`supervise`): the process started is
+//! the crash supervisor, which passes signals on, ends as the browser ended and starts it again
+//! after a crash; its child is the browser (`docs/rewrite/recover-2026-11-29.md`).
 //! `--dump URL` needs neither: it prints the page as text from a session with no terminal
 //! (`sighurt_tui::dump`).
 //!
@@ -38,6 +41,9 @@ use sighurt_core::config::DEFAULT_CONFIG;
 use sighurt_core::router;
 use sighurt_core::OpenRequest;
 use sighurt_runtime::signals::Signals;
+
+#[cfg(unix)]
+mod supervise;
 
 const USAGE: &str = "\
 Usage: sig [OPTIONS] [URL|PATH ...]
@@ -59,6 +65,7 @@ Options:
       --tui                Run in the terminal on stdout. Its log, and anything else written
                            to stderr, goes to $XDG_STATE_HOME/sighurt/tui.log
                            (~/.local/state/sighurt/tui.log); the directory is created
+      --no-restart         Don't start sig again after a crash (no supervisor process)
   -h, --help               Print this help and exit
   -V, --version            Print the version and exit
 
@@ -66,9 +73,14 @@ Environment:
   SIG_DIAG=1      Print a diagnostics line for every page frame and chrome paint on stderr
   SIG_AUDIT_GL=1  Count Servo's GL reads of page pixels too (times every GL call; for tests)
   RUST_LOG        Log filter, such as RUST_LOG=debug
+  SIG_NO_RESTART  Set (to anything): as --no-restart
 
 Signals: SIGUSR1 prints the diagnostics on stderr; SIGTERM, SIGINT and SIGHUP quit, saving the
 tabs.
+
+After a crash (SIGSEGV, SIGABRT, ...) sig starts again with its tabs restored and records the
+crash in $XDG_STATE_HOME/sighurt/crashes.log; the third crash within a minute ends it. The process
+the shell started supervises the browser and passes signals on to it (not on Windows).
 ";
 
 /// What the command line asks for.
@@ -83,6 +95,8 @@ struct Args {
     frontend: Option<Choice>,
     /// `--dump URL`, with its `--width` and `--timeout`.
     dump: Option<Dump>,
+    /// `--no-restart`: no crash supervisor.
+    no_restart: bool,
 }
 
 /// What `--dump` is asked for. Only the terminal frontend runs it.
@@ -108,6 +122,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, ExitCode> 
         engine: None,
         frontend: None,
         dump: None,
+        no_restart: false,
     };
     let (mut width, mut timeout) = (None, None);
     let mut args = args.into_iter();
@@ -159,6 +174,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, ExitCode> 
                     _ => return Err(usage_error("--timeout needs a number of seconds")),
                 }
             }
+            "--no-restart" => parsed.no_restart = true,
             "--gui" | "--tui" => {
                 let choice = if arg == "--gui" {
                     Choice::Gui
@@ -499,6 +515,25 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Before any thread, engine, window or terminal: the crash supervisor forks here, and only
+    // the browser comes back (docs/rewrite/recover-2026-11-29.md).
+    #[cfg(unix)]
+    let after_crash = match args.dump.is_none()
+        && !args.no_restart
+        && std::env::var_os("SIG_NO_RESTART").is_none()
+    {
+        true => supervise::start(
+            if frontend == Choice::Tui {
+                "tui"
+            } else {
+                "gui"
+            },
+            frontend == Choice::Tui,
+        ),
+        false => None,
+    };
+    #[cfg(not(unix))]
+    let after_crash: Option<sighurt_core::AfterCrash> = None;
     install_panic_hook();
     if rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
@@ -526,6 +561,7 @@ fn main() -> ExitCode {
             let options = sighurt_gui::Options {
                 open: args.open,
                 diagnostics: args.diagnostics,
+                after_crash,
             };
             sighurt_gui::run(options, signals).map_err(|error| {
                 let no_display = std::env::var_os("WAYLAND_DISPLAY").is_none();
@@ -540,6 +576,7 @@ fn main() -> ExitCode {
             let options = sighurt_tui::Options {
                 open: args.open,
                 diagnostics: args.diagnostics,
+                after_crash,
             };
             sighurt_tui::run(options, signals)
         }
@@ -665,6 +702,21 @@ mod tests {
         assert!(args(&["--dump", "x", "y"]).is_err());
         assert!(args(&["--width", "20"]).is_err());
         assert!(USAGE.contains("--dump URL"));
+    }
+
+    #[test]
+    fn no_restart_turns_the_supervisor_off() {
+        assert!(!args(&["x"]).ok().unwrap().no_restart);
+        let parsed = args(&["--no-restart", "--tui", "x"]).ok().unwrap();
+        assert!(parsed.no_restart);
+        assert_eq!(parsed.open.len(), 1);
+        assert!(
+            args(&["--dump", "x", "--no-restart"])
+                .ok()
+                .unwrap()
+                .no_restart
+        );
+        assert!(USAGE.contains("--no-restart") && USAGE.contains("SIG_NO_RESTART"));
     }
 
     #[test]

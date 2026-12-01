@@ -907,6 +907,9 @@ def run_one_inside(args):
                 "XDG_DATA_HOME": str(base / "data"),
                 "XDG_CACHE_HOME": str(base / "cache"),
                 "SIG_DIAG": "1",
+                # sig's crash supervisor off: this run samples and signals the pid it starts
+                # (docs/rewrite/recover-2026-11-29.md)
+                "SIG_NO_RESTART": "1",
                 "RUST_LOG": (
                     "error,script::script_runtime=info,"
                     "sighurt_engine_servo=warn,sighurt_engine_wpe=warn"

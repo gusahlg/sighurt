@@ -68,6 +68,10 @@ struct Terminal {
     /// Everything `sig` wrote.
     got: Vec<u8>,
     answered: bool,
+    /// Answer each new probe, not only the first: a supervised `sig` starts a new browser,
+    /// which probes again. How many probes were answered.
+    reanswer: bool,
+    answers: usize,
     /// What the terminal answers the probe with.
     replies: &'static [u8],
     dir: PathBuf,
@@ -110,6 +114,58 @@ impl Terminal {
     /// in a terminal emulator: closing the master then sends it `SIGHUP`.
     fn start_controlling(name: &str, args: &[&str]) -> Self {
         Self::start_as(name, args, REPLIES, "", Seed::None, "xterm-kitty", true)
+    }
+
+    /// `sig --tui ARGS` with its crash supervisor (the process [`Self::child`] is), the pty as its
+    /// controlling terminal, and every probe answered, the new browser's after a crash too.
+    fn start_supervised(name: &str, args: &[&str], tui: &str) -> Self {
+        let mut term = Self::start_env(
+            name,
+            args,
+            REPLIES,
+            tui,
+            Seed::None,
+            "xterm-kitty",
+            true,
+            |_| vec![("SIG_NO_RESTART".into(), "".into())],
+        );
+        term.reanswer = true;
+        term
+    }
+
+    /// The browser the supervisor runs: its one child, other than `old`, waited for up to
+    /// 15 s while reading the terminal.
+    fn browser(&mut self, old: Option<i32>) -> i32 {
+        let start = Instant::now();
+        loop {
+            let out = Command::new("pgrep")
+                .args(["-P", &self.child.id().to_string()])
+                .output()
+                .unwrap();
+            let pids: Vec<i32> = String::from_utf8_lossy(&out.stdout)
+                .split_whitespace()
+                .filter_map(|p| p.parse().ok())
+                .filter(|p| Some(*p) != old)
+                .collect();
+            if let [pid] = pids[..] {
+                return pid;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "no browser under the supervisor: {pids:?}\n{}",
+                self.context()
+            );
+            self.wait(self.got.len(), Duration::from_millis(50), |_| false);
+        }
+    }
+
+    /// `state/sighurt/crashes.log`'s records.
+    fn crashes(&self) -> Vec<String> {
+        fs::read_to_string(self.dir.join("state/sighurt/crashes.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// [`Self::start_seeded`] with `TERM` set to `term`, and the pty as the controlling terminal
@@ -178,7 +234,15 @@ impl Terminal {
         let original = tcgetattr(&slave).unwrap();
         let stderr = fs::File::create(dir.join("stderr")).unwrap();
         let mut command = sig_command();
-        command.env_remove("TMUX").envs(env(&dir));
+        let env = env(&dir);
+        // An empty `SIG_NO_RESTART` in `env`: `sig` with its crash supervisor.
+        let supervised = env
+            .iter()
+            .any(|(k, v)| k == "SIG_NO_RESTART" && v.is_empty());
+        command.env_remove("TMUX").envs(env);
+        if supervised {
+            command.env_remove("SIG_NO_RESTART");
+        }
         if controlling {
             // SAFETY: setsid(2) and ioctl(2) only, between fork and exec. The session's id is
             // the child's pid, which the watchdog kills as a process group.
@@ -227,6 +291,8 @@ impl Terminal {
             original,
             got: Vec::new(),
             answered: false,
+            reanswer: false,
+            answers: 0,
             replies,
             dir,
             stop: Some(stop),
@@ -242,8 +308,12 @@ impl Terminal {
             match rustix::io::read(&self.master, &mut buf) {
                 Ok(n) if n > 0 => {
                     self.got.extend_from_slice(&buf[..n]);
-                    if !self.answered && has(&self.got, DA1) {
+                    let probes = || self.got.windows(DA1.len()).filter(|w| *w == DA1).count();
+                    if (!self.answered && has(&self.got, DA1))
+                        || (self.reanswer && probes() > self.answers)
+                    {
                         self.answered = true;
+                        self.answers = probes();
                         self.answer();
                     }
                     if done(&self.got[since.min(self.got.len())..]) {
@@ -539,14 +609,18 @@ fn sig_command() -> Command {
     let sig = env!("CARGO_BIN_EXE_sig");
     let wrap = std::env::var("SIG_TUI_WRAP").unwrap_or_default();
     let mut words = wrap.split_whitespace();
-    match words.next() {
+    let mut command = match words.next() {
         Some(program) => {
             let mut command = Command::new(program);
             command.args(words).arg(sig);
             command
         }
         None => Command::new(sig),
-    }
+    };
+    // sig's crash supervisor off: these tests signal and read the pid they start
+    // (docs/rewrite/recover-2026-11-29.md).
+    command.env("SIG_NO_RESTART", "1");
+    command
 }
 
 fn shows(bytes: &[u8], text: &str) -> bool {
@@ -4058,4 +4132,226 @@ fn signals_end_sig_and_the_shell_sig_terminal_runs() {
             thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+// ── The crash supervisor (docs/rewrite/recover-2026-11-29.md) ─────────────────────────────
+
+/// The name of process `pid` (`/proc/<pid>/comm`).
+#[cfg(target_os = "linux")]
+fn comm(pid: i32) -> String {
+    fs::read_to_string(format!("/proc/{pid}/comm"))
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// Whether process `pid` is gone (or a zombie nobody has reaped yet).
+fn gone(pid: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
+        return stat
+            .rsplit(')')
+            .next()
+            .is_some_and(|s| s.trim_start().starts_with('Z'));
+    }
+    // SAFETY: kill(2) with no signal only asks whether the pid exists.
+    unsafe { libc::kill(pid, 0) != 0 }
+}
+
+/// A supervised `sig` is two processes: the supervisor, which the launcher started and which
+/// passes SIGUSR1 and SIGTERM on, and the browser, which gets the terminal's input and resize.
+/// SIGTERM to the supervisor saves the session and both exit 0, the terminal restored.
+#[test]
+fn supervised_sig_passes_signals_on_and_its_browser_gets_input_and_resize() {
+    let mut term = Terminal::start_supervised("sup-signals", &["demo://pattern"], "");
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    let browser = term.browser(None);
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(comm(term.child.id() as i32), "sig-supervisor");
+        assert_eq!(comm(browser), "sig");
+    }
+    // SIGUSR1 to the supervisor: the browser's report.
+    assert_eq!(term.tabs(), (1, 1));
+    let since = term.got.len();
+    term.type_bytes(b"o");
+    let editing = term.wait(since, Duration::from_secs(10), |got| {
+        has(got, "\x1b[24H→".as_bytes()) && has(got, b"demo://pattern")
+    });
+    assert!(editing, "`o` did not reach the browser\n{}", term.context());
+    term.type_bytes(b"\r");
+    // The pty is the controlling terminal: its new size signals the foreground group.
+    let since = term.got.len();
+    term.resize(100, 30);
+    let resized = term.wait(since, Duration::from_secs(10), |got| {
+        image(got, 100, 28, 1000, 560)
+    });
+    assert!(resized, "no image of the new size\n{}", term.context());
+    // SAFETY: kill(2) on the supervisor.
+    unsafe { libc::kill(term.child.id() as i32, libc::SIGTERM) };
+    let status = term.exit();
+    assert_eq!(status.code(), Some(0), "{status:?}\n{}", term.context());
+    term.assert_restored();
+    assert!(gone(browser), "the browser outlived its supervisor");
+    assert!(term.dir.join("state/sighurt/session.toml").exists());
+    assert!(term.crashes().is_empty());
+}
+
+/// A browser killed by SIGSEGV after 10 s is started again with its tabs and a notice, and the
+/// crash is recorded (mode 0600, nothing of a page).
+#[test]
+fn supervised_sig_starts_again_after_a_crash_with_its_tabs_and_a_notice() {
+    let mut term =
+        Terminal::start_supervised("sup-crash", &["demo://pattern", "demo://animation"], "");
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    // Past the crash-loop guard's 10 seconds.
+    let since = term.got.len();
+    term.wait(since, Duration::from_secs(11), |_| false);
+    let first = term.browser(None);
+    // SAFETY: kill(2) on the browser.
+    unsafe { libc::kill(first, libc::SIGSEGV) };
+    let since = term.got.len();
+    let second = term.browser(Some(first));
+    let told = term.wait(since, Duration::from_secs(15), |got| {
+        shows(got, "crashed (SIGSEGV)")
+    });
+    assert!(told, "no notice of the crash\n{}", term.context());
+    // The same two tabs, the first shown, and no home tab added.
+    assert_eq!(term.tabs(), (1, 2));
+    let crashes = term.crashes();
+    assert_eq!(crashes.len(), 1, "{crashes:?}");
+    assert!(
+        crashes[0].contains("frontend=tui signal=SIGSEGV")
+            && crashes[0].contains(&format!("pid={first} "))
+            && crashes[0].ends_with("restart=1")
+            && !crashes[0].contains("demo"),
+        "{crashes:?}"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let log = fs::metadata(term.dir.join("state/sighurt/crashes.log")).unwrap();
+        assert_eq!(log.permissions().mode() & 0o777, 0o600);
+    }
+    // SAFETY: kill(2) on the supervisor.
+    unsafe { libc::kill(term.child.id() as i32, libc::SIGTERM) };
+    let status = term.exit();
+    assert_eq!(status.code(), Some(0), "{status:?}\n{}", term.context());
+    term.assert_restored();
+    assert!(gone(second));
+}
+
+/// A crash within 10 s of the start: the browser after it loads no page and shows a home tab
+/// beside the restored ones. The third crash within a minute ends the supervisor by SIGSEGV,
+/// the terminal put back.
+#[test]
+fn supervised_sig_guards_against_a_crash_loop_and_gives_up_at_the_third() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut term = Terminal::start_supervised("sup-loop", &["demo://pattern"], "");
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    // The session is saved a second after a change: wait for it, still well within 10 s.
+    let since = term.got.len();
+    term.wait(since, Duration::from_millis(1500), |_| false);
+    let first = term.browser(None);
+    // SAFETY: kill(2) on the browser.
+    unsafe { libc::kill(first, libc::SIGSEGV) };
+    let since = term.got.len();
+    let second = term.browser(Some(first));
+    let told = term.wait(since, Duration::from_secs(15), |got| {
+        shows(got, "crashed (SIGSEGV)")
+    });
+    assert!(told, "no notice of the crash\n{}", term.context());
+    // The restored tab and the home tab after it, shown.
+    assert_eq!(term.tabs(), (2, 2));
+    // SAFETY: kill(2) on the browser.
+    unsafe { libc::kill(second, libc::SIGSEGV) };
+    let third = term.browser(Some(second));
+    unsafe { libc::kill(third, libc::SIGSEGV) };
+    let status = term.exit();
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGSEGV),
+        "{status:?}\n{}",
+        term.context()
+    );
+    term.assert_restored();
+    let crashes = term.crashes();
+    assert_eq!(crashes.len(), 3, "{crashes:?}");
+    assert!(crashes[1].ends_with("restart=2"), "{crashes:?}");
+    assert!(crashes[2].ends_with("restart=gave-up"), "{crashes:?}");
+    let stderr = fs::read_to_string(term.dir.join("stderr")).unwrap();
+    assert!(stderr.contains("not started again"), "{stderr}");
+}
+
+/// SIGKILL to the supervisor: the browser gets SIGTERM from the kernel, saves and quits,
+/// putting the terminal back.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_browser_whose_supervisor_is_killed_quits_by_itself() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut term = Terminal::start_supervised("sup-kill", &["demo://pattern"], "");
+    let shown = term.wait(0, Duration::from_secs(15), |got| {
+        image(got, 80, 22, 800, 440)
+    });
+    assert!(shown, "the page did not show\n{}", term.context());
+    let browser = term.browser(None);
+    // SAFETY: kill(2) on the supervisor.
+    unsafe { libc::kill(term.child.id() as i32, libc::SIGKILL) };
+    let status = term.child.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    let start = Instant::now();
+    while !gone(browser) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the browser outlived its supervisor\n{}",
+            term.context()
+        );
+        term.wait(term.got.len(), Duration::from_millis(50), |_| false);
+    }
+    term.wait(term.got.len(), Duration::from_millis(200), |_| false);
+    term.assert_restored();
+    assert!(term.dir.join("state/sighurt/session.toml").exists());
+}
+
+/// The supervisor passes the browser's exit code on: a configuration that stops the start is 2.
+#[test]
+fn supervised_sig_exits_with_the_browsers_code() {
+    let mut term = Terminal::start_supervised("sup-code", &["demo://pattern"], "nonsense = 1");
+    let status = term.exit();
+    assert_eq!(status.code(), Some(2), "{status:?}\n{}", term.context());
+}
+
+/// `--no-restart`, and `SIG_NO_RESTART` (every other test here sets it): one process.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_restart_and_sig_no_restart_run_no_supervisor() {
+    let check = |mut term: Terminal| {
+        let shown = term.wait(0, Duration::from_secs(15), |got| {
+            image(got, 80, 22, 800, 440)
+        });
+        assert!(shown, "the page did not show\n{}", term.context());
+        let pid = term.child.id() as i32;
+        assert_eq!(comm(pid), "sig");
+        let out = Command::new("pgrep")
+            .args(["-x", "sig", "-P", &pid.to_string()])
+            .output()
+            .unwrap();
+        assert!(out.stdout.is_empty(), "a second sig under {pid}");
+        term.type_bytes(b"q");
+        assert!(term.exit().success());
+    };
+    check(Terminal::start_supervised(
+        "sup-flag",
+        &["--no-restart", "demo://pattern"],
+        "",
+    ));
+    check(Terminal::start("sup-env", &["demo://pattern"]));
 }

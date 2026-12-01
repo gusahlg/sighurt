@@ -61,7 +61,7 @@ These areas are in scope:
 
 ### The engines run in `sig`'s process
 
-Servo, WPE WebKit's UI-process half and the Wasm engine are libraries compiled into `sig`, and there is no IPC between them and the browser. The contracts between the browser and its engines keep correct code correct; they are not a sandbox. Code execution in an engine is code execution in `sig`, with the user's privileges, and a native crash in an engine ends the whole browser. Isolating an engine would take a restricted worker process, which Sighurt doesn't have.
+Servo, WPE WebKit's UI-process half and the Wasm engine are libraries compiled into `sig`, and there is no IPC between them and the browser. The contracts between the browser and its engines keep correct code correct; they are not a sandbox. Code execution in an engine is code execution in `sig`, with the user's privileges, and a native crash in an engine ends the whole browser. Isolating an engine would take a restricted worker process, which Sighurt doesn't have. On Linux and macOS the process the user starts is a crash supervisor that starts the browser again after a crash, with the session restored (`docs/rewrite/recover-2026-11-29.md`): it is the same program forked before anything starts, holding the same privileges, and it contains nothing. A page that crashes the browser crashes it again after a restart; the supervisor only keeps the cost down (no page is loaded after a crash within 10 seconds of a start, and the third crash within a minute ends it). Its `crashes.log` holds no address or page data.
 
 What each engine adds of its own:
 

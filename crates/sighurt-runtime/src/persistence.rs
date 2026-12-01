@@ -908,6 +908,15 @@ pub(crate) fn owned_elsewhere(path: &Path) -> bool {
         .any(|owned| owned == path)
 }
 
+/// `crashes.log`, where `sig`'s crash supervisor records each crash: beside the session file
+/// (`{state_dir}/sighurt`, else the data directory's), or `None` without either directory.
+/// Computes the path only; creates and secures nothing.
+pub fn crash_log_path() -> Option<PathBuf> {
+    dirs::state_dir()
+        .or_else(dirs::data_dir)
+        .map(|d| d.join("sighurt").join("crashes.log"))
+}
+
 /// The history file beside the session at `path`: `history.toml`.
 pub fn history_path(session: &Path) -> PathBuf {
     session.with_file_name("history.toml")

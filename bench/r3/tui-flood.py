@@ -81,6 +81,7 @@ for k in ("CONFIG", "STATE", "DATA", "CACHE"):
 env["HOME"] = f"{out}/home"
 os.makedirs(env["HOME"])
 env["TERM"] = "xterm-256color"
+env["SIG_NO_RESTART"] = "1"  # sig's crash supervisor off: the pid started is measured (docs/rewrite/recover-2026-11-29.md)
 open(f"{out}/config/sighurt/config.toml", "w").write(
     'version = 1\n[engines]\ndefault = "demo"\n[routing.demo]\nschemes = ["demo"]\n')
 diag = f"{out}/diag.json"

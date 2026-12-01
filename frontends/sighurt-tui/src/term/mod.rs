@@ -55,7 +55,7 @@ pub(crate) use modes::{SYNC_BEGIN, SYNC_END};
 pub use parser::{Wheel, ESC_TIMEOUT};
 pub use probe::{Caps as Capabilities, XtGetTcap, PROBE_DEADLINE};
 #[cfg(unix)]
-pub use session::{open_pty, termios_matches};
+pub use session::{leave, open_pty, termios_matches};
 pub use session::{restore_before_forced_exit, INPUT_BYTE_BUDGET, INPUT_EVENT_CAP};
 
 use parser::{Input, MouseButton, Reply};

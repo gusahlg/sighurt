@@ -27,7 +27,7 @@ use sighurt_core::navigation::RETAINED_VIEWS;
 use sighurt_core::session::{Session, MAX_TABS};
 use sighurt_core::tabs::{Content, TabSummary, ViewState, MAX_URL};
 use sighurt_core::{
-    update, BrowserEvent, BrowserState, ChromeChecks, Effect, Environment, OpenRequest,
+    update, AfterCrash, BrowserEvent, BrowserState, ChromeChecks, Effect, Environment, OpenRequest,
 };
 
 /// A view as the fake engine keeps it: its session history, like Servo's.
@@ -3323,6 +3323,134 @@ fn a_damaged_session_is_refused() {
     assert_eq!(b.state.tabs().len(), 1);
     assert_eq!(b.active().content, Content::Internal("sig://home"));
     b.apply(command("tab.new"));
+}
+
+/// A browser started again after a crash, with `quick` saying whether the crashed one lived
+/// less than 10 seconds.
+fn after_crash(quick: bool) -> Harness {
+    let env = Environment {
+        after_crash: Some(AfterCrash {
+            signal: "SIGSEGV".into(),
+            restart: 1,
+            quick,
+            log: Some("/state/sighurt/crashes.log".into()),
+        }),
+        ..environment()
+    };
+    Harness::with_env("", env)
+}
+
+/// The session of a browser with a tab for each of `urls`, the second shown.
+fn two_tabs() -> Session {
+    let mut b = Harness::start("", &["https://a.test/", "https://b.test/"]);
+    b.apply(command("tab.select 2"));
+    b.state.session()
+}
+
+#[test]
+fn after_a_crash_the_session_comes_back_with_a_notice_and_the_command_line_is_not_opened_again() {
+    let mut b = after_crash(false);
+    let effects = b.apply(BrowserEvent::Start {
+        session: Some(two_tabs()),
+        open: vec![open("https://a.test/")],
+    });
+    assert_eq!(urls(&b), ["https://a.test/", "https://b.test/"]);
+    assert_eq!(b.state.active(), 1);
+    // The shown tab loads, as at any start.
+    let loaded: Vec<_> = opened(&effects).iter().map(|(_, url, _)| *url).collect();
+    assert_eq!(loaded.len(), 1, "{loaded:?}");
+    let said = notices(&effects);
+    assert!(
+        said.iter()
+            .any(|n| n.contains("sig crashed (SIGSEGV) and started again")
+                && n.contains("/state/sighurt/crashes.log")
+                && !n.contains("no page was loaded")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn after_a_crash_with_no_session_the_command_line_opens_again() {
+    // `[session] restore = false`, or no session saved yet: nothing was restored.
+    let mut b = after_crash(false);
+    let effects = b.apply(BrowserEvent::Start {
+        session: None,
+        open: vec![open("https://a.test/")],
+    });
+    assert_eq!(urls(&b), ["https://a.test/"]);
+    assert_eq!(opened(&effects).len(), 1);
+    assert!(notices(&effects).iter().any(|n| n.contains("SIGSEGV")));
+}
+
+#[test]
+fn a_crash_soon_after_the_start_loads_no_page_and_shows_home() {
+    let mut b = after_crash(true);
+    let effects = b.apply(BrowserEvent::Start {
+        session: Some(two_tabs()),
+        open: vec![open("https://c.test/")],
+    });
+    assert_eq!(b.state.tabs().len(), 3);
+    assert_eq!(b.state.active(), 2);
+    assert_eq!(b.active().content, Content::Internal("sig://home"));
+    assert!(opened(&effects).is_empty(), "no engine loads a page");
+    let said = notices(&effects);
+    assert!(
+        said.iter()
+            .any(|n| n.contains("SIGSEGV") && n.contains("Your 2 tabs are there")),
+        "{said:?}"
+    );
+    // The restored tabs are there, and load when shown.
+    assert!(b.tab(0).reloads && b.tab(1).reloads);
+    let effects = b.apply(command("tab.select 2"));
+    assert_eq!(
+        navigation(&effects, opened(&effects)[0].0).1,
+        "https://b.test/"
+    );
+}
+
+#[test]
+fn a_second_quick_crash_adds_no_second_home_tab() {
+    let mut b = after_crash(true);
+    b.apply(BrowserEvent::Start {
+        session: Some(two_tabs()),
+        open: Vec::new(),
+    });
+    let session = b.state.session();
+    let mut again = after_crash(true);
+    let effects = again.apply(BrowserEvent::Start {
+        session: Some(session),
+        open: Vec::new(),
+    });
+    assert_eq!(again.state.tabs().len(), 3);
+    assert_eq!(again.state.active(), 2);
+    assert_eq!(again.active().content, Content::Internal("sig://home"));
+    assert!(opened(&effects).is_empty());
+}
+
+#[test]
+fn a_quick_crash_with_no_session_opens_home_and_not_the_command_line() {
+    let mut b = after_crash(true);
+    let effects = b.apply(BrowserEvent::Start {
+        session: None,
+        open: vec![open("https://c.test/")],
+    });
+    assert_eq!(b.state.tabs().len(), 1);
+    assert_eq!(b.active().content, Content::Internal("sig://home"));
+    assert!(opened(&effects).is_empty());
+    assert!(notices(&effects)
+        .iter()
+        .any(|n| n.contains("were not opened again")));
+}
+
+#[test]
+fn a_start_that_follows_no_crash_says_nothing_of_one() {
+    let mut b = Harness::new("");
+    let effects = b.apply(BrowserEvent::Start {
+        session: Some(two_tabs()),
+        open: vec![open("https://c.test/")],
+    });
+    assert_eq!(b.state.tabs().len(), 3);
+    assert!(!notices(&effects).iter().any(|n| n.contains("crashed")));
 }
 
 #[test]
