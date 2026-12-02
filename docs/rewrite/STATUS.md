@@ -5974,8 +5974,20 @@ Newest last. Each entry says what was decided and why.
     the 79th, the last 14 cycles level. (6) The crash-loop test of `tests/tui.rs` killed its third
     browser the moment it was there, perhaps before the terminal frontend's handler was (the cause
     of (1) again): with every engine compiled in it once lived on. `segv` there sends the signal
-    until the process is gone (6b79771). *The crash again*: on 1 December at 07:38 the user's
-    installed 1.1.0 died a third time, by SIGSEGV on a Servo script thread at
+    until the process is gone (6b79771). (7) GitHub's Ports workflow on the release commit: Windows
+    passed and macOS failed 12 tests, none of which had run there before this round's first push.
+    One failure was the product's. The `sig --tab` client set its read timeout before every read,
+    and macOS sets nothing on a socket this side has shut for writing and the other has closed
+    (EINVAL), so `send` failed after the running `sig` had answered `ok`, and a second `sig` would
+    have started: the timeout is now set once while both directions are open, and a refusal before a
+    later read is not minded; the path's limit is `sockaddr_un`'s (104 bytes there, not 108). The
+    others were the tests': macOS's temporary directory is long enough that `sig.sock`'s path passed
+    that limit, and the notice `sig` gives for it at every start hid the notices nine tests wait for
+    (their directories are under `/tmp` there now); the check-config test did not link its
+    directories as the others do; a session's terminal is revoked there when its leader exits, so
+    the supervised tests cannot ask for its settings afterwards; and a listener that refuses may
+    close while a test is still writing (5a6d53f). *The crash again*: on 1 December at 07:38 the
+    user's installed 1.1.0 died a third time, by SIGSEGV on a Servo script thread at
     `JS::GetNonCCWObjectGlobal+0x3` (the registers in the core's notes; the core is truncated, so
     the callers are not read): the top frame of 166. *Evidence*, on 27c8160, this desktop (RTX 3070,
     Rio 0.5.28, tmux 3.8; louise-pc was off on the day; `verify-4-all.log` and the steps' logs in
@@ -5994,33 +6006,37 @@ Newest last. Each entry says what was decided and why.
     696 screenshots blank), the one being `rio-redraw`: Rio died at its fifth pane redraw on its
     Vulkan renderer, as 133 records of Rio 0.5.28; the same scenario on Rio's CPU renderer 7 of 7
     (`still` 0 of 762, the tab storm and 20 pane redraws lived through); and the binary without the
-    fix fails the new `still` (11 sixels within 100 ms, 4 screenshots blank). Before 27c8160, on
-    louise-pc (RTX 4060) on 1 December: `headless.sh` 491 passed and 7 failed, all (1), and
-    `engines.sh` 656 of 656 on 83cce03; on 38f2341 the supervisor scenario 13 of 13, six engine
-    scenarios 309 of 309, the all-features tests 315, and `real-terminals.sh` 20 of 21, which was
-    (4). *Known and open*: a tab opened in the last second before a crash is not restored (the
-    session is saved one second after a change; the review's finding 2); Servo saves an attachment
-    by asking the server again, so a POST form's answer or a one-use link cannot be saved there; two
-    timer defects of Servo 0.7 itself, neither a crash (a timer cancelled by another of the same due
-    batch still runs once; a finished timeout keeps a map entry); Servo 0.7 has no find in page, no
-    `navigator.clipboard.write` and no "leave this page?" from the address line; a sign-in is asked
-    only in a tab that already shows a page; a page's own PNG clipboard write is checked by
-    signature and size only, and a PNG that passes through is decoded only as far as its first
-    frame; a Wasm guest's `api_download_url` and CEF's downloads make `sig` fetch any http(s)
-    address, loopback included (older than this round); a supervisor stopped for ten seconds between
-    two system calls can still take a crash within 70 s of the fork for a quick one; picture copy in
-    a terminal's graphics mode and the prompt in a terminal with Servo or WPE WebKit were not run
-    end to end; a tmux pane with sixel pictures has no title, and whether another tmux version
-    redraws on a title as 3.8 does was not tried; the soak's memory still rose 0.7 MiB in its hour
-    before it levelled, and a longer one was not run; what `tab.unload` saves was not measured; thin
-    LTO was built on louise-pc under the 9 G cap and not yet by the user's Nix build;
-    `packaging/sig.desktop` is installed by nothing; settings (colours, fonts, keywords, home) are
-    still the file's and not the Rust experience's; Windows has no supervisor; the WebGL buffer
-    guard is a guard, not a fix (166); `real-terminals.sh`'s `flicker` step sometimes finds that F2
-    did not switch the tab (seen with the November binary too). Work: Claude Fable 5.2 (the lead:
-    designs and rulings, the crash evidence, integration, the supervisor's, the picture copy's and
-    the title's fixes, the verification), Claude Opus 5.5 (the crash, recover, experience, labels,
-    actions, hints, perf, ask and downloads-fix lanes), Claude Sonnet 5.5 (`page.save`, the clip,
-    image, tab and docs lanes, the audit, three parts of the actions lane), GPT-6 Astra (the
-    customization review and the round's two review passes), Mellum 2.1 (one line in
-    `supervise.rs`).
+    fix fails the new `still` (11 sixels within 100 ms, 4 screenshots blank). After 5a6d53f
+    (`verify-5-after.log`): the four clippy lines clean, the workspace's tests 1 974, the browser's,
+    runtime's and window's 223, the all-features tests 316, and `headless.sh`'s `tab` and
+    `supervisor` scenarios 23 of 23. GitHub's workflows on 5a6d53f: CI green (run 46865530525) and
+    Ports green (46865530504: macOS 1 386 tests, Windows 1 275); the Servo workflow fails there
+    building mozangle, as it has since 159. Before 27c8160, on louise-pc (RTX 4060) on 1 December:
+    `headless.sh` 491 passed and 7 failed, all (1), and `engines.sh` 656 of 656 on 83cce03; on
+    38f2341 the supervisor scenario 13 of 13, six engine scenarios 309 of 309, the all-features
+    tests 315, and `real-terminals.sh` 20 of 21, which was (4). *Known and open*: a tab opened in
+    the last second before a crash is not restored (the session is saved one second after a change;
+    the review's finding 2); Servo saves an attachment by asking the server again, so a POST form's
+    answer or a one-use link cannot be saved there; two timer defects of Servo 0.7 itself, neither a
+    crash (a timer cancelled by another of the same due batch still runs once; a finished timeout
+    keeps a map entry); Servo 0.7 has no find in page, no `navigator.clipboard.write` and no "leave
+    this page?" from the address line; a sign-in is asked only in a tab that already shows a page; a
+    page's own PNG clipboard write is checked by signature and size only, and a PNG that passes
+    through is decoded only as far as its first frame; a Wasm guest's `api_download_url` and CEF's
+    downloads make `sig` fetch any http(s) address, loopback included (older than this round); a
+    supervisor stopped for ten seconds between two system calls can still take a crash within 70 s
+    of the fork for a quick one; picture copy in a terminal's graphics mode and the prompt in a
+    terminal with Servo or WPE WebKit were not run end to end; a tmux pane with sixel pictures has
+    no title, and whether another tmux version redraws on a title as 3.8 does was not tried; the
+    soak's memory still rose 0.7 MiB in its hour before it levelled, and a longer one was not run;
+    what `tab.unload` saves was not measured; thin LTO was built on louise-pc under the 9 G cap and
+    not yet by the user's Nix build; `packaging/sig.desktop` is installed by nothing; settings
+    (colours, fonts, keywords, home) are still the file's and not the Rust experience's; Windows has
+    no supervisor; the WebGL buffer guard is a guard, not a fix (166); `real-terminals.sh`'s
+    `flicker` step sometimes finds that F2 did not switch the tab (seen with the November binary
+    too). Work: Claude Fable 5.2 (the lead: designs and rulings, the crash evidence, integration,
+    the supervisor's, the picture copy's and the title's fixes, the verification), Claude Opus 5.5
+    (the crash, recover, experience, labels, actions, hints, perf, ask and downloads-fix lanes),
+    Claude Sonnet 5.5 (`page.save`, the clip, image, tab and docs lanes, the audit, three parts of
+    the actions lane), GPT-6 Astra (the customization review and the round's two review passes),
+    Mellum 2.1 (one line in `supervise.rs`).
