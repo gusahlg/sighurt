@@ -76,7 +76,21 @@ struct Terminal {
     /// What the terminal answers the probe with.
     replies: &'static [u8],
     dir: PathBuf,
+    /// The pty is `sig`'s controlling terminal, `sig` the leader of its session.
+    controlling: bool,
     stop: Option<mpsc::Sender<()>>,
+}
+
+/// Where a `sig` under test gets its directories. macOS's own temporary directory is some 50
+/// bytes long (`/var/folders/...`): with a `sig`'s directories under it the path of `sig.sock`
+/// passes the 104 bytes a socket's path has there, and `sig` says so in a notice at every start,
+/// in the line these tests read other notices from. `/tmp` is short.
+fn temp_dir() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    }
 }
 
 impl Terminal {
@@ -242,7 +256,7 @@ impl Terminal {
     ) -> Self {
         let dir = match share {
             Some(dir) => dir.to_owned(),
-            None => std::env::temp_dir().join(format!("sig-tui-{name}-{}", std::process::id())),
+            None => temp_dir().join(format!("sig-tui-{name}-{}", std::process::id())),
         };
         if share.is_none() {
             Self::set_up(&dir, tui, history);
@@ -328,6 +342,7 @@ impl Terminal {
             answers: 0,
             replies,
             dir,
+            controlling,
             stop: Some(stop),
         }
     }
@@ -676,6 +691,11 @@ impl Terminal {
             "the title was not popped after the alternate screen\n{}",
             self.context()
         );
+        // macOS revokes a session's terminal when its leader exits: this descriptor of it is
+        // dead then (ENOTTY), and what the terminal's settings were can no longer be asked.
+        if cfg!(target_vendor = "apple") && self.controlling {
+            return;
+        }
         let now = tcgetattr(&self.slave).unwrap();
         assert!(
             termios_matches(&now, &self.original),
@@ -3041,6 +3061,8 @@ fn check_config_names_the_experience_and_every_problem() {
         let dir = std::env::temp_dir().join(format!("sig-check-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("config/sighurt")).unwrap();
+        fs::create_dir_all(dir.join("home")).unwrap();
+        same_dirs_on_macos(&dir);
         fs::write(dir.join("config/sighurt/config.toml"), config).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_sig"))
             .arg("--check-config")

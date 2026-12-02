@@ -94,14 +94,16 @@ mod listener {
         )
     }
 
-    /// Writes `bytes`, shuts the writing side and reads the answer.
+    /// Writes `bytes`, shuts the writing side and reads the answer. A listener that has read
+    /// enough to refuse may answer and close while the rest is still being written (a broken
+    /// pipe on macOS): the answer is what counts.
     fn ask(path: &Path, bytes: &[u8]) -> String {
         let mut stream = UnixStream::connect(path).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        stream.write_all(bytes).unwrap();
-        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let _ = stream.write_all(bytes);
+        let _ = stream.shutdown(std::net::Shutdown::Write);
         let mut answer = String::new();
         let _ = stream.read_to_string(&mut answer);
         answer

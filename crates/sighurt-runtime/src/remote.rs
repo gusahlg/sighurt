@@ -243,7 +243,12 @@ mod unix {
         /// is waiting. The error says why there is no listener.
         pub fn bind(path: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
             use std::os::unix::fs::MetadataExt;
-            if path.as_os_str().as_bytes().len() >= 108 {
+            // A socket's path has 108 bytes on Linux and 104 on macOS, its NUL among them.
+            // SAFETY: an all-zero `sockaddr_un` is a valid value.
+            let room = unsafe { std::mem::zeroed::<libc::sockaddr_un>() }
+                .sun_path
+                .len();
+            if path.as_os_str().as_bytes().len() >= room {
                 return Err("its path is too long for a socket".into());
             }
             match std::fs::symlink_metadata(path) {
@@ -585,15 +590,20 @@ mod unix {
             .set_write_timeout(Some(left(deadline)?))
             .map_err(|e| e.to_string())?;
         stream.write_all(&request).map_err(|e| e.to_string())?;
+        // The read's timeout is set once while both directions are open, then again before each
+        // read without minding a refusal: macOS sets nothing on a socket this side has shut for
+        // writing and the other has closed (EINVAL), which is how it is once the answer is
+        // there, and the read that follows ends at once then.
+        stream
+            .set_read_timeout(Some(left(deadline)?))
+            .map_err(|e| e.to_string())?;
         stream
             .shutdown(std::net::Shutdown::Write)
             .map_err(|e| e.to_string())?;
         let mut answer = Vec::new();
         let mut chunk = [0u8; 256];
         loop {
-            stream
-                .set_read_timeout(Some(left(deadline)?))
-                .map_err(|e| e.to_string())?;
+            let _ = stream.set_read_timeout(Some(left(deadline)?));
             match stream.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => {
