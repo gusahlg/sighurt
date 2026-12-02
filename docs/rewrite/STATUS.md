@@ -9,14 +9,15 @@ log with what was decided instead.
 
 ## Where things stand
 
-**Latest release: 1.1.0** (17 November 2026, decision 159): one key engine driven by data
-(modes, sequences, bindings that replace, `input.mode`), the configuration in Rust
-(`sighurt-config`, the experience), the interface as a layout tree (`[ui.layout]`,
-`[tui.layout]`), a terminal that follows input at 30 frames a second and kitty graphics
-through tmux, Servo's input rendered at once, a history, the mouse, the clipboard and images
-in `sig://terminal`, and a preview of the terminal frontend on macOS and Windows (no web
-engine and no window there yet). Before it: 1.0.0 (6 November 2026, decision 144) and 0.10.0
-(31 October 2026, decision 120). The snapshot below predates some
+**Latest release: 1.2.0** (2 December 2026, decision 179): the crash the user met is fixed (a
+garbage-collection hazard in Servo 0.7's timers, in the vendored servo-script) and `sig` starts
+again with its tabs after any other crash; downloads, and `page.save` on Ctrl+S; copy and paste
+with text and pictures (`page.copy`, `page.paste`, `page.hint image`); link hints (`f`, `F`);
+one prompt for a page's dialogs, sign-ins and permissions, and `tab.pick`; scrolling, a hard
+reload and paste-and-go as commands, links for other programs; the experience in Rust gains
+commands, labels and a mode by address; `sig --tab` hands addresses to the running `sig`; thin
+LTO. Before it: 1.1.0 (17 November 2026, decision 159), 1.0.0 (6 November 2026, decision 144)
+and 0.10.0 (31 October 2026, decision 120). The snapshot below predates some
 of the decisions that amend it (Servo is 0.7, the modal keymap is now the example
 configuration); the decisions log is current.
 
@@ -5528,7 +5529,7 @@ Newest last. Each entry says what was decided and why.
     (`TabSummary::page_title`, then " — Sighurt", cut at 256 bytes, sent with
     `xdg_toplevel.set_title` only when it changes) and the terminal's is OSC 2, sanitized and
     cut at 128 characters, with the xterm title stack pushed on entry and popped on every
-    restore path. *Default keys* added: `ctrl-c` (window) and `y s`, `y t`, `h`, `l`, `R`, `s`,
+    restore path (not in a tmux pane whose pages are sixel pictures: 179). *Default keys* added: `ctrl-c` (window) and `y s`, `y t`, `h`, `l`, `R`, `s`,
     `D`, `<`, `>`, `g $`, `g h`, `p`, `P`; changed: `ctrl-d` and `ctrl-u` scroll half a page
     (they were page down and up) and `g g` is the top (the single `g` is gone, so `g $` and `g
     h` can exist). The user's own keys in `/etc/nixos/sighurt/experience.rs` replace the
@@ -5908,3 +5909,118 @@ Newest last. Each entry says what was decided and why.
     now hold the rule. Every wait in a test script is bounded. *Left for later*: the sources
     record no timing of the finished scripts' runs; the final verification is the first run of
     the whole set since. Work: Claude Fable 5.2 (the lead: both fixes and the rule).
+179. **Sighurt 1.2.0** (2 December 2026; the user on 29 November: "do extensive research and testing
+    and bughunting on this browser and make sure basic browser actions are available [...] The
+    browser should be super stable and never crash as well, currently it has somtimes crashed under
+    some circumstances [...] When everything is done you can commit and push as version 1.2.0"; on 1
+    December: Ctrl+S to save a page, downloads, and copy and paste "with text and images"; on 2
+    December: "finalize for 1.2.0 When you are done you can release it and push"). Since 1.1.0: the
+    chrome's renderers hardened and measured beside Servo (160); the terminal pages' programs on
+    macOS and the Wasm engine on Windows (161); the terminal's output read once and a start without
+    FFmpeg's device and filter libraries (162); the crash hunt of round 3 (163); a paste that
+    carries pictures and files, and a file field answered with `file.choose` (164, 165); the crash
+    the user met, fixed in the vendored servo-script (166), and `sig` starting again with its tabs
+    after any other (167); the experience in Rust with its questions, commands, a mode by address
+    and labels (168 to 170); copy, scroll, a hard reload, paste-and-go and links for other programs
+    (171); link hints (172); downloads and `page.save` on Ctrl+S (173); `page.paste` and pictures to
+    the clipboard (174); one prompt for a page's dialogs, sign-ins and permissions, and `tab.pick`
+    (175); `sig --tab` (176); thin LTO (177); test scripts that cannot hold a machine (178). *The
+    outside review* (GPT-6 Astra, read-only, 1 December, two passes;
+    `reviews-round-2026-11-29-astra.md` holds both with the rulings). The first pass, 14 findings in
+    the supervisor, the servo-script patches, the socket, the picture copy and WPE's cookies: an
+    attachment is not shown in a frame either (a page a site serves as an attachment so that it
+    never runs there would have run in a frame; 583a3dc); the supervisor judges a quick crash by an
+    alarm 10 s after the fork, ends at the third quick crash in a row, and starts no browser after
+    `sig` was asked to end (37f6279); the socket's shutdown no longer depends on its path, `ok` is
+    answered only once the owner loop took the request, and the client checks each address
+    (b78a914); a picture is refused by the size in its header before any decoding, a PNG passes only
+    if it decodes, and a decoder's panic is that picture's failure (696c5ea). The second pass, on
+    those fixes, 5 findings and 2 suspicions (a055feb): a WebP's inner pictures are held to the
+    container's size before anything is decoded (the decoder allocated 400 MiB for an inner header
+    of 16383 x 16383 around a canvas of 4 x 4); a request the owner took is `ok` even when its
+    connection's deadline passes at that instant; the wish to end is looked for behind the signal
+    block the fork is made behind; an alarm that rang unseen no longer makes a browser that then ran
+    for minutes count as quick; the wake pipe is close-on-exec from its creation. Not changed: the
+    PNG encoder finishes before the 16 MiB bound refuses its output (bounded by the 32 megapixels).
+    *Found by the final verification* (1 and 2 December), in the order met. (1) The window scenario
+    of the supervisor sent one `kill -SEGV`, which kills no window `sig` (167, 178; it now sends
+    two), and the lead had read its failures as a core dump of 17 s; that figure went into 167, 178,
+    the recover document and the review's brief before the second run showed it wrong. They are
+    corrected, and the alarm stands on the journal's figures instead: the installed `sig`'s cores
+    took 4.7 to 10.8 s to write. (2) The WPE adapter's test still expected a download as
+    `DownloadSource::Url` and a script's `mailto:` navigation to be dropped in the adapter, where
+    since 171 and 173 WebKit transfers its own downloads and every such navigation goes to the core,
+    which decides (83cce03, 62445c5). (3) A paste test's fake `wl-paste` failed once with "Text file
+    busy" (a script written while another test's thread forks stays open for writing in that child
+    until its exec); the helper now runs it once first (6f19a63). The same shape is in other tests'
+    fake programs and has not failed there. (4) **The terminal title broke sixel pictures in tmux**,
+    the user's own setup. The `OSC 2` that 171 added is the pane's title inside tmux, and tmux 3.8
+    answers a changed pane title by sending the pane's stored sixels again, as many as 20: every tab
+    switch, reload and navigation sent twenty pictures to the outer terminal, and Rio showed the
+    page rows blank for a frame. `real-terminals.sh rio-tmux-sixel` on louise-pc: `still` failed in
+    5 of 5 runs (3 to 8 of about 800 screenshots blank, with either of Rio's renderers) and tmux
+    sent about 5 300 sixels where the binary kept from 18 November sent 634 and blanked none, same
+    machine, same tmux; on the desktop 8 670 against 616, 550 with the title write switched off, and
+    kitty graphics through tmux the same with and without it. So in a tmux pane whose pages are
+    sixel pictures no title is written (`Tui::titled`, 27c8160; amends 171), and `still` also fails
+    when tmux starts more than 6 sixels within 100 ms of its steps: `sig`'s own frames come at most
+    30 a second, a replay comes at once (43 within 100 ms in the unfixed build; a first bound, 12
+    sixels in all, counted the animation's frames and was wrong, 6b79771). A single blank screenshot
+    under Rio's Vulkan renderer remains Rio's own (133): the binary of 18 November showed 1 of 676
+    on 2 December, the fixed `sig` 0 of 668 on Rio's CPU renderer. (5) The 30-minute soak failed
+    "RSS does not climb steadily" by 12 KiB. Its slope was falling (4.95, 3.40, 1.39 and 0.29 MiB an
+    hour over its four quarters), which is a warm-up and not a leak, so the check was left as it is
+    and the soak run for 60 minutes: it passes, 97.2 MiB after the third cycle and 97.9 MiB after
+    the 79th, the last 14 cycles level. (6) The crash-loop test of `tests/tui.rs` killed its third
+    browser the moment it was there, perhaps before the terminal frontend's handler was (the cause
+    of (1) again): with every engine compiled in it once lived on. `segv` there sends the signal
+    until the process is gone (6b79771). *The crash again*: on 1 December at 07:38 the user's
+    installed 1.1.0 died a third time, by SIGSEGV on a Servo script thread at
+    `JS::GetNonCCWObjectGlobal+0x3` (the registers in the core's notes; the core is truncated, so
+    the callers are not read): the top frame of 166. *Evidence*, on 27c8160, this desktop (RTX 3070,
+    Rio 0.5.28, tmux 3.8; louise-pc was off on the day; `verify-4-all.log` and the steps' logs in
+    `/data/sig-builds/test-out/round-1129/verify/`), one run of everything, 2 December 06:09 to
+    10:07: formatting; the four clippy lines of CLAUDE.md's list, clean; the guests; the workspace's
+    tests 1 974 passed; the browser's, runtime's and window's 223; both cross-checks; the Servo and
+    WPE adapters' library tests 114; the all-features tests 315 passed and 1 failed, which is (6);
+    `headless.sh` 498 of 498; `engines.sh` 656 of 656 (18 scenarios, downloads in both engines,
+    Servo's sign-in and the crash pages among them, which is the engine run 173 and 175 left to this
+    decision); the WPE adapter's compositor test 1 and Servo's 2; `ui/sighurt-ui/tests/headless.sh`
+    35 of 35; `faults.sh` 109 of 109; the Wayland host's suite 21; the Wasm adapter's 1; `soak.sh`
+    over 60 minutes 1 175 of 1 175; `real-terminals.sh` 20 of 21, the one being `still` under the
+    first bound of (4). After 6b79771, which changes two tests and no code of `sig`
+    (`verify-4-after.log`): the four clippy lines clean; the browser's, runtime's and window's tests
+    223; the all-features tests 316 of 316; `real-terminals.sh` 20 of 21 with `still` passing (0 of
+    696 screenshots blank), the one being `rio-redraw`: Rio died at its fifth pane redraw on its
+    Vulkan renderer, as 133 records of Rio 0.5.28; the same scenario on Rio's CPU renderer 7 of 7
+    (`still` 0 of 762, the tab storm and 20 pane redraws lived through); and the binary without the
+    fix fails the new `still` (11 sixels within 100 ms, 4 screenshots blank). Before 27c8160, on
+    louise-pc (RTX 4060) on 1 December: `headless.sh` 491 passed and 7 failed, all (1), and
+    `engines.sh` 656 of 656 on 83cce03; on 38f2341 the supervisor scenario 13 of 13, six engine
+    scenarios 309 of 309, the all-features tests 315, and `real-terminals.sh` 20 of 21, which was
+    (4). *Known and open*: a tab opened in the last second before a crash is not restored (the
+    session is saved one second after a change; the review's finding 2); Servo saves an attachment
+    by asking the server again, so a POST form's answer or a one-use link cannot be saved there; two
+    timer defects of Servo 0.7 itself, neither a crash (a timer cancelled by another of the same due
+    batch still runs once; a finished timeout keeps a map entry); Servo 0.7 has no find in page, no
+    `navigator.clipboard.write` and no "leave this page?" from the address line; a sign-in is asked
+    only in a tab that already shows a page; a page's own PNG clipboard write is checked by
+    signature and size only, and a PNG that passes through is decoded only as far as its first
+    frame; a Wasm guest's `api_download_url` and CEF's downloads make `sig` fetch any http(s)
+    address, loopback included (older than this round); a supervisor stopped for ten seconds between
+    two system calls can still take a crash within 70 s of the fork for a quick one; picture copy in
+    a terminal's graphics mode and the prompt in a terminal with Servo or WPE WebKit were not run
+    end to end; a tmux pane with sixel pictures has no title, and whether another tmux version
+    redraws on a title as 3.8 does was not tried; the soak's memory still rose 0.7 MiB in its hour
+    before it levelled, and a longer one was not run; what `tab.unload` saves was not measured; thin
+    LTO was built on louise-pc under the 9 G cap and not yet by the user's Nix build;
+    `packaging/sig.desktop` is installed by nothing; settings (colours, fonts, keywords, home) are
+    still the file's and not the Rust experience's; Windows has no supervisor; the WebGL buffer
+    guard is a guard, not a fix (166); `real-terminals.sh`'s `flicker` step sometimes finds that F2
+    did not switch the tab (seen with the November binary too). Work: Claude Fable 5.2 (the lead:
+    designs and rulings, the crash evidence, integration, the supervisor's, the picture copy's and
+    the title's fixes, the verification), Claude Opus 5.5 (the crash, recover, experience, labels,
+    actions, hints, perf, ask and downloads-fix lanes), Claude Sonnet 5.5 (`page.save`, the clip,
+    image, tab and docs lanes, the audit, three parts of the actions lane), GPT-6 Astra (the
+    customization review and the round's two review passes), Mellum 2.1 (one line in
+    `supervise.rs`).
