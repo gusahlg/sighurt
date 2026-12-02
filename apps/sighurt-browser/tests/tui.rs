@@ -5403,6 +5403,21 @@ fn sixel_hints_write_label_cells_and_send_the_picture_again_at_the_end() {
 
 // ── The crash supervisor (docs/rewrite/recover-2026-11-29.md) ─────────────────────────────
 
+/// Kills the browser `pid` by SIGSEGV. One signal does it once the terminal frontend has put in
+/// its handler, which restores the terminal and dies of it. Before that, in the first moments of
+/// a browser, only Rust's runtime handles SIGSEGV, and for one that kill(2) sent (no fault
+/// repeats it) its handler just puts the default action back and returns: the next one kills.
+/// So the signal is sent until the process is gone (the supervisor reaps it at once).
+fn segv(pid: i32) {
+    for _ in 0..50 {
+        // SAFETY: kill(2) on the browser.
+        if unsafe { libc::kill(pid, libc::SIGSEGV) } != 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// The name of process `pid` (`/proc/<pid>/comm`).
 #[cfg(target_os = "linux")]
 fn comm(pid: i32) -> String {
@@ -5481,8 +5496,7 @@ fn supervised_sig_starts_again_after_a_crash_with_its_tabs_and_a_notice() {
     let since = term.got.len();
     term.wait(since, Duration::from_secs(11), |_| false);
     let first = term.browser(None);
-    // SAFETY: kill(2) on the browser.
-    unsafe { libc::kill(first, libc::SIGSEGV) };
+    segv(first);
     let since = term.got.len();
     let second = term.browser(Some(first));
     let told = term.wait(since, Duration::from_secs(15), |got| {
@@ -5531,8 +5545,7 @@ fn supervised_sig_guards_against_a_crash_loop_and_gives_up_at_the_third() {
     let since = term.got.len();
     term.wait(since, Duration::from_millis(1500), |_| false);
     let first = term.browser(None);
-    // SAFETY: kill(2) on the browser.
-    unsafe { libc::kill(first, libc::SIGSEGV) };
+    segv(first);
     let since = term.got.len();
     let second = term.browser(Some(first));
     let told = term.wait(since, Duration::from_secs(15), |got| {
@@ -5541,10 +5554,11 @@ fn supervised_sig_guards_against_a_crash_loop_and_gives_up_at_the_third() {
     assert!(told, "no notice of the crash\n{}", term.context());
     // The restored tab and the home tab after it, shown.
     assert_eq!(term.tabs(), (2, 2));
-    // SAFETY: kill(2) on the browser.
-    unsafe { libc::kill(second, libc::SIGSEGV) };
+    segv(second);
+    // The third is killed as soon as it is there, perhaps before its handler is: with one
+    // signal it then lived on (seen once with every engine compiled in, 2 December 2026).
     let third = term.browser(Some(second));
-    unsafe { libc::kill(third, libc::SIGSEGV) };
+    segv(third);
     let status = term.exit();
     assert_eq!(
         status.signal(),

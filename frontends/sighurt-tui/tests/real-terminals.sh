@@ -64,10 +64,13 @@
 #             line and the find field opened, typed in and closed, tab switches and back, a
 #             notice, a navigation in the tab), with screenshots taken all the while: PASS if
 #             none shows the page rows as the terminal's background and (rio-tmux-sixel) tmux
-#             writes no cell and no erase on the page rows meanwhile and sends at most 12 sixels
-#             (tap.log; 2 are what the tab switches take, and tmux drawing the pane's stored
-#             sixels again sends 19 at once: that was the cost of a pane title written at every
-#             tab switch, 175 sixels here, decision 179).
+#             writes no cell and no erase on the page rows meanwhile and starts at most 6 sixels
+#             within any 100 ms (tap.log). sig's own frames come at most 30 a second (4 within
+#             100 ms, when the steps leave the animation shown); tmux drawing the pane's stored
+#             sixels again sends them all at once, 43 within 100 ms when a pane title was
+#             written at every tab switch (decision 179). One blank screenshot with nothing
+#             else wrong is Rio's Vulkan renderer (decision 133; the binary of 18 November
+#             shows it too): run the scenario again with RIO_USE_CPU=1.
 #   tabstorm  F2 $STORM_RATE times a second (30) for $STORM_SECONDS (25; 0 leaves the check
 #             out): PASS if Rio is still running, sig took the keys (input events), answers a
 #             diagnostics report and the page shows again afterwards (Rio lost its Vulkan device
@@ -453,6 +456,13 @@ storm() {
 tapped() {
   awk -v from="$1" -v to="$2" '$1 >= from && $1 < to { n += $2; b += $3 } END { print n + 0, b + 0 }' "$out/tap.log"
 }
+# The most sixels tmux started within any 100 ms from time $1 to $2 (tap.log).
+burst() {
+  awk -v from="$1" -v to="$2" '
+    $1 >= from && $1 < to && $2 > 0 { for (k = 0; k < $2; k++) t[n++] = $1 }
+    END { for (i = 0; i < n; i++) { while (t[i] - t[j] > 0.1) j++; if (i - j + 1 > best) best = i - j + 1 }
+          print best + 0 }' "$out/tap.log"
+}
 # Rio, or its log, says it died (a panicking Rio is a process while its core is dumped).
 rio_gone() { ! kill -0 "$term_pid" 2>/dev/null || grep -q panicked "$out/terminal.log"; }
 
@@ -601,18 +611,19 @@ if [[ $demo == 1 ]]; then
         } END { print hit + 0 }' "$out/tap.log")
     fi
     report
-    # The sixels tmux sent meanwhile: few, unless it drew the pane's stored ones again.
+    # The sixels tmux sent meanwhile come one by one (sig's own frames), unless it drew the
+    # pane's stored ones again: then all at once.
     resent=n/a few=1
     if [[ $terminal == rio-tmux-sixel ]]; then
-      read -r resent _ < <(tapped "$still_from" "$still_to")
-      [[ ${resent:-99} -le 12 ]] || few=0
+      resent=$(burst "$still_from" "$still_to")
+      [[ ${resent:-99} -le 6 ]] || few=0
     fi
     # Through tmux, kitty's picture is placeholder cells: tmux writing them again is not a
     # blank (counted, not failed); only the screenshots decide.
     if [[ ${flashes:-1} == 0 && $few == 1 && ( $written =~ ^(0|n/a)$ || $terminal == rio-tmux-kitty ) ]]; then
-      pass "still (typing, reloads, the address line, find, tab switches, a notice, a navigation: 0 of $shots screenshots in ${seconds}s flashed, page-row writes from tmux: $written, sixels from tmux: $resent)"
+      pass "still (typing, reloads, the address line, find, tab switches, a notice, a navigation: 0 of $shots screenshots in ${seconds}s flashed, page-row writes from tmux: $written, sixels from tmux within 100 ms: $resent)"
     else
-      fail still "$flashes of $shots screenshots in ${seconds}s flashed ($out/still), page-row writes from tmux: $written, sixels from tmux: $resent, at most 12 ($out/tap.log)"
+      fail still "$flashes of $shots screenshots in ${seconds}s flashed ($out/still), page-row writes from tmux: $written, sixels from tmux within 100 ms: $resent, at most 6 ($out/tap.log)"
     fi
     # ── flicker ── tab 2, the animation.
     goto_tab 2 || fail flicker "F2 did not switch to tab 2"

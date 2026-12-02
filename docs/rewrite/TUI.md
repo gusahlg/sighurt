@@ -172,7 +172,11 @@ page rows blank in 3 to 8 of about 800 screenshots of the `still` steps with eit
 renderers. So in a tmux pane whose pages are sixel pictures `sig` writes no title
 (`Tui::titled`). Kitty graphics through tmux keep it: tmux stores no image for them, and the
 same steps cost about 1 KB more with the title than without. `still` now also fails when tmux
-sends more than 12 sixels during its steps.
+starts more than 6 sixels within 100 ms of its steps: `sig`'s own frames come at most 30 a
+second, and a replay of the pane's stored sixels comes all at once (43 within 100 ms with the
+title). A single blank screenshot with nothing else wrong is still Rio's own on its Vulkan
+renderer: the binary of 18 November showed one of 676 on 2 December, and the fixed `sig` none
+of 668 on Rio's CPU renderer.
 
 **Input-driven pacing** (15 November 2026, branch `tuispeed`; amends decision 110's "at most
 5 a second" for sixel and the fixed rate above). For a second after the user's last key, mouse
