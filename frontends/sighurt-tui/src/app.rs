@@ -624,6 +624,8 @@ struct Tui {
     link_told: HashMap<ViewId, (DocumentGeneration, String)>,
     /// The terminal's title as last written (`OSC 2`), `None` before the first.
     title_sent: Option<String>,
+    /// Whether `sig` runs in a tmux pane ([`tmux::inside`]), asked once.
+    in_tmux: bool,
     /// The view the core shows, as [`Frontend::show`] last said.
     shown_view: Option<ViewId>,
     /// Bumped when the address line opens or closes. A paste in flight names the line it
@@ -895,6 +897,10 @@ impl App {
             hint_basis: None,
             link_told: HashMap::new(),
             title_sent: None,
+            in_tmux: tmux::inside(
+                std::env::var_os("TERM").as_deref(),
+                std::env::var_os("TMUX").as_deref(),
+            ),
             shown_view: None,
             line_gen: 0,
             editing_fresh: false,
@@ -1736,9 +1742,13 @@ impl App {
     /// Writes what changed: a clipboard sequence on its own, then control bytes, the chrome,
     /// and at most one page frame. Nothing new goes out while bytes are still waiting, except
     /// a clipboard write replacing one that has not started. Returns whether it wrote.
-    /// Appends `OSC 2` to `out` if the shown tab's title changed since the last one written.
-    /// Nothing is redrawn for it. tmux takes the pane title from the same plain sequence.
+    /// Appends `OSC 2` to `out` if the shown tab's title changed since the last one written,
+    /// where a title is written at all ([`Tui::titled`]). Nothing is redrawn for it. tmux takes
+    /// the pane title from the same plain sequence.
     fn write_title(&mut self, out: &mut Vec<u8>) {
+        if !self.tui.titled() {
+            return;
+        }
         let core = self.session.core();
         let shown = core.tabs().nth(core.active());
         let page = shown.as_ref().and_then(|tab| tab.page_title).unwrap_or("");
@@ -2941,6 +2951,15 @@ impl Tui {
         self.chrome_dirty = true;
     }
 
+    /// Whether the terminal's title follows the shown page. Not in a tmux pane whose pages are
+    /// sixel pictures: tmux 3.8 answers a changed pane title by drawing its stored sixels again,
+    /// as many as 20 of them, so every tab switch, reload and navigation sent twenty pictures
+    /// to the outer terminal, where the page rows went blank for a frame (1 December 2026,
+    /// `real-terminals.sh rio-tmux-sixel`: 8670 sixels where 616 are sent without the title).
+    fn titled(&self) -> bool {
+        !(self.in_tmux && self.protocol == Protocol::Sixel)
+    }
+
     /// tmux's `allow-passthrough` for this pane, asked the first time `[tui] graphics = "kitty"`
     /// wants it inside tmux; [`Passthrough::Off`] outside tmux. When it is not `all`, a notice
     /// says why the page is not kitty graphics.
@@ -2948,11 +2967,7 @@ impl Tui {
         if let Some(passthrough) = self.passthrough {
             return passthrough;
         }
-        let inside = tmux::inside(
-            std::env::var_os("TERM").as_deref(),
-            std::env::var_os("TMUX").as_deref(),
-        );
-        if !inside {
+        if !self.in_tmux {
             return Passthrough::Off;
         }
         let passthrough = tmux::passthrough();
@@ -4475,6 +4490,22 @@ mod tests {
         assert!(tui.drop_due().expect("held") >= drained + MIN_IMAGE_LIFE);
     }
 
+    /// A changed pane title makes tmux send every sixel it stores again: no title is written
+    /// in a tmux pane whose pages are sixel pictures, and one is everywhere else.
+    #[test]
+    fn no_title_is_written_in_a_tmux_pane_of_sixel_pictures() {
+        let (_master, mut tui) = on_pty();
+        assert!(tui.titled());
+        tui.protocol = Protocol::Sixel;
+        assert!(tui.titled(), "a sixel terminal outside tmux has its title");
+        tui.in_tmux = true;
+        assert!(!tui.titled());
+        tui.protocol = Protocol::KittyTmux;
+        assert!(tui.titled(), "tmux stores no kitty image");
+        tui.protocol = Protocol::None;
+        assert!(tui.titled(), "text mode");
+    }
+
     /// Finding 6 of review B: a focus in through tmux (a client attached) sends the picture
     /// again, even unchanged; nothing else does that, and nothing does it outside tmux.
     #[test]
@@ -4730,6 +4761,7 @@ mod tests {
             hint_basis: None,
             link_told: HashMap::new(),
             title_sent: None,
+            in_tmux: false,
             shown_view: None,
             line_gen: 0,
             editing_fresh: false,

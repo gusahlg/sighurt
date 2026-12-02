@@ -164,6 +164,16 @@ during the `still` steps under tmux, 2–11 of 200 on the animation with Rio alo
 forced; Rio alone picks kitty graphics, which show no such frames. A synchronized update around
 the image made Rio lose its device.
 
+A changed pane title is such a redraw too (found on 1 December 2026, decision 179). The `OSC 2`
+that `sig` writes for the shown tab's title (decision 171) made tmux 3.8 send the pane's stored
+sixels again at every tab switch, reload and navigation: 8 670 sixels in the `rio-tmux-sixel`
+scenario where 616 go out without the title, 280 a second in its tab storm, and Rio showed the
+page rows blank in 3 to 8 of about 800 screenshots of the `still` steps with either of its
+renderers. So in a tmux pane whose pages are sixel pictures `sig` writes no title
+(`Tui::titled`). Kitty graphics through tmux keep it: tmux stores no image for them, and the
+same steps cost about 1 KB more with the title than without. `still` now also fails when tmux
+sends more than 12 sixels during its steps.
+
 **Input-driven pacing** (15 November 2026, branch `tuispeed`; amends decision 110's "at most
 5 a second" for sixel and the fixed rate above). For a second after the user's last key, mouse
 event or paste (`INPUT_WINDOW`), page frames and images come at `[tui] input-fps` (30 by
