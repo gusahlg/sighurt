@@ -794,7 +794,15 @@ pub(crate) fn editing_action_from_keyboard_event(
             Some(EditingAction::Backspace(EditingMotion::Word))
         })
         .otherwise(|| match &event.key {
-            Key::Character(character) if modifiers.is_empty() => {
+            // SIGHURT-PATCH: a character is inserted unless Control, Alt or the logo key is
+            // held. Upstream asks for no modifier at all (but Shift), so nothing was typed
+            // with AltGr held ("@", "{", "[" on a Swedish keyboard) or with Caps Lock or Num
+            // Lock on: an embedder that reports those, as the specification's
+            // `getModifierState` wants, could not type them.
+            Key::Character(character)
+                if !modifiers
+                    .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META) =>
+            {
                 Some(EditingAction::InsertText(character.to_string()))
             },
             _ => None,

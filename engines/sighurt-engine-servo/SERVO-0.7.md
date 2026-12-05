@@ -192,6 +192,27 @@ can show is marked as not measured.
   waits (at most 5 s) until the threads that appeared during the build hold no prewarm thread
   and none not yet named (`src/prewarm.rs`); `tests/quit_at_launch.rs` shuts down at once.
 
+## What the page is helped with
+
+Two gaps of Servo 0.7 are made up for in the page itself, by a user script (`src/compat.js`,
+installed at document start beside the download hook; top-level documents only, which is where
+Servo 0.7 runs user scripts):
+
+- `MouseEvent.movementX` and `movementY` do not exist in 0.7. A drag that sums them moves by
+  `NaN`, and openfront.io tells a hover only `if (event.movementX || event.movementY)`. The
+  script defines them: the distance on the screen from the pointer's last move, 0 for an event
+  that is no move.
+- `<input type=range>` is drawn and never moves (0.7's `range_input_type.rs` handles no pointer
+  event). The script sets it to where a press of the main button is, moves it with the drag
+  (`input` events) and ends with a `change` event; a page that cancels the `mousedown` keeps
+  the slider to itself.
+
+Both go when a Servo that has them is adopted: `engines.sh OUT input` ("a move with the button
+down says so", "the engine's own range input follows a drag") fails without them and tells.
+
+Typing with AltGr or a lock key is a patch of the vendored servo-script, not a script: see
+`third_party/servo-script/SIGHURT-PATCH.md`.
+
 ## Lockfile
 
 `Cargo.lock` is seeded from Servo 0.7.0's published `Cargo.lock` (the file inside the

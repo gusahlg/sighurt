@@ -18,6 +18,11 @@
   var LIMIT = 64 * 1024 * 1024; // bytes of a page-made download
   var CHUNK = 0x6000; // a multiple of 3, so chunks encode to base64 one by one
 
+  // Once in a window. A second <head> element in the document makes Servo run the user scripts
+  // again (and before sig's patch of it, so did every document a page parsed): a second run
+  // would wrap the page's functions again and queue into a queue nobody takes.
+  if (Object.prototype.hasOwnProperty.call(window, NAME)) return;
+
   // References kept now, so a page that replaces them later changes nothing here.
   var debug = console.debug;
   var origin = location.origin;
@@ -165,8 +170,6 @@
 
     // A frame's document, now and each time one loads: installed when it has the top's origin.
     var watched = new WeakSet(); // frame elements
-    var liveIframes = doc.getElementsByTagName('iframe');
-    var liveFrames = doc.getElementsByTagName('frame');
     function enter(element) {
       try {
         var inner = element.contentWindow;
@@ -180,21 +183,25 @@
       }
       enter(element);
     }
-    function scanLiveFrames() {
-      for (var i = 0; i < liveIframes.length; i++) {
-        if (!watched.has(liveIframes[i])) frame(liveIframes[i]);
-      }
-      for (var j = 0; j < liveFrames.length; j++) {
-        if (!watched.has(liveFrames[j])) frame(liveFrames[j]);
-      }
+    function frames(root) {
+      try {
+        var all = root.querySelectorAll('iframe, frame');
+        for (var i = 0; i < all.length; i++) frame(all[i]);
+      } catch (e) {}
     }
-    scanLiveFrames();
+    frames(doc);
     try {
-      // Live HTMLCollections let mutations on pages without frames return in O(1) without
-      // walking arbitrary newly-inserted DOM subtrees via querySelectorAll.
-      new win.MutationObserver(function () {
-        if (liveIframes.length === 0 && liveFrames.length === 0) return;
-        scanLiveFrames();
+      // Only added elements are looked at, not the whole document on every change.
+      new win.MutationObserver(function (records) {
+        for (var r = 0; r < records.length; r++) {
+          var added = records[r].addedNodes;
+          for (var n = 0; n < added.length; n++) {
+            var node = added[n];
+            if (node.nodeType !== 1) continue;
+            if (node.localName === 'iframe' || node.localName === 'frame') frame(node);
+            else if (node.firstElementChild) frames(node);
+          }
+        }
       }).observe(doc, { childList: true, subtree: true });
     } catch (e) {}
   }

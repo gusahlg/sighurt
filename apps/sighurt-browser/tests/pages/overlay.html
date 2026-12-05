@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>overlay</title>
+<!-- A map game's page as openfront.io builds it: a canvas that fills the window and takes no
+     pointer events (pointer-events: none, the first child of the body), and after everything
+     else an empty, transparent <div> that fills the window too and is what takes the map's
+     input: pointerdown, wheel and contextmenu on it, pointermove and pointerup on the window. A
+     tap is a pointerup less than 10 px from its pointerdown (event.x, event.y), with the same
+     pointerId. Above both, a button with a z-index, as the game's own controls are.
+
+     The state is in the address (history.replaceState), which sig saves in its session, so
+     engines.sh reads it there: "taps=..;downs=..;drag=..;wheel=..;hud=..;blur=..;on=..": taps,
+     the pointerdowns the <div> got, the distance of the last drag in px (the sum of the moves'
+     clientX steps while the pointer was down), the wheel events the <div> got, the button's
+     clicks, the blur events the window got (the game drops its pointers on one, so a blur
+     between press and release loses the click), and what the last pointerdown anywhere in the
+     window was on (its id or tag). -->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #123; }
+  #hud { position: fixed; left: 20px; top: 20px; z-index: 10; width: 120px; height: 40px; }
+  #log { position: fixed; right: 0; top: 0; z-index: 10; color: #fff; font: 12px monospace;
+         white-space: pre; pointer-events: none; }
+</style>
+<button id="hud">button</button>
+<div id="log"></div>
+<script>
+  const state = { taps: 0, downs: 0, drag: 0, wheel: 0, hud: 0, blur: 0, on: "none" };
+  const say = () => {
+    const s = Object.entries(state).map(([k, v]) => `${k}=${v}`).join(";");
+    history.replaceState(null, "", "#" + s);
+    document.getElementById("log").textContent = s.replaceAll(";", "\n");
+  };
+
+  const canvas = document.createElement("canvas");
+  for (const [k, v] of [["position", "fixed"], ["left", "0"], ["top", "0"], ["width", "100%"],
+                        ["height", "100%"], ["touchAction", "none"], ["pointerEvents", "none"]]) {
+    canvas.style[k] = v;
+  }
+  document.body.insertBefore(canvas, document.body.firstChild);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#285"; ctx.fillRect(40, 30, 200, 100);
+
+  const overlay = document.createElement("div");
+  overlay.id = "game-input-overlay";
+  for (const [k, v] of [["position", "fixed"], ["left", "0"], ["top", "0"], ["width", "100%"],
+                        ["height", "100%"], ["touchAction", "none"]]) {
+    overlay.style[k] = v;
+  }
+  document.body.appendChild(overlay);
+
+  const pointers = new Map();
+  let down_x = 0, down_y = 0, last_x = 0, dragged = 0;
+  overlay.addEventListener("pointerdown", (e) => {
+    if (e.button > 0) return;
+    pointers.set(e.pointerId, e);
+    down_x = e.clientX; down_y = e.clientY; last_x = e.clientX; dragged = 0;
+    state.downs += 1; say();
+  });
+  window.addEventListener("pointermove", (e) => {
+    if (e.button > 0 || !pointers.has(e.pointerId)) return;
+    dragged += e.clientX - last_x; last_x = e.clientX;
+  });
+  window.addEventListener("pointerup", (e) => {
+    if (e.button > 0 || !pointers.has(e.pointerId)) return;
+    pointers.clear();
+    if (Math.abs(e.x - down_x) + Math.abs(e.y - down_y) < 10) state.taps += 1;
+    else state.drag = Math.round(dragged);
+    say();
+  });
+  overlay.addEventListener("wheel", (e) => { e.preventDefault(); state.wheel += 1; say(); },
+                           { passive: false });
+  window.addEventListener("pointerdown", (e) => {
+    state.on = e.target.id || e.target.localName || "window"; say();
+  }, true);
+  document.getElementById("hud").addEventListener("click", () => { state.hud += 1; say(); });
+  window.addEventListener("blur", () => { pointers.clear(); state.blur += 1; say(); });
+  addEventListener("load", say);
+</script>

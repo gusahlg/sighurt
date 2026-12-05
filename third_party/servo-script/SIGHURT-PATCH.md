@@ -106,4 +106,45 @@ in the same due batch still fired once, and finished one-shot `setTimeout` entri
 before running the callback (removing `IsInterval::NonInterval` entries immediately and
 skipping any timer no longer present).
 
+## Characters typed with AltGr or a lock key (`dom/document/editing.rs`)
+
+`editing_action_from_keyboard_event` inserted a key's character only when the event had no
+modifier at all but Shift. Sighurt reports AltGr, Caps Lock and Num Lock to Servo, as a page's
+`getModifierState` wants them, so nothing was typed into a text field or an editable element
+with AltGr held ("@", "{", "[", "\\" and "$" on a Swedish keyboard) or while Caps Lock or Num
+Lock was on (the user's report, 5 December 2026; servoshell never meets it, because winit tells
+it neither AltGr nor the locks). The character is now inserted unless Control, Alt or the logo
+key is held. The regression check is `apps/sighurt-browser/tests/engines.sh OUT input` ("a
+character typed with AltGr held goes into an <input>").
+
+## User scripts run once, in the window's own document (`dom/userscripts.rs`)
+
+Servo 0.7 runs the embedder's user scripts whenever any `<head>` element is put in a tree, in
+the window of that element's document. A document a page makes with `DOMParser` or
+`document.implementation.createHTMLDocument` belongs to the page's window, so each such call
+(an HTML sanitizer's on every message, a router's on every navigation) ran sig's user scripts
+again in the page itself. On openfront.io they ran four times in the first seconds. The
+download script (`sighurt-engine-servo`'s `download-hook.js`) wrapped
+`URL.createObjectURL`, `HTMLElement.prototype.click` and `EventTarget.prototype.dispatchEvent`
+again each time and added another observer of the whole document, without bound, and then
+failed on its last line. The patch runs them only for a `<head>` of the window's own document;
+the scripts themselves also refuse a second run in one window (a page can still put a second
+`<head>` in its own document).
+
+Regression check: `apps/sighurt-browser/tests/engines.sh OUT input` ("a page that parses
+documents runs sig's page scripts once").
+
+## A script-made document in a srcdoc frame (`dom/document/document.rs`)
+
+`Document::fallback_base_url` took every document whose URL is `about:srcdoc` for an iframe
+srcdoc document and expected its about base URL. A document that a script in such a frame
+makes with `DOMParser` has that URL and no about base URL, so the first attribute its parser
+resolved panicked the script thread ("about:srcdoc page should always have an about base URL"),
+which is the thread of the page the frame is in when they share an origin: "Servo crashed!".
+An advertisement's frame did it on openfront.io half a minute into a game. The patch returns
+the about base URL when there is one and otherwise the document's URL, the specification's
+last step.
+
+Regression check: `apps/sighurt-browser/tests/engines.sh OUT crash` (`srcdoc-parser.html`).
+
 Changing this crate rebuilds servo-script and everything above it.

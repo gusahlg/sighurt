@@ -806,12 +806,14 @@ impl App {
     fn new(ping: calloop::ping::Ping, options: Options) -> Result<Self, String> {
         let mut terminal = Terminal::enter_stdout(OUTPUT_CAP)
             .map_err(|e| format!("cannot take the terminal: {e}"))?;
-        terminal
-            .probe(PROBE_DEADLINE)
-            .map_err(|e| format!("cannot ask the terminal what it supports: {e}"))?;
+        // Before the probe, which waits for the terminal's answer: a `sig` that crashed while
+        // it waited had no handler yet and left the terminal in the alternate screen.
         terminal
             .install_handlers()
             .map_err(|e| format!("cannot handle the terminal's signals: {e}"))?;
+        terminal
+            .probe(PROBE_DEADLINE)
+            .map_err(|e| format!("cannot ask the terminal what it supports: {e}"))?;
 
         let paths = Paths::from_env();
         let mut registry = crate::engines::build();

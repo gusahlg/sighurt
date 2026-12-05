@@ -91,7 +91,10 @@
 #           still picks the file
 #   crash   pages that killed sig through Servo stay harmless: timers due together whose
 #           callbacks a GC collected while the first ran (servo/servo#48538, the user's SIGSEGV in
-#           JS::GetNonCCWObjectGlobal), intervals under collections, callbacks from other realms
+#           JS::GetNonCCWObjectGlobal), intervals under collections, a timer cleared by one due
+#           with it (it ran once in Servo 0.7), a document parsed by a script in a srcdoc
+#           frame (it panicked the page's thread: openfront.io's advertisements), callbacks
+#           from other realms
 #           whose frames are removed or navigated (timers, animation frames, microtasks,
 #           promises, observers, listeners) and WebGL buffer churn: each page in its own sig,
 #           which must report the page's result in its title and still be running
@@ -123,6 +126,19 @@
 #           while its tab is in the background (dismissed), HTTP basic authentication (user name,
 #           then password; the password in no log), beforeunload (Escape stays, Enter leaves), and
 #           in WPE geolocation (Enter refuses, Up Enter allows, a refusal remembered)
+#   input   what a hand does that the other scenarios' still pointer and plain keys do not, in
+#           Servo and in WPE. pages/pointer.html: a drag (press, ten moves, release) moves a
+#           slider that captures the pointer (Radix UI's, as on chatgpt.com), one of mouse events
+#           on the document, one of pointer events on the window and the engine's own range
+#           input; a move with the button down says buttons 1; a click on a canvas counts the
+#           way openfront.io counts it (pointerdown on the canvas, pointerup on the window, less
+#           than 10 px between them by event.x and event.y), also when the pointer moves 3 px
+#           between press and release. pages/overlay.html: an empty, transparent element laid
+#           over a canvas that takes no pointer events (how openfront.io takes its map's input)
+#           gets the click, the drag and the wheel, and a button above it its own click.
+#           pages/typing.html: a character typed with AltGr held
+#           ("@" on a Swedish keyboard) and one typed with Caps Lock held go into an <input>, a
+#           <textarea> and editable content whose caret the page placed (as ChatGPT's box does)
 #
 # Exits with the number of failed checks.
 set -u
@@ -140,7 +156,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: engines.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo crash wasm cross settings links wpe showcase labels switch find fullscreen paste choose actions downloads hints ask)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo crash wasm cross settings links wpe showcase labels switch find fullscreen paste choose actions downloads hints ask input)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (the demo engine's tests build it with other
   # features); this link keeps the binary these runs use. It is made under the same hold of the
@@ -353,7 +369,8 @@ check "the compositor renders with the GPU" "$(answer "$([[ $SIG_SWAY_RENDERER =
 case $scenario in
 crash)
   # page:title the page reaches when its work is done
-  for item in timers-gc:"timers-gc ok" interval-gc:"interval-gc ok" \
+  for item in timers-gc:"timers-gc ok" interval-gc:"interval-gc ok" timers-cancel:"timers-cancel ok" \
+    srcdoc-parser:"srcdoc-parser ok" \
     foreign-callbacks:"foreign-callbacks ok" webgl-buffers:"webgl-buffers done"; do
     page=${item%%:*} want=${item#*:}
     step "$page in Servo"
@@ -361,8 +378,8 @@ crash)
     rm -f "$session"
     start_sig "$base/$page.html"
     case $page in
-    timers-gc | interval-gc)
-      # A title alone rewrites no session file, so these two tell the server when they are done.
+    timers-gc | interval-gc | timers-cancel | srcdoc-parser)
+      # A title alone rewrites no session file, so these tell the server when they are done.
       for _ in $(seq 360); do [[ $(served "/done/$page-ok") -ge 1 ]] && break; sleep 0.25; done
       check "$page: the page finishes in Servo" \
         "$(answer "$([[ $(served "/done/$page-ok") -ge 1 ]]; echo $?)" "$(grep -o ' GET /done/[a-z-]*' "$out/server.log" | tail -1)")"
@@ -2334,6 +2351,106 @@ CONF
   }
   ask_in servo "$base"
   ask_in wpe "$lh"
+  ;;
+
+input)
+  lh=http://localhost:$(cat "$out/port")
+  cat >> "$out/config/sighurt/config.toml" <<CONF
+[routing.wpe]
+hosts = ["localhost"]
+CONF
+  # drag X0 Y0 X1 Y1: presses at the first point (of the page), moves there in ten steps and
+  # releases at the last.
+  drag() {
+    local x0=$1 y0=$((chrome_h + $2)) x1=$3 y1=$((chrome_h + $4)) i
+    point "$x0" "$y0"; sleep 0.3
+    echo press >&3; sleep 0.15
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      point $((x0 + (x1 - x0) * i / 10)) $((y0 + (y1 - y0) * i / 10)); sleep 0.05
+    done
+    sleep 0.15; echo release >&3; sleep 0.4
+  }
+  # says TEXT: the page's address holds TEXT within 5 s.
+  says() { sess 5 "'$1' in url(1), url(1)"; }
+  input_checks() {
+    local engine=$1 b=$2
+    rm -f "$session"
+    step "$engine: pointer.html"
+    start_sig "$b/pointer.html"
+    check "$engine: pointer.html opens in $engine" "$(sess 30 "url(1).startswith('$b/pointer.html#') and seg(1)['engine']=='$engine', (seg(1)['engine'], url(1))")"
+    sleep 1
+    drag 70 40 270 40
+    check "$engine: a slider that captures the pointer follows a drag" "$(says 'A=250;')"
+    drag 70 100 270 100
+    check "$engine: a slider of mouse events on the document follows a drag" "$(says 'B=250;')"
+    drag 70 160 270 160
+    check "$engine: a slider of pointer events on the window follows a drag" "$(says 'C=250;')"
+    check "$engine: a move with the button down says so (buttons 1, a mouse, movementX a number)" "$(says 'move=1,mouse,number')"
+    check "$engine: a page that parses documents runs sig's page scripts once" "$(says 'scripts=once')"
+    drag 70 220 270 220
+    check "$engine: the engine's own range input follows a drag" \
+      "$(sess 5 "(lambda d: 200 <= d <= 300)(int(url(1).split('D=')[1].split(';')[0])), url(1)")"
+    shot "$engine-01-sliders"
+    click 120 $((chrome_h + 360))
+    check "$engine: a click on the canvas is a pointerdown, a pointerup and a click" "$(says 'E=1/1/1/0/1;')"
+    point 200 $((chrome_h + 400)); sleep 0.3
+    echo press >&3; sleep 0.1
+    point 202 $((chrome_h + 401)); sleep 0.1
+    echo release >&3; sleep 0.4
+    check "$engine: and so is one whose pointer moved 3 px between press and release" "$(says 'E=2/2/2/0/2;')"
+    shot "$engine-02-canvas"
+
+    step "$engine: overlay.html"
+    open "$b/overlay.html"
+    check "$engine: overlay.html opens" "$(sess 15 "url(1).startswith('$b/overlay.html#'), url(1)")"
+    sleep 0.5
+    click 600 $((chrome_h + 300))
+    check "$engine: a click on an empty element laid over the page goes to that element" "$(says 'on=game-input-overlay')"
+    check "$engine: and is a tap there (pointerdown on it, pointerup on the window)" "$(says 'taps=1;downs=1;')"
+    drag 500 400 700 400
+    check "$engine: a drag on it is told as moves of 200 px in all" \
+      "$(sess 5 "(lambda d: 190 <= d <= 210)(int(url(1).split('drag=')[1].split(';')[0])), url(1)")"
+    point 600 $((chrome_h + 300)); sleep 0.3
+    echo "scroll 1" >&3; sleep 0.5
+    check "$engine: the wheel over it is its wheel event" \
+      "$(sess 5 "int(url(1).split('wheel=')[1].split(';')[0]) >= 1, url(1)")"
+    click 80 $((chrome_h + 40))
+    check "$engine: a button above it still takes its click" "$(says 'hud=1;')"
+    check "$engine: and none of it took the window's focus away" "$(says ';blur=0;')"
+    shot "$engine-02-overlay"
+
+    step "$engine: typing.html"
+    open "$b/typing.html"
+    check "$engine: typing.html opens" "$(sess 15 "url(1).startswith('$b/typing.html#'), url(1)")"
+    sleep 0.5
+    click 100 $((chrome_h + 35))
+    key a
+    key -M altgr -k at -m altgr
+    key b
+    check "$engine: a character typed with AltGr held goes into an <input>" "$(says 'i=a@b;')"
+    key -M altgr -k at -m altgr
+    check "$engine: and the page saw AltGraph on it" "$(says 'key=@/')"
+    info "$engine: the last keydown: $(python3 "$probe" session "$session" "True, url(1).split('key=')[-1]" | cut -c3-)"
+    key -M capslock -k x -m capslock
+    check "$engine: a letter typed with Caps Lock held goes in too" \
+      "$(sess 5 "'i=a@b@x;' in url(1) or 'i=a@b@X;' in url(1), url(1)")"
+    click 100 $((chrome_h + 100))
+    key c
+    key -M altgr -k at -m altgr
+    check "$engine: AltGr's character goes into a <textarea>" "$(says ';t=c@;')"
+    click 100 $((chrome_h + 180))
+    key d
+    key -M altgr -k at -m altgr
+    check "$engine: AltGr's character goes into editable content at its caret" "$(says ';c=-d@;')"
+    shot "$engine-03-typing"
+
+    key -M ctrl q -m ctrl
+    wait_sig; code=$?
+    check "$engine: ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
+    rm -f "$session"
+  }
+  input_checks servo "$base"
+  input_checks wpe "$lh"
   ;;
 esac
 finish

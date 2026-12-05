@@ -1,0 +1,31 @@
+<!doctype html><title>srcdoc-parser</title>
+<body>a document parsed by a script in a srcdoc frame
+<script>
+// Regression page for a panic of Servo 0.7 that sig's servo-script patch fixes: a script in an
+// <iframe srcdoc> parses a document (DOMParser, createHTMLDocument). That document has the URL
+// about:srcdoc and no about base URL, and the first attribute its parser resolved against the
+// base URL panicked the script thread, the page's own: "Servo crashed!". An advertisement's
+// frame did this on openfront.io. The title becomes "srcdoc-parser ok", and the server is told,
+// when the frame says its documents were parsed and their links resolved.
+addEventListener("message", (e) => {
+  const ok = e.data === "parsed 3";
+  document.title = ok ? "srcdoc-parser ok" : "srcdoc-parser " + e.data;
+  // The test reads this in the server's log: sig saves no session for a title alone.
+  new Image().src = "/done/srcdoc-parser-" + (ok ? "ok" : "bad");
+});
+const frame = document.createElement("iframe");
+frame.srcdoc = `<!doctype html><body><script>
+  let parsed = 0;
+  const html = '<!doctype html><html><head><base target="_top"><link rel="stylesheet" href="s.css">' +
+    '</head><body><a href="page">a</a><img src="picture.png"><form action="send"></form></body></html>';
+  const one = new DOMParser().parseFromString(html, "text/html");
+  if (one.querySelector("a").href) parsed++;
+  const two = document.implementation.createHTMLDocument("made");
+  two.body.innerHTML = '<a href="other">b</a><img src="q.png">';
+  if (two.querySelector("a").href) parsed++;
+  const three = new DOMParser().parseFromString('<svg xmlns="http://www.w3.org/2000/svg"><a href="x"/></svg>', "image/svg+xml");
+  if (three.documentElement) parsed++;
+  parent.postMessage("parsed " + parsed, "*");
+<\/script></body>`;
+document.body.appendChild(frame);
+</script>

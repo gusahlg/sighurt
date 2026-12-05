@@ -1,0 +1,35 @@
+<!doctype html><title>timers-cancel</title>
+<body>timers cancelled by timers due with them
+<script>
+// Regression page for a defect of Servo 0.7's timers that sig's servo-script patch fixes: the
+// timers due at one time are taken out of the list together and then run one by one, so a
+// timer that an earlier one of the same batch cleared still ran once. Each round sets timers
+// due together: the first clears a timeout and an interval set after it, and one clears itself
+// from inside (which changes nothing). The cleared ones must never run, the others exactly once.
+// The title becomes "timers-cancel ok", and the server is told, when every round held.
+const ROUNDS = 20;
+let round = 0, wrong = [];
+function start() {
+  round++;
+  let cleared = 0, interval = 0, kept = 0, self = 0;
+  let b, d, c;
+  setTimeout(function () { clearTimeout(b); clearInterval(d); }, 0);
+  b = setTimeout(function () { cleared++; }, 0);
+  d = setInterval(function () { interval++; }, 0);
+  c = setTimeout(function () { clearTimeout(c); self++; }, 0);
+  setTimeout(function () { kept++; }, 0);
+  setTimeout(function () {
+    if (cleared || interval || kept !== 1 || self !== 1) {
+      wrong.push(`round ${round}: cleared ${cleared}, interval ${interval}, kept ${kept}, self ${self}`);
+    }
+    if (round < ROUNDS) start();
+    else {
+      const ok = wrong.length === 0;
+      document.title = ok ? "timers-cancel ok" : "timers-cancel " + wrong[0];
+      // The test reads this in the server's log: sig saves no session for a title alone.
+      new Image().src = "/done/timers-cancel-" + (ok ? "ok" : "bad");
+    }
+  }, 30);
+}
+start();
+</script>

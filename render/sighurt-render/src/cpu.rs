@@ -516,6 +516,16 @@ fn fill_rect(pixmap: &mut PixmapMut<'_>, rect: Rect, color: Rgba, mask: Option<&
     pixmap.fill_rect(rect, &paint(color), Transform::identity(), mask);
 }
 
+/// Whether `rect` lies fully inside `pixmap`. The band fast paths rasterize the corner arcs into
+/// a row sub-pixmap, which chops them at the band's edges: only for a rectangle inside the
+/// surface is that the same as rasterizing the whole path.
+fn inside(pixmap: &PixmapMut<'_>, rect: Rect) -> bool {
+    rect.left() >= 0.0
+        && rect.top() >= 0.0
+        && rect.right() <= pixmap.width() as f32
+        && rect.bottom() <= pixmap.height() as f32
+}
+
 /// Fills a rounded rectangle path restricted to the horizontal row band `band_top..band_bottom`
 /// of `pixmap` without allocating, by constructing a sub-`PixmapMut` over those rows.
 fn fill_rounded_band(
@@ -590,7 +600,7 @@ fn fill_bordered_opaque(
     let bot_cut = (outer.bottom() - clamped_outer_r)
         .min(inner.bottom() - clamped_inner_r)
         .floor() as i32;
-    if top_cut >= bot_cut {
+    if top_cut >= bot_cut || !inside(pixmap, outer) {
         fill_rounded(pixmap, outer, outer_radius, border, None);
         fill_rounded(pixmap, inner, inner_radius, fill, None);
         return;
@@ -636,7 +646,11 @@ fn fill_rounded(
     if mask.is_none() && color.a == 255 {
         let top_cut = (rect.top() + clamped).ceil() as i32;
         let bot_cut = (rect.bottom() - clamped).floor() as i32;
-        if top_cut < bot_cut && rect.left().fract() == 0.0 && rect.right().fract() == 0.0 {
+        if top_cut < bot_cut
+            && rect.left().fract() == 0.0
+            && rect.right().fract() == 0.0
+            && inside(pixmap, rect)
+        {
             if let Some(path) = rounded_rect(rect, clamped) {
                 let ot = rect.top().floor() as i32;
                 let ob = rect.bottom().ceil() as i32;
@@ -726,6 +740,48 @@ mod tests {
                 let exact = ((u16::from(a) * u16::from(b) + 127) / 255) as u8;
                 assert_eq!(mul(a, b), exact, "mismatch for ({a}, {b})");
             }
+        }
+    }
+
+    /// The general path: the whole rounded path in one fill.
+    fn general_fill(pixmap: &mut PixmapMut<'_>, rect: Rect, radius: f32, color: Rgba) {
+        let path = rounded_rect(rect, radius).unwrap();
+        pixmap.fill_path(
+            &path,
+            &paint(color),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+
+    /// A rounded rectangle that is partly outside the surface paints what the general path
+    /// paints; the band fast paths are for rectangles inside.
+    #[test]
+    fn rounded_fast_path_matches_general_path_at_the_surface_edge() {
+        let color = bgra(Rgba::rgb(0x3060c0));
+        let border = bgra(Rgba::rgb(0xc03030));
+        for (x, y, w, h) in [
+            (10.0, 64.0, 40.0, 38.0),
+            (-6.0, 20.0, 40.0, 38.0),
+            (130.0, 20.0, 40.0, 38.0),
+            (10.0, -9.0, 40.0, 38.0),
+            (10.0, 20.0, 40.0, 38.0),
+        ] {
+            let rect = Rect::from_xywh(x, y, w, h).unwrap();
+            let mut fast = Pixmap::new(160, 100).unwrap();
+            let mut slow = Pixmap::new(160, 100).unwrap();
+            fill_rounded(&mut fast.as_mut(), rect, 9.375, color, None);
+            general_fill(&mut slow.as_mut(), rect, 9.375, color);
+            assert_eq!(fast.data(), slow.data(), "fill at {x},{y}");
+
+            let inner = Rect::from_xywh(x + 2.0, y + 2.0, w - 4.0, h - 4.0).unwrap();
+            let mut fast = Pixmap::new(160, 100).unwrap();
+            let mut slow = Pixmap::new(160, 100).unwrap();
+            fill_bordered_opaque(&mut fast.as_mut(), rect, 9.375, inner, 7.375, border, color);
+            general_fill(&mut slow.as_mut(), rect, 9.375, border);
+            general_fill(&mut slow.as_mut(), inner, 7.375, color);
+            assert_eq!(fast.data(), slow.data(), "bordered at {x},{y}");
         }
     }
 

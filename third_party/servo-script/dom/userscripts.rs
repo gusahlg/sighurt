@@ -4,6 +4,7 @@
 
 use script_bindings::root::DomRoot;
 
+use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::html::htmlheadelement::HTMLHeadElement;
 use crate::dom::node::NodeTraits;
 use crate::dom::window::Window;
@@ -11,6 +12,15 @@ use crate::realms::enter_auto_realm;
 
 pub(crate) fn load_script(head: &HTMLHeadElement) {
     let doc = head.owner_document();
+    // SIGHURT-PATCH: upstream runs the user scripts whenever any `<head>` element is put in
+    // a tree, in the window of that element's document. A document a page makes with
+    // `DOMParser` or `createHTMLDocument` has the page's window, so every such call (a
+    // sanitizer's, a router's) ran the user scripts again in the page: sig's download script
+    // wrapped the page's functions once more each time, without bound. They are for the
+    // window's own document, at its start.
+    if !std::ptr::eq(&*doc.window().Document(), &*doc) {
+        return;
+    }
     let userscripts = doc.window().userscripts().to_owned();
     if userscripts.is_empty() {
         return;

@@ -299,6 +299,21 @@ fn parse_float(s: &str) -> Option<f64> {
     if bytes[0] == b'.' || *bytes.last()? == b'.' {
         return None;
     }
+    // A digit is required on both sides of a `.`, and an integer part of more than one digit
+    // does not start with `0`; Rust's parser accepts `1.e5`, `-.5` and `01.5`, TOML does not.
+    let unsigned = s.strip_prefix(['-', '+']).unwrap_or(s);
+    let int_end = unsigned
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(unsigned.len());
+    if int_end == 0 || (int_end > 1 && unsigned.starts_with('0')) {
+        return None;
+    }
+    if let Some(at) = unsigned.find('.') {
+        let after = &unsigned.as_bytes()[at + 1..];
+        if !after.first().is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+    }
     let v: f64 = s.parse().ok()?;
     v.is_finite().then_some(v)
 }
@@ -663,6 +678,26 @@ mod tests {
     fn a_session_survives_being_saved() {
         let session = session();
         assert_eq!(Session::parse(&session.to_text()), Ok(session));
+    }
+
+    #[test]
+    fn a_zoom_that_is_not_a_toml_float_is_refused_as_the_toml_parser_does() {
+        let text = session().to_text();
+        assert!(text.contains("zoom = 1.25"), "{text}");
+        for bad in ["1.e5", "-.5", "01.5"] {
+            let damaged = text.replacen("zoom = 1.25", &format!("zoom = {bad}"), 1);
+            assert!(Session::parse(&damaged).is_err(), "{bad}");
+        }
+        for (good, value) in [
+            ("1.0", 1.0),
+            ("0.5", 0.5),
+            ("-1.5", -1.5),
+            ("1e3", 1000.0),
+            ("1.5e-3", 0.0015),
+        ] {
+            let ok = text.replacen("zoom = 1.25", &format!("zoom = {good}"), 1);
+            assert_eq!(Session::parse(&ok).unwrap().tabs[0].zoom, value, "{good}");
+        }
     }
 
     #[test]

@@ -36,7 +36,7 @@
 //! frame is painted (the host grants a frame permit).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, TryLockError};
 
 use sighurt_api::geometry::BufferSize;
 pub use sighurt_api::present::Frame;
@@ -144,6 +144,9 @@ unsafe impl Send for BandJob {}
 struct PoolState {
     jobs: VecDeque<BandJob>,
     in_flight: usize,
+    /// The payload of the first panic of a worker's band in the current dispatch; the caller
+    /// raises it again once every job has finished, as `std::thread::scope` would.
+    panicked: Option<Box<dyn std::any::Any + Send>>,
 }
 
 /// Persistent reusable worker pool for parallel band painting (avoids per-frame OS thread
@@ -165,6 +168,7 @@ impl BandPool {
                 Mutex::new(PoolState {
                     jobs: VecDeque::with_capacity(MAX_BANDS as usize),
                     in_flight: 0,
+                    panicked: None,
                 }),
                 Condvar::new(),
                 Condvar::new(),
@@ -183,10 +187,14 @@ impl BandPool {
                             }
                             guard.jobs.pop_front().expect("checked non-empty")
                         };
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                            (job.run)(job.rows_ptr, job.rows_len, job.top, job.work_ptr);
-                        }));
+                        let result =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                                (job.run)(job.rows_ptr, job.rows_len, job.top, job.work_ptr);
+                            }));
                         let mut guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Err(payload) = result {
+                            guard.panicked.get_or_insert(payload);
+                        }
                         guard.in_flight -= 1;
                         if guard.in_flight == 0 {
                             shared.2.notify_one();
@@ -205,7 +213,8 @@ impl BandPool {
     }
 
     /// Runs `work` across `chunks` (disjoint row slices paired with their top row) in parallel,
-    /// painting band 0 on the calling thread while workers paint the rest.
+    /// painting band 0 on the calling thread while workers paint the rest. A panic in any band
+    /// is raised again here, once every job has finished.
     fn execute<'a>(&self, chunks: &mut [(&mut [u8], u32)], work: &Work<'a>) {
         if self.workers == 0 || chunks.len() <= 1 {
             for (rows, top) in chunks {
@@ -213,11 +222,16 @@ impl BandPool {
             }
             return;
         }
-        let Ok(_dispatch_guard) = self.dispatch.try_lock() else {
-            for (rows, top) in chunks {
-                paint_band(rows, *top, work);
+        // A band that panicked poisons this lock as the caller unwinds; the lock guards no data.
+        let _dispatch_guard = match self.dispatch.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                for (rows, top) in chunks {
+                    paint_band(rows, *top, work);
+                }
+                return;
             }
-            return;
         };
 
         unsafe fn run_band(ptr: *mut u8, len: usize, top: u32, work_ptr: *const ()) {
@@ -251,6 +265,7 @@ impl BandPool {
         {
             let mut guard = self.state.0.lock().unwrap_or_else(PoisonError::into_inner);
             guard.in_flight = rest.len();
+            guard.panicked = None;
             for (rows, top) in rest.iter_mut() {
                 guard.jobs.push_back(BandJob {
                     rows_ptr: rows.as_mut_ptr(),
@@ -262,8 +277,24 @@ impl BandPool {
             }
             self.state.1.notify_all();
         }
-        paint_band(first.0, first.1, work);
-        // `_wait` drops here, blocking until every worker finishes before returning or unwinding.
+        let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            paint_band(first.0, first.1, work);
+        }));
+        // Wait until every worker is done with the buffer before returning or unwinding.
+        drop(_wait);
+        let worker = self
+            .state
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .panicked
+            .take();
+        if let Err(payload) = own {
+            std::panic::resume_unwind(payload);
+        }
+        if let Some(payload) = worker {
+            std::panic::resume_unwind(payload);
+        }
     }
 }
 
@@ -301,6 +332,8 @@ fn paint_in_bands(frame: Frame<'_>, scene: &Scene<'_>, count: u32) -> Result<(),
             .unwrap_or_default(),
         overlay: select(scene.overlay, scene.overlay_scale, page, budget),
         width,
+        #[cfg(test)]
+        panic_at: None,
     };
     let clamped = count.clamp(1, height);
     if clamped == 1 {
@@ -343,6 +376,8 @@ pub fn paint_regions(
             .unwrap_or_default(),
         overlay: select(scene.overlay, scene.overlay_scale, page, budget),
         width,
+        #[cfg(test)]
+        panic_at: None,
     };
     let mut scratch = Vec::new();
     for rect in rects {
@@ -415,6 +450,9 @@ struct Work<'a> {
     overlay: Selection,
     /// The buffer's width in pixels.
     width: u32,
+    /// Tests: the band, by its top row, whose job panics.
+    #[cfg(test)]
+    panic_at: Option<u32>,
 }
 
 /// The ops of a list that a frame paints, decided once for the whole frame.
@@ -465,6 +503,10 @@ fn select(ops: &[DrawOp], scale: (f32, f32), page: Bounds, mut budget: f64) -> S
 
 /// Paints `work` into `rows`, the buffer's rows from `top` down.
 fn paint_band(rows: &mut [u8], top: u32, work: &Work<'_>) {
+    #[cfg(test)]
+    if work.panic_at == Some(top) {
+        panic!("test: band {top} panics");
+    }
     let width = work.width;
     let height = (rows.len() / (4 * width as usize)) as u32;
     paint_into(rows, (width, height), (0, top as i32), work);
@@ -1109,6 +1151,56 @@ mod tests {
         eprintln!("{} pixels differ, by at most {most}", differ.len());
         assert!(differ.len() < 1000, "{} pixels differ", differ.len());
         assert!(most <= 40, "a pixel differs by {most}");
+    }
+
+    /// A band that panics, the caller's own or a worker's, panics the paint call once every job
+    /// has finished, and the next paint still uses the pool and paints right.
+    #[test]
+    fn a_panicking_band_panics_the_caller_and_the_pool_survives() {
+        let (width, height) = (256u32, 256u32);
+        let list = DisplayList {
+            size: (width, height),
+            ops: vec![
+                DrawOp::Clear { color: 0x203040ff },
+                rect(10.0, 10.0, 200.0, 200.0, 0xff8000ff),
+            ],
+            images: Vec::new(),
+            pixmaps: Vec::new(),
+        };
+        let scene = Scene {
+            list: Some(&list),
+            list_scale: (1.0, 1.0),
+            overlay: &[],
+            overlay_scale: (1.0, 1.0),
+        };
+        let page = [0.0, 0.0, width as f32, height as f32];
+        let run = |panic_at| {
+            let mut pixels = vec![0u8; (4 * width * height) as usize];
+            let mut chunks: Vec<(&mut [u8], u32)> = pixels
+                .chunks_mut(4 * width as usize * 64)
+                .zip((0u32..).step_by(64))
+                .collect();
+            let work = Work {
+                scene: &scene,
+                list: select(&list.ops, (1.0, 1.0), page, 1e9),
+                overlay: Selection::default(),
+                width,
+                panic_at,
+            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                BandPool::global().execute(&mut chunks, &work);
+            }));
+            (result.is_err(), pixels)
+        };
+        let (_, whole) = run(None);
+        assert_eq!(pixel(&whole, width, 50, 50), [0, 128, 255, 255]);
+        for top in [0, 64, 192] {
+            let (panicked, _) = run(Some(top));
+            assert!(panicked, "a panic in the band at {top} reaches the caller");
+            let (panicked, pixels) = run(None);
+            assert!(!panicked);
+            assert_eq!(pixels, whole, "after a panic at {top}");
+        }
     }
 
     /// Paints `scene` into a `width` × `height` buffer in `count` bands and returns it.

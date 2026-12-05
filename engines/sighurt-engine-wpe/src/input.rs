@@ -122,12 +122,17 @@ impl Input {
                     }
                     ButtonState::Released => (ffi::WPE_EVENT_POINTER_UP, 0),
                 };
-                // WebKit reads the buttons held before this event changed them.
-                let mods = modifier_bits(modifiers) | self.buttons();
+                // WebKit takes `MouseEvent.buttons` from these bits, so they are the buttons held
+                // once this event has happened, as WebKit's own Wayland seat sends them. With the
+                // released button still in them, WebKit took every release for a chorded one (a
+                // button let go while another is held) and sent `pointermove` in place of
+                // `pointerup`: no `pointerup` ever, and after a page's first press no
+                // `pointerdown` either (`PointerCaptureController::pointerEventForMouseEvent`).
                 match state {
                     ButtonState::Pressed => self.held |= bit,
                     ButtonState::Released => self.held &= !bit,
                 }
+                let mods = modifier_bits(modifiers) | self.buttons();
                 unsafe {
                     ffi::wpe_event_pointer_button_new(
                         kind, view, mouse, time, mods, button, x, y, count,

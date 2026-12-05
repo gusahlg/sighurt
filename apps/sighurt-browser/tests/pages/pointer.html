@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>pointer</title>
+<!-- What a pointer can do to a page, as sites do it, each at a fixed place (CSS pixels):
+
+       A  (20,20)   400x40  a slider that captures the pointer (setPointerCapture on pointerdown,
+                            moves only while hasPointerCapture: Radix UI's sliders, ChatGPT's)
+       B  (20,80)   400x40  a slider of mouse events (mousedown on it, mousemove and mouseup on
+                            the document)
+       C  (20,140)  400x40  a slider of pointer events with no capture (pointerdown on it,
+                            pointermove and pointerup on the window)
+       D  (20,200)  400x40  <input type=range>, the engine's own slider
+       E  (20,260)  400x200 a canvas that takes a click the way openfront.io does: pointerdown on
+                            the canvas, pointerup on the window, and a click only if the pointer
+                            moved less than 10 px between them (measured with event.x and event.y)
+
+     The state is in the address (history.replaceState), which sig saves in its session, so
+     engines.sh reads it there: "A=..;B=..;C=..;D=..;E=..;move=..". A, B, C, D are the sliders'
+     values (0 to 400, the x within the track); E is "clicks/downs/ups/cancels/domclicks"; move
+     is what the last pointermove while a button was down said: its buttons, its pointerType,
+     and the type of its movementX. A last field, "scripts=once" or "scripts=again", says
+     whether the functions a browser's own page script wraps (sig's download script in Servo:
+     HTMLElement.prototype.click, EventTarget.prototype.dispatchEvent, URL.createObjectURL)
+     were wrapped again after the page parsed five documents with DOMParser and made five with
+     createHTMLDocument: Servo 0.7 ran the user scripts again for each. -->
+<style>
+  body { margin: 0; font: 12px monospace; background: #fdfdf8; }
+  .track { position: absolute; left: 20px; width: 400px; height: 40px; background: #cde;
+           touch-action: none; user-select: none; }
+  .thumb { position: absolute; top: 0; width: 6px; height: 40px; background: #c33;
+           pointer-events: none; }
+  #a { top: 20px; } #b { top: 80px; } #c { top: 140px; }
+  #d { position: absolute; left: 20px; top: 200px; width: 400px; height: 40px; margin: 0; }
+  #e { position: absolute; left: 20px; top: 260px; background: #dec; touch-action: none; }
+  #log { position: absolute; left: 440px; top: 20px; white-space: pre; }
+</style>
+<div class="track" id="a"><div class="thumb"></div></div>
+<div class="track" id="b"><div class="thumb"></div></div>
+<div class="track" id="c"><div class="thumb"></div></div>
+<input type="range" id="d" min="0" max="400" value="0">
+<canvas id="e" width="400" height="200"></canvas>
+<div id="log"></div>
+<script>
+  const state = { A: 0, B: 0, C: 0, D: 0, clicks: 0, downs: 0, ups: 0, cancels: 0, dom: 0,
+                  move: "none", scripts: "wait" };
+  const $ = (id) => document.getElementById(id);
+  const say = () => {
+    const s = `A=${state.A};B=${state.B};C=${state.C};D=${state.D};` +
+      `E=${state.clicks}/${state.downs}/${state.ups}/${state.cancels}/${state.dom};move=${state.move}` +
+      `;scripts=${state.scripts}`;
+    history.replaceState(null, "", "#" + s);
+    $("log").textContent = s.replaceAll(";", "\n");
+  };
+  const within = (el, x) => Math.max(0, Math.min(400, Math.round(x - el.getBoundingClientRect().left)));
+  const set = (name, el, x) => {
+    state[name] = within(el, x);
+    el.firstElementChild.style.left = state[name] + "px";
+    say();
+  };
+  const moved = (e) => {
+    if (e.buttons) {
+      state.move = `${e.buttons},${e.pointerType || "mouse"},${typeof e.movementX}`;
+    }
+  };
+
+  // A: pointer capture.
+  const a = $("a");
+  a.addEventListener("pointerdown", (e) => { a.setPointerCapture(e.pointerId); set("A", a, e.clientX); });
+  a.addEventListener("pointermove", (e) => {
+    moved(e);
+    if (a.hasPointerCapture(e.pointerId)) set("A", a, e.clientX);
+  });
+  a.addEventListener("pointerup", (e) => a.releasePointerCapture(e.pointerId));
+
+  // B: mouse events on the document.
+  const b = $("b");
+  let b_down = false;
+  b.addEventListener("mousedown", (e) => { b_down = true; set("B", b, e.clientX); e.preventDefault(); });
+  document.addEventListener("mousemove", (e) => { if (b_down) set("B", b, e.clientX); });
+  document.addEventListener("mouseup", () => { b_down = false; });
+
+  // C: pointer events on the window, no capture.
+  const c = $("c");
+  let c_down = false;
+  c.addEventListener("pointerdown", (e) => { c_down = true; set("C", c, e.clientX); });
+  window.addEventListener("pointermove", (e) => { if (c_down) set("C", c, e.clientX); });
+  window.addEventListener("pointerup", () => { c_down = false; });
+
+  // D: the engine's own slider.
+  $("d").addEventListener("input", (e) => { state.D = Number(e.target.value); say(); });
+
+  // E: openfront.io's click.
+  const canvas = $("e");
+  const ctx = canvas.getContext("2d");
+  let down_x = 0, down_y = 0, is_down = false;
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.button > 0) return;
+    is_down = true;
+    down_x = e.clientX; down_y = e.clientY;
+    state.downs += 1; say();
+  });
+  window.addEventListener("pointerup", (e) => {
+    if (e.button > 0 || !is_down) return;
+    is_down = false;
+    state.ups += 1;
+    const dist = Math.abs(e.x - down_x) + Math.abs(e.y - down_y);
+    if (dist < 10) {
+      state.clicks += 1;
+      ctx.fillStyle = "#c33";
+      ctx.fillRect(e.offsetX - 3, e.offsetY - 3, 6, 6);
+    }
+    say();
+  });
+  window.addEventListener("pointercancel", () => { state.cancels += 1; is_down = false; say(); });
+  canvas.addEventListener("click", () => { state.dom += 1; say(); });
+  addEventListener("load", say);
+
+  // The wrapped functions before and after the page makes documents of its own.
+  const wrapped = () => [HTMLElement.prototype.click, EventTarget.prototype.dispatchEvent,
+                         URL.createObjectURL];
+  const before = wrapped();
+  for (let i = 0; i < 5; i++) {
+    new DOMParser().parseFromString(
+      "<!doctype html><html><head><title>t</title></head><body><p>p</p></body></html>", "text/html");
+    document.implementation.createHTMLDocument("made");
+  }
+  setTimeout(() => {
+    state.scripts = wrapped().every((f, i) => f === before[i]) ? "once" : "again";
+    say();
+  }, 500);
+</script>

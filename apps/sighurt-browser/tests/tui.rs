@@ -454,6 +454,11 @@ impl Terminal {
                         Duration::from_millis(1),
                     );
                 }
+                // EIO: no process has the terminal any more, so nobody takes the rest. A `sig`
+                // that asked and was killed before the answer came (the crash tests kill it at
+                // once; macOS revokes the terminal when its session's leader ends) is not a
+                // failure of the answer: the caller's own wait says what it expected.
+                Err(Errno::IO) => return,
                 Err(error) => panic!("writing to the pty: {error}"),
             }
         }

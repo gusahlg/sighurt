@@ -49,6 +49,16 @@
 #   apps/sighurt-browser/tests/sites.sh --no-build OUT         with what is in target/
 #   apps/sighurt-browser/tests/sites.sh OUT wpe                only WPE WebKit
 #
+# With SITES=FILE the sites are FILE's lines (an address a line, without https://), with
+# SITES_SIG=/path/to/sig and --no-build that sig runs (a release build, say), and with
+# SITES_SHOTS=1 every site is looked at three times before the scroll step: untouched 4 s after
+# it committed (gfx-N-SITE-1still.png), after the pointer crossed the page (-2moved.png) and
+# after a page down and back to the top (-3scrolled.png). gfx.tsv has, for each, the part of the
+# page area that is nearly black, and how much of it differs between the untouched picture and
+# each of the others: a page that paints only once it is touched shows as a dark first picture
+# and a large difference. The pictures are for eyes; nothing of them is a check.
+# SITES_NO_DUMP=1 leaves the --dump pass out.
+#
 # Exits with the number of failed checks.
 set -u
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -56,7 +66,8 @@ cd "$repo"
 tdir=$(realpath -m "${CARGO_TARGET_DIR:-target}")
 
 # The sites, an address a line (https:// is put in front).
-mapfile -t sites <<'SITES'
+[[ -n ${SITES:-} ]] && mapfile -t sites < <(grep -v '^ *#' "$SITES" | grep .)
+[[ -n ${SITES:-} ]] || mapfile -t sites <<'SITES'
 bbc.com
 theguardian.com
 nytimes.com
@@ -124,7 +135,7 @@ if [[ ${1:-} != --inside ]]; then
   mkdir -p "$out"
   # Other builds replace target/debug/sig; this link keeps the binary these runs use. It is made
   # under the same hold of the machine's lock as the build.
-  link="ln -f $(printf '%q' "$tdir/debug/sig") $(printf '%q' "$tdir/debug/sig-sites-e2e")"
+  link="ln -f $(printf '%q' "${SITES_SIG:-$tdir/debug/sig}") $(printf '%q' "$tdir/debug/sig-sites-e2e")"
   if [[ $build == 1 ]]; then
     SIG_WHAT="servo build: sig (default features) for sites.sh" tools/heavy bash -c \
       "cargo build -p sighurt-browser --bins --example virtual-pointer && $link" || exit 1
@@ -228,7 +239,7 @@ open() { key -M ctrl l -m ctrl; key "$1"; key -k Return; }
 
 sig_pid=
 start_sig() {
-  SIG_E2E_MARK=$mark "$sig" --diagnostics "$out/diag.json" "$@" >> "$out/sig.log" 2>&1 &
+  SIG_NO_RESTART=1 SIG_E2E_MARK=$mark "$sig" --diagnostics "$out/diag.json" "$@" >> "$out/sig.log" 2>&1 &
   sig_pid=$!
   sleep 2
 }
@@ -302,6 +313,7 @@ open_site() {
 
 results=$out/results.tsv
 printf 'site\tengine\tload_ms_or_timeout\tcommitted_url\tlink\tback_ok\talive\trss_kb\tfds\tthreads\twpe_processes\tview_state\tverdict\n' > "$results"
+[[ ${SITES_SHOTS:-0} == 1 ]] && printf 'site\tengine\tdark_still\tdark_moved\tdark_scrolled\tdiffer_moved\tdiffer_scrolled\n' > "$out/gfx.tsv"
 crashes=0 hangs=0 engine_failed=0 nth=0
 
 # restart: a fresh sig on its home page (after a crash or a hang); the old session is dropped so
@@ -310,6 +322,60 @@ restart() {
   kill_leaked
   rm -f "$session"
   start_sig
+}
+# gfx_shots NAME: three pictures of the page (untouched, after the pointer crossed it, after a
+# page down and back to the top) and their row in gfx.tsv (see SITES_SHOTS above).
+gfx_shots() {
+  local base=$out/gfx-$nth-$1
+  sleep 1
+  grim -t ppm "$base-1still.ppm"
+  point 200 $((chrome_h + 200)); sleep 0.2
+  point 640 $((chrome_h + 360)); sleep 0.2
+  point 900 $((chrome_h + 500)); sleep 1
+  grim -t ppm "$base-2moved.ppm"
+  key -M alt d -m alt; sleep 0.8
+  key -M alt k -m alt; sleep 1.2
+  grim -t ppm "$base-3scrolled.ppm"
+  python3 -I - "$1" "$engine" "$chrome_h" "$base" >> "$out/gfx.tsv" <<'PY'
+import sys
+site, engine, top, base = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+def read(path):
+    data = open(path, "rb").read()
+    fields, at = [], 0
+    while len(fields) < 4:
+        while data[at:at + 1].isspace(): at += 1
+        start = at
+        while not data[at:at + 1].isspace(): at += 1
+        fields.append(data[start:at])
+    w, h = int(fields[1]), int(fields[2])
+    return w, h, data[at + 1:]
+shots = [read(f"{base}-{n}.ppm") for n in ("1still", "2moved", "3scrolled")]
+w, h, _ = shots[0]
+scale = h / 800
+y0 = int(top * scale)
+def dark(px):
+    n = total = 0
+    for y in range(y0, h, 4):
+        row = px[y * w * 3:(y + 1) * w * 3]
+        for x in range(0, w * 3, 12):
+            total += 1
+            n += max(row[x:x + 3]) < 24
+    return n / total
+def differs(a, b):
+    n = total = 0
+    for y in range(y0, h, 4):
+        ra, rb = a[y * w * 3:(y + 1) * w * 3], b[y * w * 3:(y + 1) * w * 3]
+        for x in range(0, w * 3, 12):
+            total += 1
+            n += any(abs(ra[x + i] - rb[x + i]) > 40 for i in range(3))
+    return n / total
+d = [dark(px) for _, _, px in shots]
+print(site, engine, *(f"{v:.3f}" for v in d),
+      f"{differs(shots[0][2], shots[1][2]):.3f}", f"{differs(shots[0][2], shots[2][2]):.3f}", sep="\t")
+PY
+  for n in 1still 2moved 3scrolled; do
+    python3 "$probe" png "$base-$n.ppm" "$base-$n.png" && rm -f "$base-$n.ppm"
+  done
 }
 # gui_site SITE: the steps above for one site; appends its row to results.tsv.
 gui_site() {
@@ -324,6 +390,7 @@ gui_site() {
     load=$(($(ms) - t0))
     sleep 3
     if alive; then
+      [[ ${SITES_SHOTS:-0} == 1 ]] && gfx_shots "${site//[^A-Za-z0-9.-]/_}"
       # 2. scroll
       for _ in 1 2 3; do key -M alt d -m alt; sleep 0.5; done
       key -M alt j -m alt; sleep 0.7
@@ -424,7 +491,9 @@ kill_leaked
 dump=$out/dump.tsv
 printf 'site\tengine\texit\tbytes\tseconds\tverdict\n' > "$dump"
 dump_crashes=0 dump_hangs=0 dn=0
-for site in "${sites[@]}"; do
+# SITES_NO_DUMP=1: the window pass only.
+[[ ${SITES_NO_DUMP:-0} == 1 ]] && dump_sites=() || dump_sites=("${sites[@]}")
+for site in ${dump_sites[@]+"${dump_sites[@]}"}; do
   dn=$((dn + 1))
   t0=$(ms)
   SIG_E2E_MARK=$mark env -u SIG_DIAG timeout -k 5 60 "$sig" --dump "https://$site" --engine "$engine" --timeout 50 \

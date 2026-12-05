@@ -1207,12 +1207,19 @@ impl Document {
     pub(crate) fn fallback_base_url(&self) -> ServoUrl {
         let document_url = self.url();
         // Step 1: If document is an iframe srcdoc document:
-        if document_url.as_str() == "about:srcdoc" {
+        //
+        // SIGHURT-PATCH: upstream takes every document whose URL is `about:srcdoc` for an
+        // iframe srcdoc document and expects its about base URL. A document a script in such
+        // a frame makes (`DOMParser`, `createHTMLDocument`) has that URL too and no about
+        // base URL: the first attribute its parser resolved panicked the script thread, and
+        // with it the page the frame is in (an advertisement's frame took openfront.io down).
+        // Such a document is no iframe srcdoc document: its fallback is step 3's.
+        if document_url.as_str() == "about:srcdoc" &&
+            let Some(about_base_url) = self.about_base_url()
+        {
             // Step 1.1: Assert: document's about base URL is non-null.
             // Step 1.2: Return document's about base URL.
-            return self
-                .about_base_url()
-                .expect("about:srcdoc page should always have an about base URL");
+            return about_base_url;
         }
 
         // Step 2: If document's URL matches about:blank and document's about base URL is

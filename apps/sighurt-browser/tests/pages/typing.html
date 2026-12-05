@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>typing</title>
+<!-- Three places to type into, each at a fixed place (CSS pixels): an <input> at (20,20), a
+     <textarea> at (20,70) and a contenteditable <div> at (20,150), each 400 px wide. The <div>
+     holds a paragraph with "-" and puts the caret at its end when it is clicked, as an editor
+     written in script (ProseMirror: ChatGPT's box) places its own caret: Servo 0.7 types into
+     editable content only where the selection is. What they hold is in the address (history.replaceState), which sig saves in its session, so engines.sh
+     reads it there: "i=<input>;t=<textarea>;c=<div>;key=<key>/<code>/<modifiers>", the
+     modifiers of the last keydown of a key that types (G AltGraph, L CapsLock, N NumLock,
+     C Control, A Alt, S Shift, M Meta). -->
+<style>
+  body { margin: 0; font: 14px monospace; background: #fdfdf8; }
+  #i, #t, #c { position: absolute; left: 20px; width: 400px; margin: 0; padding: 2px;
+               box-sizing: border-box; font: inherit; border: 1px solid #446; }
+  #i { top: 20px; height: 30px; }
+  #t { top: 70px; height: 60px; }
+  #c { top: 150px; height: 60px; }
+  #c p { margin: 0; }
+</style>
+<input id="i">
+<textarea id="t"></textarea>
+<div id="c" contenteditable="true"><p>-</p></div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let key = "none";
+  const say = () => {
+    const s = `i=${$("i").value};t=${$("t").value};c=${$("c").textContent};key=${key}`;
+    history.replaceState(null, "", "#" + s);
+  };
+  addEventListener("keydown", (e) => {
+    if (e.key.length > 2) return;
+    const mods = [["AltGraph", "G"], ["CapsLock", "L"], ["NumLock", "N"], ["Control", "C"],
+                  ["Alt", "A"], ["Shift", "S"], ["Meta", "M"]]
+      .filter(([name]) => e.getModifierState(name)).map(([, letter]) => letter).join("");
+    key = `${e.key}/${e.code}/${mods}`;
+    say();
+  });
+  $("c").addEventListener("mouseup", () => {
+    $("c").focus();
+    const text = $("c").querySelector("p").firstChild;
+    getSelection().collapse(text, text.length);
+  });
+  for (const id of ["i", "t", "c"]) $(id).addEventListener("input", say);
+  // A change no input event told of (the keydown before it has said the old text).
+  addEventListener("keyup", say);
+  addEventListener("load", say);
+</script>

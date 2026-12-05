@@ -439,6 +439,12 @@ impl<T: ServoTarget> ServoRuntime<T> {
             download::hook_script().to_owned(),
             None,
         )));
+        // What Servo 0.7 lacks that pages count on (a move's `movementX` and `movementY`, a
+        // range input that follows the pointer): `compat.js` says what and why.
+        user_content.add_script(Rc::new(servo::UserScript::new(
+            include_str!("compat.js").to_owned(),
+            None,
+        )));
         let (cookie_jar, cookie_requests) = ServoCookieJar::new(waker.clone());
         Self {
             servo: Some(servo),
