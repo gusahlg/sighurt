@@ -3085,12 +3085,24 @@ mod paste_tests {
         }
     }
 
-    /// A fake `wl-paste` that runs `body`.
+    /// A fake `wl-paste` that runs `body`. It is run here once, with `--ready`, until the
+    /// kernel lets it be run: a test on another thread that forks while this file is being
+    /// written keeps it open for writing in its child until that child's exec, and running the
+    /// file meanwhile fails ("Text file busy"; as `paste_tests`' `fake_program`).
     fn program(dir: &Path, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join("wl-paste");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let script = format!("#!/bin/sh\n[ \"$1\" = --ready ] && exit 0\n{body}\n");
+        std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..200 {
+            match std::process::Command::new(&path).arg("--ready").status() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => break,
+            }
+        }
         path
     }
 
