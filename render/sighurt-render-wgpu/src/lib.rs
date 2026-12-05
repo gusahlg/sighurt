@@ -99,6 +99,7 @@ pub struct WgpuBackend {
     surfaces: BTreeMap<SurfaceKey, Bound>,
     gpu: Option<Gpu>,
     atlas: Atlas,
+    prepared: gpu::Prepared,
     fault: Fault,
     notices: Vec<String>,
     stats: BackendStats,
@@ -115,6 +116,7 @@ impl WgpuBackend {
             surfaces: BTreeMap::new(),
             gpu: None,
             atlas: Atlas::new(),
+            prepared: gpu::Prepared::default(),
             fault: Arc::default(),
             notices: Vec::new(),
             stats: BackendStats::default(),
@@ -434,12 +436,18 @@ impl Backend for WgpuBackend {
         };
         // Only now that the frame will be drawn: the atlas's uploads must reach the texture
         // with this frame, so a put-off frame must not have planned any.
-        let prepared = gpu::prepare(scene, metrics, &mut self.atlas, &self.fonts)
-            .map_err(|full| RenderError::Device(full.to_string()))?;
+        gpu::prepare_into(
+            scene,
+            metrics,
+            &mut self.atlas,
+            &self.fonts,
+            &mut self.prepared,
+        )
+        .map_err(|full| RenderError::Device(full.to_string()))?;
         let view = texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let commands = gpu.device.encode(&view, &prepared);
+        let commands = gpu.device.encode(&view, &self.prepared);
         gpu.device.queue.submit([commands]);
         gpu.device.queue.present(texture);
         bound.last = Some((*metrics, scene.clone()));

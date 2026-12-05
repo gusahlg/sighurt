@@ -51,6 +51,20 @@ line no longer includes the cookie value (name, domain and path stay). `http_loa
 request and response header dumps skip `Cookie`, `Set-Cookie`, `Authorization` and
 `Proxy-Authorization`.
 
+## Network fast paths
+
+- `request_interceptor.rs` and `fetch/methods.rs`: Sighurt's Servo adapter does not implement
+  `WebViewDelegate::load_web_resource` or `ServoDelegate::load_web_resource`, so forwarding
+  every HTTP request through `NetToEmbedderMsg::WebResourceRequested` cloned each request's
+  headers, woke the GUI owner loop, and stalled every subresource fetch behind the main loop
+  for a no-op `DoNotIntercept` reply. `RequestInterceptor::is_enabled()` defaults to `false`
+  (toggleable via `RequestInterceptor::set_enabled`), bypassing the async lock and IPC hop.
+- `connector.rs`: `ServoHttpConnector` sets `TCP_NODELAY` (`inner.set_nodelay(true)`) and
+  `create_http_client` enables `.http2_adaptive_window(true)` so HTTP/2 streams are not
+  capped at hyper's 64 KiB initial flow-control window per RTT.
+- `hsts.rs`: `HstsEntry::matches_subdomain` and `HstsPreloadList::is_host_secure` match domain
+  suffix slices directly without per-lookup `format!` heap allocations.
+
 ## Tests
 
 `[lib] test` is `true` so `persistence`'s unit tests build (`cargo test -p servo-net --lib`).

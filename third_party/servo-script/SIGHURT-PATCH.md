@@ -97,12 +97,13 @@ before the commit): remove the hunk and `is_attachment` from `dom/servoparser/mo
 adapter's check keeps working for unknown content. The regression check is
 `apps/sighurt-browser/tests/engines.sh OUT downloads` ("a text file sent as an attachment").
 
-## Known and not fixed here
+## Timer cancellation and `active_timers` cleanup (`event_loop/timers.rs`)
 
-Found by a review of the timer part (GPT-6 Astra, 1 December 2026), both as upstream has them
-and neither a crash: a timer that an earlier timer of the same due batch cancels
-(`clearTimeout` of one already taken out of the list) still runs once, since nothing checks
-`active_timers` before the call; and a finished `setTimeout` leaves its entry in
-`active_timers`, which so grows with every timeout for as long as the global lives.
+`invoke_js_timer` previously relied on proactive cancellation before timers were popped from
+the due heap, so a timer cancelled via `clearTimeout` / `clearInterval` by an earlier callback
+in the same due batch still fired once, and finished one-shot `setTimeout` entries remained in
+`active_timers` for the lifetime of the global. `invoke_js_timer` now checks `active_timers`
+before running the callback (removing `IsInterval::NonInterval` entries immediately and
+skipping any timer no longer present).
 
 Changing this crate rebuilds servo-script and everything above it.

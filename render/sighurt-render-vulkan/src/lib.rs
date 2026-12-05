@@ -81,6 +81,7 @@ pub struct VulkanBackend {
     gpu: Option<Gpu>,
     targets: BTreeMap<SurfaceKey, Target>,
     atlas: Atlas,
+    prepared: gpu::Prepared,
     /// The device was lost: nothing renders again.
     lost: Option<String>,
     notices: Vec<String>,
@@ -105,6 +106,7 @@ impl VulkanBackend {
             gpu: None,
             targets: BTreeMap::new(),
             atlas: Atlas::new(),
+            prepared: gpu::Prepared::default(),
             lost: None,
             notices: Vec::new(),
             leaked: false,
@@ -544,9 +546,15 @@ impl VulkanBackend {
         let chain = target.chain.as_ref().expect("configured");
         let framebuffer = chain.framebuffers[index as usize];
         let finished = chain.finished[index as usize];
-        let recorded = gpu::prepare(scene, metrics, &mut self.atlas, &self.fonts)
-            .map_err(|full| RenderError::Device(full.to_string()))
-            .and_then(|prepared| gpu.record(gpu.present_pass, framebuffer, &prepared));
+        let recorded = gpu::prepare_into(
+            scene,
+            metrics,
+            &mut self.atlas,
+            &self.fonts,
+            &mut self.prepared,
+        )
+        .map_err(|full| RenderError::Device(full.to_string()))
+        .and_then(|()| gpu.record(gpu.present_pass, framebuffer, &self.prepared));
         if let Err(error) = recorded {
             if !gpu.drain() {
                 // Nothing proves the acquire's signal is done: keep everything alive.

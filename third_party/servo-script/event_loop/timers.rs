@@ -958,8 +958,20 @@ fn invoke_js_timer(
     global: &GlobalScope,
     timers: &JsTimers,
 ) {
-    // step 9.2 can be ignored, because we proactively prevent execution
-    // of this task when its scheduled execution is canceled.
+    // SIGHURT-PATCH: Step 9.2 — a timer in the same due batch may have been cancelled by an
+    // earlier callback (`clearTimeout` / `clearInterval`) after it was popped from the heap.
+    // Also remove one-shot timers from `active_timers` so the map does not leak over the
+    // global's lifetime.
+    let active = {
+        let mut active_timers = timers.active_timers.borrow_mut();
+        match data.is_interval {
+            IsInterval::NonInterval => active_timers.remove(&data.handle).is_some(),
+            IsInterval::Interval => active_timers.contains_key(&data.handle),
+        }
+    };
+    if !active {
+        return;
+    }
 
     // prep for step ? in nested set_timeout_or_interval calls
     timers.nesting_level.set(data.nesting_level);

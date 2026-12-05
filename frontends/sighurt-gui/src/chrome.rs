@@ -178,12 +178,11 @@ pub fn snapshot(
         ..Snapshot::default()
     };
     let count = cache.tabs.len();
-    let mut previous = std::mem::replace(&mut cache.tabs, Vec::with_capacity(count));
     cache.contained = 0;
-    snapshot.tabs.reserve(count);
-    for (index, tab) in core.tabs().enumerate() {
-        let engine = engine(core, &tab);
-        if index == active {
+    let core_id = core.instance_id();
+    let tabs_revision = core.tabs_revision();
+    if cache.core_id == Some(core_id) && cache.tabs_revision == tabs_revision {
+        if let Some(tab) = core.tabs().nth(active) {
             snapshot.can_go_back = tab.can_go_back;
             snapshot.can_go_forward = tab.can_go_forward;
             snapshot.status = status(&tab);
@@ -195,28 +194,52 @@ pub fn snapshot(
                 supported: find.supported,
             });
         }
-        let matches = |cached: &Option<CachedTab>| {
-            cached
-                .as_ref()
-                .is_some_and(|cached| cached.matches(&tab, engine))
-        };
-        // Usually at the same place as last time.
-        let found = match previous.get(index) {
-            Some(cached) if matches(cached) => Some(index),
-            _ => previous.iter().position(matches),
-        };
-        let loading = tab.loading;
-        let mut cached = match found.and_then(|at| previous[at].take()) {
-            Some(cached) => cached,
-            None => {
-                cache.contained += 1;
-                CachedTab::contain(tab_snapshot(tab, engine))
+        snapshot.tabs.reserve(count);
+        for cached in cache.tabs.iter().flatten() {
+            snapshot.tabs.push(cached.contained.clone());
+        }
+    } else {
+        let mut previous = std::mem::replace(&mut cache.tabs, Vec::with_capacity(count));
+        snapshot.tabs.reserve(count);
+        for (index, tab) in core.tabs().enumerate() {
+            let engine = engine(core, &tab);
+            if index == active {
+                snapshot.can_go_back = tab.can_go_back;
+                snapshot.can_go_forward = tab.can_go_forward;
+                snapshot.status = status(&tab);
+                snapshot.find = tab.find.map(|find| FindSnapshot {
+                    text: find.text.clone(),
+                    found: find.found,
+                    current: find.current,
+                    total: find.total,
+                    supported: find.supported,
+                });
             }
-        };
-        cached.contained.loading = loading;
-        cached.contained.active = index == active;
-        snapshot.tabs.push(cached.contained.clone());
-        cache.tabs.push(Some(cached));
+            let matches = |cached: &Option<CachedTab>| {
+                cached
+                    .as_ref()
+                    .is_some_and(|cached| cached.matches(&tab, engine))
+            };
+            // Usually at the same place as last time.
+            let found = match previous.get(index) {
+                Some(cached) if matches(cached) => Some(index),
+                _ => previous.iter().position(matches),
+            };
+            let loading = tab.loading;
+            let mut cached = match found.and_then(|at| previous[at].take()) {
+                Some(cached) => cached,
+                None => {
+                    cache.contained += 1;
+                    CachedTab::contain(tab_snapshot(tab, engine))
+                }
+            };
+            cached.contained.loading = loading;
+            cached.contained.active = index == active;
+            snapshot.tabs.push(cached.contained.clone());
+            cache.tabs.push(Some(cached));
+        }
+        cache.core_id = Some(core_id);
+        cache.tabs_revision = tabs_revision;
     }
     // The strings outside the tabs and home; those are contained already.
     let tabs = std::mem::take(&mut snapshot.tabs);
@@ -252,6 +275,9 @@ fn tab_snapshot(tab: TabSummary<'_>, engine: Option<&str>) -> TabSnapshot {
 #[derive(Debug, Default)]
 pub struct SnapshotCache {
     tabs: Vec<Option<CachedTab>>,
+    /// The `BrowserState::instance_id()` and `tabs_revision()` `tabs` was built from.
+    core_id: Option<u64>,
+    tabs_revision: u64,
     /// How many tabs the last snapshot contained, not reusing them.
     contained: usize,
 }

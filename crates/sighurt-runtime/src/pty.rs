@@ -292,6 +292,7 @@ pub fn scrubbed(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(Os
         "COLORTERM",
         "WEBKIT_GST_DISABLE_GL_SINK",
         "WEBKIT_A11Y_BUS_ADDRESS",
+        "WEBKIT_SKIA_ENABLE_CPU_RENDERING",
         "LINES",
         "COLUMNS",
         "TERMCAP",

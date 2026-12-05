@@ -35,14 +35,14 @@
 //! Owns: turning ops into pixels. Must not own: what the ops are (see [`crate::draw`]) or when a
 //! frame is painted (the host grants a frame permit).
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use sighurt_api::geometry::BufferSize;
 pub use sighurt_api::present::Frame;
 use tiny_skia::{
-    BlendMode, Color, FillRule, FilterQuality, Paint, PathBuilder, Pattern, Pixmap, PixmapMut,
-    PixmapPaint, Rect, SpreadMode, Stroke, Transform,
+    Color, FillRule, FilterQuality, Paint, PathBuilder, Pattern, Pixmap, PixmapMut, PixmapPaint,
+    Rect, SpreadMode, Stroke, Transform,
 };
 
 use crate::capabilities::DecodedImage;
@@ -103,7 +103,11 @@ fn pixmap(image: &DecodedImage) -> Option<Pixmap> {
     if image.pixels.len() != pixmap.data().len() {
         return None;
     }
-    let premul = |c: u8, a: u8| ((u32::from(c) * u32::from(a) + 127) / 255) as u8;
+    #[inline(always)]
+    fn premul(c: u8, a: u8) -> u8 {
+        let t = u32::from(c) * u32::from(a) + 128;
+        ((t + (t >> 8)) >> 8) as u8
+    }
     let pixels = image.pixels.as_chunks::<4>().0;
     for (dst, &[r, g, b, a]) in pixmap
         .data_mut()
@@ -112,16 +116,162 @@ fn pixmap(image: &DecodedImage) -> Option<Pixmap> {
         .iter_mut()
         .zip(pixels)
     {
-        *dst = [premul(b, a), premul(g, a), premul(r, a), a];
+        *dst = if a == 255 {
+            [b, g, r, 255]
+        } else if a == 0 {
+            [0, 0, 0, 0]
+        } else {
+            [premul(b, a), premul(g, a), premul(r, a), a]
+        };
     }
     Some(pixmap)
+}
+
+/// One horizontal band handed to the persistent band worker pool.
+struct BandJob {
+    rows_ptr: *mut u8,
+    rows_len: usize,
+    top: u32,
+    work_ptr: *const (),
+    run: unsafe fn(*mut u8, usize, u32, *const ()),
+}
+
+// SAFETY: Every `BandJob` points to a disjoint row slice of the caller's frame buffer and a
+// shared `&Work<'_>`, and the caller's `WaitGuard` blocks until all workers finish before the
+// frame buffer or `Work` can be dropped or accessed again.
+unsafe impl Send for BandJob {}
+
+struct PoolState {
+    jobs: VecDeque<BandJob>,
+    in_flight: usize,
+}
+
+/// Persistent reusable worker pool for parallel band painting (avoids per-frame OS thread
+/// creation and join overhead).
+struct BandPool {
+    /// Serializes multi-band dispatches; a concurrent caller falls back to inline painting rather
+    /// than blocking or deadlocking.
+    dispatch: Mutex<()>,
+    state: Arc<(Mutex<PoolState>, Condvar, Condvar)>,
+    workers: usize,
+}
+
+impl BandPool {
+    fn global() -> &'static Self {
+        static POOL: OnceLock<BandPool> = OnceLock::new();
+        POOL.get_or_init(|| {
+            let count = (worker_cores().saturating_sub(1)) as usize;
+            let state = Arc::new((
+                Mutex::new(PoolState {
+                    jobs: VecDeque::with_capacity(MAX_BANDS as usize),
+                    in_flight: 0,
+                }),
+                Condvar::new(),
+                Condvar::new(),
+            ));
+            let mut spawned = 0usize;
+            for _ in 0..count {
+                let shared = Arc::clone(&state);
+                let ok = std::thread::Builder::new()
+                    .name("sighurt-wasm-band".into())
+                    .spawn(move || loop {
+                        let job = {
+                            let mut guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+                            while guard.jobs.is_empty() {
+                                guard =
+                                    shared.1.wait(guard).unwrap_or_else(PoisonError::into_inner);
+                            }
+                            guard.jobs.pop_front().expect("checked non-empty")
+                        };
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                            (job.run)(job.rows_ptr, job.rows_len, job.top, job.work_ptr);
+                        }));
+                        let mut guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+                        guard.in_flight -= 1;
+                        if guard.in_flight == 0 {
+                            shared.2.notify_one();
+                        }
+                    });
+                if ok.is_ok() {
+                    spawned += 1;
+                }
+            }
+            Self {
+                dispatch: Mutex::new(()),
+                state,
+                workers: spawned,
+            }
+        })
+    }
+
+    /// Runs `work` across `chunks` (disjoint row slices paired with their top row) in parallel,
+    /// painting band 0 on the calling thread while workers paint the rest.
+    fn execute<'a>(&self, chunks: &mut [(&mut [u8], u32)], work: &Work<'a>) {
+        if self.workers == 0 || chunks.len() <= 1 {
+            for (rows, top) in chunks {
+                paint_band(rows, *top, work);
+            }
+            return;
+        }
+        let Ok(_dispatch_guard) = self.dispatch.try_lock() else {
+            for (rows, top) in chunks {
+                paint_band(rows, *top, work);
+            }
+            return;
+        };
+
+        unsafe fn run_band(ptr: *mut u8, len: usize, top: u32, work_ptr: *const ()) {
+            // SAFETY: Caller guarantees `ptr..ptr+len` is a valid exclusive slice and `work_ptr`
+            // points to a live `Work` until `WaitGuard::drop` observes `in_flight == 0`.
+            let rows = unsafe { std::slice::from_raw_parts_mut(ptr, len) };
+            let work = unsafe { &*work_ptr.cast::<Work<'_>>() };
+            paint_band(rows, top, work);
+        }
+
+        struct WaitGuard<'p> {
+            state: &'p (Mutex<PoolState>, Condvar, Condvar),
+        }
+
+        impl Drop for WaitGuard<'_> {
+            fn drop(&mut self) {
+                let mut guard = self.state.0.lock().unwrap_or_else(PoisonError::into_inner);
+                while guard.in_flight > 0 {
+                    guard = self
+                        .state
+                        .2
+                        .wait(guard)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+        }
+
+        let work_ptr = (work as *const Work<'a>).cast::<()>();
+        let (first, rest) = chunks.split_first_mut().expect("len > 1");
+        let _wait = WaitGuard { state: &self.state };
+        {
+            let mut guard = self.state.0.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.in_flight = rest.len();
+            for (rows, top) in rest.iter_mut() {
+                guard.jobs.push_back(BandJob {
+                    rows_ptr: rows.as_mut_ptr(),
+                    rows_len: rows.len(),
+                    top: *top,
+                    work_ptr,
+                    run: run_band,
+                });
+            }
+            self.state.1.notify_all();
+        }
+        paint_band(first.0, first.1, work);
+        // `_wait` drops here, blocking until every worker finishes before returning or unwinding.
+    }
 }
 
 /// Paints `scene` into `frame`, replacing what it held. Fails, painting nothing, for a buffer
 /// whose rows are padded or that is smaller than its size says.
 ///
 /// A large frame is painted in horizontal bands at once, one on the calling thread and the
-/// others on threads of their own, each straight into its rows of the buffer. Which ops the
+/// others on persistent worker threads, each straight into its rows of the buffer. Which ops the
 /// budget allows is decided first, for the whole frame; then every band paints the part of
 /// those ops that reaches its rows. So the caller waits for the slowest band rather than for
 /// the whole frame, and nothing is copied.
@@ -152,31 +302,17 @@ fn paint_in_bands(frame: Frame<'_>, scene: &Scene<'_>, count: u32) -> Result<(),
         overlay: select(scene.overlay, scene.overlay_scale, page, budget),
         width,
     };
-    let band_rows = height.div_ceil(count.clamp(1, height));
-    // Each band waits in a slot of its own, so a band whose thread can't be started is still
-    // there to paint on this one.
-    let bands: Vec<(Mutex<Option<&mut [u8]>>, u32)> = frame.pixels[..len]
+    let clamped = count.clamp(1, height);
+    if clamped == 1 {
+        paint_band(&mut frame.pixels[..len], 0, &work);
+        return Ok(());
+    }
+    let band_rows = height.div_ceil(clamped);
+    let mut chunks: Vec<(&mut [u8], u32)> = frame.pixels[..len]
         .chunks_mut(frame.stride * band_rows as usize)
-        .zip((0..).step_by(band_rows as usize))
-        .map(|(rows, top)| (Mutex::new(Some(rows)), top))
+        .zip((0u32..).step_by(band_rows as usize))
         .collect();
-    let paint = |(rows, top): &(Mutex<Option<&mut [u8]>>, u32)| {
-        let rows = rows.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(rows) = rows {
-            paint_band(rows, *top, &work);
-        }
-    };
-    std::thread::scope(|scope| {
-        for band in &bands[1..] {
-            let spawned = std::thread::Builder::new()
-                .name("sighurt-wasm-band".into())
-                .spawn_scoped(scope, move || paint(band));
-            if spawned.is_err() {
-                paint(band);
-            }
-        }
-        paint(&bands[0]);
-    });
+    BandPool::global().execute(&mut chunks, &work);
     Ok(())
 }
 
@@ -208,19 +344,29 @@ pub fn paint_regions(
         overlay: select(scene.overlay, scene.overlay_scale, page, budget),
         width,
     };
-    let replace = PixmapPaint {
-        blend_mode: BlendMode::Source,
-        ..PixmapPaint::default()
-    };
+    let mut scratch = Vec::new();
     for rect in rects {
         let Some((x, y, rw, rh)) = rect_in_buffer(*rect, width, height) else {
             continue;
         };
-        let mut pixmap = Pixmap::new(rw, rh).ok_or_else(|| format!("a {rw}x{rh} region"))?;
-        paint_into(pixmap.data_mut(), (rw, rh), (x, y), &work);
-        let mut dest = PixmapMut::from_bytes(&mut frame.pixels[..len], width, height)
-            .ok_or_else(|| format!("a {width}x{height} buffer"))?;
-        dest.draw_pixmap(x, y, pixmap.as_ref(), &replace, Transform::identity(), None);
+        let row_bytes = (rw as usize)
+            .checked_mul(4)
+            .ok_or_else(|| format!("a {rw}x{rh} region"))?;
+        let needed = row_bytes
+            .checked_mul(rh as usize)
+            .ok_or_else(|| format!("a {rw}x{rh} region"))?;
+        if scratch.len() < needed {
+            scratch.resize(needed, 0);
+        }
+        let region = &mut scratch[..needed];
+        paint_into(region, (rw, rh), (x, y), &work);
+        let dst_x = x as usize * 4;
+        for row in 0..rh as usize {
+            let src_start = row * row_bytes;
+            let dst_start = (y as usize + row) * frame.stride + dst_x;
+            frame.pixels[dst_start..dst_start + row_bytes]
+                .copy_from_slice(&region[src_start..src_start + row_bytes]);
+        }
     }
     Ok(())
 }
@@ -247,12 +393,17 @@ const MAX_BANDS: u32 = 8;
 /// Pixels a band is worth a thread for.
 const MIN_BAND_PIXELS: u64 = 256 * 1024;
 
+/// Cores used for band painting, capped at [`MAX_BANDS`].
+fn worker_cores() -> u32 {
+    static CORES: OnceLock<u32> = OnceLock::new();
+    *CORES.get_or_init(|| {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_BANDS as usize) as u32)
+    })
+}
+
 /// How many bands to paint a `width` × `height` frame in.
 fn bands(width: u32, height: u32) -> u32 {
-    static CORES: OnceLock<u32> = OnceLock::new();
-    let cores = *CORES.get_or_init(|| {
-        std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_BANDS as usize) as u32)
-    });
+    let cores = worker_cores();
     let worth = (u64::from(width) * u64::from(height) / MIN_BAND_PIXELS) as u32;
     worth.clamp(1, cores).min(height)
 }

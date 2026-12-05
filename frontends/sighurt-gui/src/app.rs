@@ -447,7 +447,13 @@ impl Frontend for Gui {
         match self.host.apply_placement(placement) {
             Ok(()) => {
                 diag.counters.placements += 1;
-                self.placed = Some(self.placement_buf.clone());
+                if let Some(placed) = &mut self.placed {
+                    placed.window = self.placement_buf.window;
+                    placed.size = self.placement_buf.size;
+                    placed.targets.clone_from(&self.placement_buf.targets);
+                } else {
+                    self.placed = Some(self.placement_buf.clone());
+                }
                 self.place_now = false;
                 true
             }

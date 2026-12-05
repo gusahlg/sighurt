@@ -494,6 +494,20 @@ impl Model {
         &self.colors
     }
 
+    /// Disjoint borrows of read-only chrome state and mutable fonts, so painting does not clone
+    /// layouts, tab snapshots or label spans.
+    pub(crate) fn paint_parts(
+        &mut self,
+    ) -> (&Layout, &Snapshot, &ChromeState, &Colors, &mut Fonts) {
+        (
+            &self.layout,
+            &self.snapshot,
+            &self.state,
+            &self.colors,
+            &mut self.fonts,
+        )
+    }
+
     /// Whether the chrome draws the page area itself (`sig://home`, error pages), rather than
     /// an engine view showing there.
     pub fn draws_page(&self) -> bool {
@@ -1547,10 +1561,6 @@ impl Model {
             .labels
             .iter()
             .any(|(label, spans)| *label == id && !spans.is_empty())
-    }
-
-    pub(crate) fn fonts(&mut self) -> &mut Fonts {
-        &mut self.fonts
     }
 
     /// The page the chrome draws in the page area, laid out, if it draws one.

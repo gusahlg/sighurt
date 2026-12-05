@@ -561,6 +561,72 @@ pub enum Shown {
     Cpu(Buffer),
 }
 
+/// Damage rectangles kept before collapsing to full-buffer damage.
+pub const MAX_DAMAGE_RECTS: usize = 16;
+
+/// Damage accumulated across WebKit frames that arrived before a host permit could show them.
+///
+/// Replacing an unshown frame must keep its damage so compositors with output damage tracking
+/// never leave pixels from the dropped frame dark or stale until the next interaction.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PendingDamage {
+    #[default]
+    None,
+    Full,
+    Rects(Vec<ffi::WPERectangle>),
+}
+
+impl PendingDamage {
+    /// Accumulates `rects` from a newly rendered WebKit frame. An empty slice (WebKit's signal
+    /// for full-buffer damage), degenerate non-positive rects alone, or more than
+    /// [`MAX_DAMAGE_RECTS`] rectangles collapses to [`PendingDamage::Full`].
+    pub fn add(&mut self, mut rects: Vec<ffi::WPERectangle>) {
+        if matches!(self, Self::Full) {
+            return;
+        }
+        rects.retain(|r| r.width > 0 && r.height > 0);
+        if rects.is_empty() {
+            *self = Self::Full;
+            return;
+        }
+        match self {
+            Self::None => {
+                if rects.len() > MAX_DAMAGE_RECTS {
+                    *self = Self::Full;
+                } else {
+                    *self = Self::Rects(rects);
+                }
+            }
+            Self::Rects(existing) => {
+                if existing.len() + rects.len() > MAX_DAMAGE_RECTS {
+                    *self = Self::Full;
+                } else {
+                    existing.extend(rects);
+                }
+            }
+            Self::Full => {}
+        }
+    }
+
+    /// Forces full-buffer damage on the next commit (initial map, remap, resize, crash, stale).
+    pub fn mark_full(&mut self) {
+        *self = Self::Full;
+    }
+
+    /// Resets accumulated damage after a frame has been committed to the compositor.
+    pub fn clear(&mut self) {
+        *self = Self::None;
+    }
+
+    /// Damage rectangles to pass to `present::damage` (`&[]` means whole buffer).
+    pub fn as_slice(&self) -> &[ffi::WPERectangle] {
+        match self {
+            Self::Rects(rects) => rects,
+            Self::None | Self::Full => &[],
+        }
+    }
+}
+
 /// One view. `close` drops WebKit's objects first and the target last; the field order is not
 /// that sequence.
 pub struct Page<T: WpeTarget> {
@@ -569,7 +635,9 @@ pub struct Page<T: WpeTarget> {
     pub view: View,
     pub input: Input,
     /// The latest frame WebKit rendered that is not yet shown.
-    pub pending: Option<(Buffer, Vec<ffi::WPERectangle>)>,
+    pub pending: Option<Buffer>,
+    /// Union of damage rects across all unshown frames since the last commit.
+    pub pending_damage: PendingDamage,
     /// The epoch of the frame last submitted.
     pub presented: Option<LayoutEpoch>,
     /// The frame last submitted, kept to submit again when the view is shown again: WebKit
@@ -1338,5 +1406,48 @@ mod tests {
         ] {
             assert!(!loads_itself(url), "{url}");
         }
+    }
+
+    #[test]
+    fn pending_damage_unions_dropped_frames_and_preserves_full_damage() {
+        let rect = |x, y, width, height| ffi::WPERectangle {
+            x,
+            y,
+            width,
+            height,
+        };
+        let mut damage = PendingDamage::None;
+        // Full frame followed by a small partial frame must stay Full (empty slice = full buffer).
+        damage.add(Vec::new());
+        damage.add(vec![rect(10, 20, 30, 40)]);
+        assert_eq!(damage, PendingDamage::Full);
+        assert!(damage.as_slice().is_empty());
+
+        // Clearing resets so subsequent partial frames stay partial and accumulate cleanly.
+        damage.clear();
+        assert_eq!(damage, PendingDamage::None);
+        damage.add(vec![rect(0, 0, 50, 50)]);
+        damage.add(vec![rect(100, 100, 20, 20)]);
+        assert_eq!(
+            damage.as_slice(),
+            &[rect(0, 0, 50, 50), rect(100, 100, 20, 20)]
+        );
+
+        // Exceeding MAX_DAMAGE_RECTS collapses to Full.
+        for i in 0..MAX_DAMAGE_RECTS {
+            damage.add(vec![rect(i as i32, 0, 1, 1)]);
+        }
+        assert_eq!(damage, PendingDamage::Full);
+
+        // Non-positive degenerate rectangles collapse to Full rather than zero damage.
+        damage.clear();
+        damage.add(vec![rect(0, 0, 0, 10), rect(0, 0, 10, -5)]);
+        assert_eq!(damage, PendingDamage::Full);
+
+        // mark_full overrides accumulated partial damage (remap/resize/stale).
+        damage.clear();
+        damage.add(vec![rect(1, 2, 3, 4)]);
+        damage.mark_full();
+        assert_eq!(damage, PendingDamage::Full);
     }
 }

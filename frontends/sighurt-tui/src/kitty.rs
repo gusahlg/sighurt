@@ -181,7 +181,7 @@ thread_local! {
 }
 
 /// RGBA rows converted per write into the compressor. Kept across frames.
-const ROW_CHUNK: usize = 12 * 1024;
+const ROW_CHUNK: usize = 32 * 1024;
 /// zlib's level: the fastest. A 1920×1040 page took 3.0 ms to compress at level 1 and 15.9 ms
 /// at the default level 6 (miniz_oxide, release, this desktop, 15 November 2026), for 1.85
 /// times the bytes (222 KB of base64 against 120 KB), which a terminal on the same machine
@@ -312,6 +312,18 @@ impl Encoder {
         let height = usize::try_from(frame.size.height).unwrap_or(0);
         if self.row.len() != ROW_CHUNK {
             self.row.resize(ROW_CHUNK, 0);
+        }
+        if frame.stride == row_bytes {
+            let total = row_bytes * height;
+            let pixels = &frame.pixels[..total];
+            let mut offset = 0;
+            while offset < total {
+                let n = (total - offset).min(ROW_CHUNK);
+                convert(&pixels[offset..offset + n], &mut self.row[..n]);
+                self.zlib.write_all(&self.row[..n])?;
+                offset += n;
+            }
+            return Ok(());
         }
         for row in 0..height {
             let start = row * frame.stride;
@@ -481,6 +493,15 @@ impl Sink {
         self.image_id = image_id;
         self.columns = place.columns;
         self.rows = place.rows;
+        let hint = (usize::try_from(width)
+            .unwrap_or(0)
+            .saturating_mul(usize::try_from(height).unwrap_or(0))
+            / 8)
+        .clamp(1024, 262_144)
+        .min(max);
+        if self.out.capacity() < hint {
+            self.out.reserve(hint - self.out.len());
+        }
         if tmux {
             return;
         }
@@ -625,22 +646,32 @@ impl Sink {
         if self.over {
             return;
         }
-        let more_flag = if more { "1" } else { "0" };
-        let control = if self.first {
+        let more_flag = if more { '1' } else { '0' };
+        let mut header_buf = [0u8; 128];
+        let control: &[u8] = if self.first {
             self.first = false;
+            let mut cursor = io::Cursor::new(&mut header_buf[..]);
             if self.tmux {
-                format!(
+                write!(
+                    cursor,
                     "a=T,U=1,f=32,o=z,t=d,s={},v={},i={},c={},r={},q=2,m={more_flag}",
                     self.width, self.height, self.image_id, self.columns, self.rows
                 )
+                .expect("kitty header fits in 128 bytes");
             } else {
-                format!(
+                write!(
+                    cursor,
                     "a=T,f=32,o=z,t=d,s={},v={},i={},c={},r={},C=1,q=2,m={more_flag}",
                     self.width, self.height, self.image_id, self.columns, self.rows
                 )
+                .expect("kitty header fits in 128 bytes");
             }
+            let len = cursor.position() as usize;
+            &header_buf[..len]
+        } else if more {
+            b"q=2,m=1"
         } else {
-            format!("q=2,m={more_flag}")
+            b"q=2,m=0"
         };
         // `ESC _ G` + control + `;` + payload + `ESC \`, and `ESC [ u` on the last chunk. In
         // tmux the two ESC bytes are doubled, the first chunk opens the passthrough
@@ -677,7 +708,7 @@ impl Sink {
         } else {
             self.out.extend_from_slice(b"\x1b_G");
         }
-        self.out.extend_from_slice(control.as_bytes());
+        self.out.extend_from_slice(control);
         self.out.push(b';');
         self.out.extend_from_slice(b64);
         if self.tmux {
@@ -1089,17 +1120,22 @@ pub fn placeholders(image_id: u32, place: CellRect) -> Result<Vec<u8>, Error> {
             rows: place.rows,
         });
     }
-    let mut text = String::new();
-    text.push_str("\x1b[0m");
-    text.push_str(&format!("\x1b[38;5;{}m", image_id & 0xff));
+    use std::fmt::Write as _;
     let high = (image_id >> 24 != 0).then(|| DIACRITICS[(image_id >> 24) as usize]);
+    let per_cell = 4 + 3 + 3 + if high.is_some() { 3 } else { 0 };
+    let mut text = String::with_capacity(
+        32 + usize::from(place.rows) * (12 + usize::from(place.columns) * per_cell),
+    );
+    text.push_str("\x1b[0m");
+    let _ = write!(text, "\x1b[38;5;{}m", image_id & 0xff);
     for row in 0..place.rows {
         let line = u32::from(place.row) + u32::from(row) + 1;
         let column = u32::from(place.column) + 1;
-        text.push_str(&format!("\x1b[{line};{column}H"));
+        let _ = write!(text, "\x1b[{line};{column}H");
+        let row_diacritic = DIACRITICS[usize::from(row)];
         for cell in 0..place.columns {
             text.push('\u{10EEEE}');
-            text.push(DIACRITICS[usize::from(row)]);
+            text.push(row_diacritic);
             text.push(DIACRITICS[usize::from(cell)]);
             text.extend(high);
         }
@@ -1115,33 +1151,52 @@ pub fn placeholders(image_id: u32, place: CellRect) -> Result<Vec<u8>, Error> {
 pub const DELETE_ALL: &[u8] = b"\x1b_Ga=d,d=A,q=2\x1b\\";
 
 /// Premultiplied BGRA in `src` becomes straight RGBA in `dst`. Lengths match
-/// and are a multiple of 4. Opaque pixels (alpha 0 or 255, which is a typical
-/// page) swap channels as one word; the rest go through [`straight`]. Same bytes
-/// as the old per-byte loop.
+/// and are a multiple of 4. Opaque or fully transparent runs swap R/B in
+/// 4-pixel blocks so LLVM vectorizes them; translucent pixels fall through to
+/// [`straight`]. Same bytes as the old per-byte loop.
 fn convert(src: &[u8], dst: &mut [u8]) {
     debug_assert_eq!(src.len(), dst.len());
     debug_assert_eq!(src.len() % 4, 0);
-    let mut offset = 0;
-    while offset < src.len() {
-        let pixel = u32::from_le_bytes([
-            src[offset],
-            src[offset + 1],
-            src[offset + 2],
-            src[offset + 3],
-        ]);
-        let alpha = (pixel >> 24) as u8;
-        let out = if alpha == 0 || alpha == 255 {
-            (pixel & 0xFF00_FF00) | ((pixel & 0x00FF_0000) >> 16) | ((pixel & 0x0000_00FF) << 16)
+    let src_px = src.as_chunks::<4>().0;
+    let dst_px = dst.as_chunks_mut::<4>().0;
+    let (src4, src_rem) = src_px.as_chunks::<4>();
+    let (dst4, dst_rem) = dst_px.as_chunks_mut::<4>();
+    for (s, d) in src4.iter().zip(dst4.iter_mut()) {
+        if (s[0][3] & s[1][3] & s[2][3] & s[3][3]) == 255
+            || (s[0][3] | s[1][3] | s[2][3] | s[3][3]) == 0
+        {
+            d[0] = [s[0][2], s[0][1], s[0][0], s[0][3]];
+            d[1] = [s[1][2], s[1][1], s[1][0], s[1][3]];
+            d[2] = [s[2][2], s[2][1], s[2][0], s[2][3]];
+            d[3] = [s[3][2], s[3][1], s[3][0], s[3][3]];
         } else {
-            u32::from_le_bytes([
-                straight((pixel >> 16) as u8, alpha),
-                straight((pixel >> 8) as u8, alpha),
-                straight(pixel as u8, alpha),
+            for (sp, dp) in s.iter().zip(d.iter_mut()) {
+                let alpha = sp[3];
+                if alpha == 0 || alpha == 255 {
+                    *dp = [sp[2], sp[1], sp[0], alpha];
+                } else {
+                    *dp = [
+                        straight(sp[2], alpha),
+                        straight(sp[1], alpha),
+                        straight(sp[0], alpha),
+                        alpha,
+                    ];
+                }
+            }
+        }
+    }
+    for (sp, dp) in src_rem.iter().zip(dst_rem.iter_mut()) {
+        let alpha = sp[3];
+        if alpha == 0 || alpha == 255 {
+            *dp = [sp[2], sp[1], sp[0], alpha];
+        } else {
+            *dp = [
+                straight(sp[2], alpha),
+                straight(sp[1], alpha),
+                straight(sp[0], alpha),
                 alpha,
-            ])
-        };
-        dst[offset..offset + 4].copy_from_slice(&out.to_le_bytes());
-        offset += 4;
+            ];
+        }
     }
 }
 

@@ -24,7 +24,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void, CStr};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use dpi::PhysicalSize;
@@ -324,26 +324,19 @@ type QueryString = unsafe extern "C" fn(EglDisplay, i32) -> *const c_char;
 type Terminate = unsafe extern "C" fn(EglDisplay) -> u32;
 type GetError = unsafe extern "C" fn() -> i32;
 
-/// The EGL display of the context current on this thread, with the calls surfman doesn't make:
-/// swap interval 0 (surfman keeps the default of 1, whose swaps wait for a frame callback the
-/// compositor may never send to an unmapped surface) and `eglTerminate` (surfman never
-/// terminates a display it didn't open; one left initialized is torn down by the driver's exit
-/// handler after the Wayland connection is gone).
-pub(crate) struct Egl {
-    display: EglDisplay,
+#[derive(Clone, Copy)]
+struct EglSymbols {
+    get_current_display: GetCurrentDisplay,
     swap_interval: SwapInterval,
     query_string: QueryString,
     terminate: Terminate,
     get_error: GetError,
 }
 
-impl Egl {
-    /// Resolves the entry points from the libEGL surfman already loaded, for the display of
-    /// the context current on this thread.
-    pub fn load() -> Result<Self, String> {
+impl EglSymbols {
+    fn resolve() -> Result<Self, String> {
         // SAFETY: dlopen and dlsym with valid C strings; each symbol is cast to the signature
-        // the EGL 1.5 specification gives it. eglGetCurrentDisplay takes no arguments and
-        // returns EGL_NO_DISPLAY (null) when no context is current.
+        // the EGL 1.5 specification gives it.
         unsafe {
             let mut lib =
                 libc::dlopen(c"libEGL.so.1".as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD);
@@ -361,15 +354,10 @@ impl Egl {
                     Ok(f)
                 }
             };
-            let get_current_display = std::mem::transmute::<*mut c_void, GetCurrentDisplay>(
-                symbol(c"eglGetCurrentDisplay")?,
-            );
-            let display = get_current_display();
-            if display.is_null() {
-                return Err("no EGL context is current".into());
-            }
             Ok(Self {
-                display,
+                get_current_display: std::mem::transmute::<*mut c_void, GetCurrentDisplay>(symbol(
+                    c"eglGetCurrentDisplay",
+                )?),
                 swap_interval: std::mem::transmute::<*mut c_void, SwapInterval>(symbol(
                     c"eglSwapInterval",
                 )?),
@@ -381,13 +369,42 @@ impl Egl {
             })
         }
     }
+}
+
+/// The EGL display of the context current on this thread, with the calls surfman doesn't make:
+/// swap interval 0 (surfman keeps the default of 1, whose swaps wait for a frame callback the
+/// compositor may never send to an unmapped surface) and `eglTerminate` (surfman never
+/// terminates a display it didn't open; one left initialized is torn down by the driver's exit
+/// handler after the Wayland connection is gone).
+pub(crate) struct Egl {
+    display: EglDisplay,
+    symbols: EglSymbols,
+}
+
+impl Egl {
+    /// Resolves the entry points from the libEGL surfman already loaded (cached after the first
+    /// call), for the display of the context current on this thread.
+    pub fn load() -> Result<Self, String> {
+        static SYMBOLS: OnceLock<Result<EglSymbols, String>> = OnceLock::new();
+        let symbols = *SYMBOLS
+            .get_or_init(EglSymbols::resolve)
+            .as_ref()
+            .map_err(Clone::clone)?;
+        // SAFETY: eglGetCurrentDisplay takes no arguments and returns EGL_NO_DISPLAY (null)
+        // when no context is current.
+        let display = unsafe { (symbols.get_current_display)() };
+        if display.is_null() {
+            return Err("no EGL context is current".into());
+        }
+        Ok(Self { display, symbols })
+    }
 
     /// Swap interval 0 for the current context's draw surface.
     fn set_swap_interval_zero(&self) -> Result<(), String> {
         // SAFETY: a valid, initialized display with a current context and draw surface.
-        if unsafe { (self.swap_interval)(self.display, 0) } == 0 {
+        if unsafe { (self.symbols.swap_interval)(self.display, 0) } == 0 {
             return Err(format!("eglSwapInterval failed: {:#x}", unsafe {
-                (self.get_error)()
+                (self.symbols.get_error)()
             }));
         }
         Ok(())
@@ -396,7 +413,7 @@ impl Egl {
     pub(crate) fn vendor_and_version(&self) -> String {
         let query = |name| {
             // SAFETY: a valid display; the result is a static NUL-terminated string or null.
-            let s = unsafe { (self.query_string)(self.display, name) };
+            let s = unsafe { (self.symbols.query_string)(self.display, name) };
             if s.is_null() {
                 String::from("?")
             } else {
@@ -412,9 +429,9 @@ impl Egl {
     /// closes.
     pub fn terminate(self) -> Result<(), String> {
         // SAFETY: a valid display that nothing uses any more (the caller's promise).
-        if unsafe { (self.terminate)(self.display) } == 0 {
+        if unsafe { (self.symbols.terminate)(self.display) } == 0 {
             return Err(format!("eglTerminate failed: {:#x}", unsafe {
-                (self.get_error)()
+                (self.symbols.get_error)()
             }));
         }
         Ok(())

@@ -165,6 +165,8 @@
 
     // A frame's document, now and each time one loads: installed when it has the top's origin.
     var watched = new WeakSet(); // frame elements
+    var liveIframes = doc.getElementsByTagName('iframe');
+    var liveFrames = doc.getElementsByTagName('frame');
     function enter(element) {
       try {
         var inner = element.contentWindow;
@@ -178,25 +180,21 @@
       }
       enter(element);
     }
-    function frames(root) {
-      try {
-        var all = root.querySelectorAll('iframe, frame');
-        for (var i = 0; i < all.length; i++) frame(all[i]);
-      } catch (e) {}
+    function scanLiveFrames() {
+      for (var i = 0; i < liveIframes.length; i++) {
+        if (!watched.has(liveIframes[i])) frame(liveIframes[i]);
+      }
+      for (var j = 0; j < liveFrames.length; j++) {
+        if (!watched.has(liveFrames[j])) frame(liveFrames[j]);
+      }
     }
-    frames(doc);
+    scanLiveFrames();
     try {
-      // Only added elements are looked at, not the whole document on every change.
-      new win.MutationObserver(function (records) {
-        for (var r = 0; r < records.length; r++) {
-          var added = records[r].addedNodes;
-          for (var n = 0; n < added.length; n++) {
-            var node = added[n];
-            if (node.nodeType !== 1) continue;
-            if (node.localName === 'iframe' || node.localName === 'frame') frame(node);
-            else if (node.firstElementChild) frames(node);
-          }
-        }
+      // Live HTMLCollections let mutations on pages without frames return in O(1) without
+      // walking arbitrary newly-inserted DOM subtrees via querySelectorAll.
+      new win.MutationObserver(function () {
+        if (liveIframes.length === 0 && liveFrames.length === 0) return;
+        scanLiveFrames();
       }).observe(doc, { childList: true, subtree: true });
     } catch (e) {}
   }

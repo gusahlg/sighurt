@@ -21,7 +21,7 @@ use crate::hit_test::Target;
 use crate::text_edit::TextEditor;
 
 /// What the chrome shows of the browser: the core's state, as plain data.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     /// The tabs in tab-strip order. At most one is active.
     pub tabs: Vec<TabSnapshot>,
@@ -59,6 +59,24 @@ pub struct Snapshot {
     /// contained to [`MAX_TITLE`]; at most [`MAX_CHOICES`] choices; its input's starting text
     /// contained to [`MAX_INPUT`] (empty when secret).
     pub prompt: Option<PromptView>,
+}
+
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        // Compare cheap O(1) fields (especially `status`, which changes on every link hover)
+        // before scanning potentially dozens of long tab URLs.
+        self.can_go_back == other.can_go_back
+            && self.can_go_forward == other.can_go_forward
+            && self.fullscreen == other.fullscreen
+            && self.status == other.status
+            && self.keymap == other.keymap
+            && self.find == other.find
+            && self.prompt == other.prompt
+            && self.labels == other.labels
+            && self.commands == other.commands
+            && self.home == other.home
+            && self.tabs == other.tabs
+    }
 }
 
 /// A search in the page (`page.find`), as the chrome shows it.

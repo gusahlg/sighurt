@@ -35,3 +35,12 @@ and `create_software_adapter` only if that context cannot be made. Without the
 environment writes, Mesa uses the device the process was started with (the GPU, unless
 the process was launched with `LIBGL_ALWAYS_SOFTWARE`). The software adapter cannot
 force llvmpipe on its own. Sighurt's offscreen path does not set either variable.
+
+## Window surface allocation failure (`src/base/egl/surface.rs`, `src/wayland/device.rs`, `src/x11/device.rs`)
+
+`EGLBackedSurface::new_window` previously called `assert_ne!(egl_surface, egl::NO_SURFACE)`,
+panicking the whole browser on `EGL_BAD_ALLOC` (e.g. VRAM exhaustion) even though both callers
+already return `Result<Surface, Error>`. It now returns `Result<EGLBackedSurface, Error>` with
+`Error::SurfaceCreationFailed(egl.GetError().to_windowing_api_error())`, and `wayland/device.rs`
+checks `wl_egl_window_create` for null and destroys `egl_window` if `new_window` fails so
+nothing leaks.

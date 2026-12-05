@@ -40,6 +40,7 @@
 
 use std::cell::RefCell;
 use std::fmt;
+use std::sync::LazyLock;
 
 use sighurt_api::present::Frame;
 
@@ -119,6 +120,28 @@ thread_local! {
 
 /// RGB percents (0–100) for register `r * 42 + g * 6 + b`.
 const PALETTE: [[u8; 3]; COLORS] = palette();
+
+/// Precomputed sixel register definitions for all 252 palette entries (`#n;2;r;g;b`), copied
+/// directly into each frame's preamble in one slice write.
+static PALETTE_BYTES: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let mut out = Vec::with_capacity(COLORS * 16);
+    for (index, [red, green, blue]) in PALETTE.iter().enumerate() {
+        let mut buf = [0u8; 24];
+        buf[0] = b'#';
+        let mut at = 1 + write_dec(&mut buf[1..], u32::try_from(index).unwrap_or(0));
+        buf[at..at + 3].copy_from_slice(b";2;");
+        at += 3;
+        at += write_dec(&mut buf[at..], u32::from(*red));
+        buf[at] = b';';
+        at += 1;
+        at += write_dec(&mut buf[at..], u32::from(*green));
+        buf[at] = b';';
+        at += 1;
+        at += write_dec(&mut buf[at..], u32::from(*blue));
+        out.extend_from_slice(&buf[..at]);
+    }
+    out
+});
 
 const fn level_byte(level: u32, levels: u32) -> u32 {
     level * 255 / (levels - 1)
@@ -210,38 +233,36 @@ fn clip(
     Ok((width, height))
 }
 
-/// Premultiplied channel over black. Alpha 0 is black; alpha 255 keeps the
-/// channel; otherwise the channel is un-premultiplied and composited.
-#[inline]
+/// Premultiplied channel over black. Mathematically identical to un-premultiplying and
+/// compositing over black for all 65,536 `(channel, alpha)` pairs.
+#[inline(always)]
 fn over_black(channel: u8, alpha: u8) -> u8 {
-    match alpha {
-        0 => 0,
-        255 => channel,
-        _ => {
-            let straight = (u32::from(channel) * 255 + u32::from(alpha) / 2) / u32::from(alpha);
-            let straight = straight.min(255);
-            u8::try_from((straight * u32::from(alpha) + 127) / 255).unwrap_or(255)
-        }
-    }
+    channel.min(alpha)
 }
 
 /// Register index for a straight pixel. Levels are `(channel * n) >> 8`.
-#[inline]
+#[inline(always)]
 fn quantize(red: u8, green: u8, blue: u8) -> u8 {
     let red = (u16::from(red) * 6) >> 8;
     let green = (u16::from(green) * 7) >> 8;
     let blue = (u16::from(blue) * 6) >> 8;
-    u8::try_from(red * 42 + green * 6 + blue).unwrap_or(0)
+    (red * 42 + green * 6 + blue) as u8
 }
 
-#[inline]
+#[inline(always)]
 fn pixel_index(pixel: &[u8]) -> u8 {
     let alpha = pixel[3];
-    quantize(
-        over_black(pixel[2], alpha),
-        over_black(pixel[1], alpha),
-        over_black(pixel[0], alpha),
-    )
+    if alpha == 255 {
+        quantize(pixel[2], pixel[1], pixel[0])
+    } else if alpha == 0 {
+        0
+    } else {
+        quantize(
+            over_black(pixel[2], alpha),
+            over_black(pixel[1], alpha),
+            over_black(pixel[0], alpha),
+        )
+    }
 }
 
 /// The columns a colour has in one band: from `start` up to, not including,
@@ -258,10 +279,6 @@ impl Span {
         end: 0,
     };
 
-    fn is_empty(self) -> bool {
-        self.start >= self.end
-    }
-
     fn add(&mut self, start: usize, end: usize) {
         self.start = self.start.min(start);
         self.end = self.end.max(end);
@@ -269,7 +286,6 @@ impl Span {
 }
 
 /// Reused buffers for [`encode`]. One encoder per thread.
-#[derive(Default)]
 struct Encoder {
     /// Palette index of each pixel in the current 6-row band, row-major. Only
     /// when the band is scanned.
@@ -278,6 +294,19 @@ struct Encoder {
     /// the band is scanned instead. All zero between bands: each colour's span
     /// is cleared once it is written.
     masks: Vec<u8>,
+    /// Reused per-colour column spans for the current band, reset to [`Span::EMPTY`] for each
+    /// active colour as it is emitted so bands never zero all 252 slots.
+    spans: [Span; COLORS],
+}
+
+impl Default for Encoder {
+    fn default() -> Self {
+        Self {
+            indices: Vec::new(),
+            masks: Vec::new(),
+            spans: [Span::EMPTY; COLORS],
+        }
+    }
 }
 
 impl Encoder {
@@ -305,7 +334,8 @@ impl Encoder {
         scan: bool,
     ) -> Result<Vec<u8>, Error> {
         self.prepare(width, scan);
-        let mut out = Out::new(max_bytes);
+        let hint = (width.saturating_mul(height) / 4).clamp(4096, 262_144);
+        let mut out = Out::with_hint(max_bytes, hint);
         emit_preamble(&mut out, place, width, height);
         if out.over {
             return out.finish();
@@ -315,25 +345,35 @@ impl Encoder {
             if band > 0 {
                 out.byte(b'-');
             }
-            let mut spans = [Span::EMPTY; COLORS];
-            self.paint_band(frame, band, width, &mut spans, scan);
+            let active = self.paint_band(frame, band, width, scan);
             let mut first = true;
-            for (color, span) in spans.iter().enumerate() {
-                if span.is_empty() {
-                    continue;
-                }
-                if !first {
-                    out.byte(b'$');
-                }
-                first = false;
-                let index = u8::try_from(color).unwrap_or(0);
-                emit_select(&mut out, index);
-                if scan {
-                    emit_sixels_scan(&mut out, &self.indices[..width * 6], width, index);
-                } else {
-                    let masks = &mut self.masks[color * width..(color + 1) * width];
-                    emit_sixels(&mut out, masks, *span);
-                    masks[span.start..span.end].fill(0);
+            for (word_idx, &word) in active.iter().enumerate() {
+                let mut bits = word;
+                let base = word_idx * 64;
+                while bits != 0 {
+                    let bit = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let color = base + bit;
+                    let span = self.spans[color];
+                    self.spans[color] = Span::EMPTY;
+                    if !out.over {
+                        if !first {
+                            out.byte(b'$');
+                        }
+                        first = false;
+                        let index = color as u8;
+                        emit_select(&mut out, index);
+                        if scan {
+                            emit_sixels_scan(&mut out, &self.indices[..width * 6], width, index);
+                        } else {
+                            let masks = &mut self.masks[color * width..(color + 1) * width];
+                            emit_sixels(&mut out, masks, span);
+                            masks[span.start..span.end].fill(0);
+                        }
+                    } else if !scan {
+                        let masks = &mut self.masks[color * width..(color + 1) * width];
+                        masks[span.start..span.end].fill(0);
+                    }
                 }
             }
             if out.over {
@@ -345,39 +385,43 @@ impl Encoder {
     }
 
     /// Quantizes band `band`, one run of equal pixels at a time, into the
-    /// colours' masks (or, when `scan`, into `indices`), and widens each
-    /// colour's span to the columns it has.
-    fn paint_band(
-        &mut self,
-        frame: &Frame<'_>,
-        band: usize,
-        width: usize,
-        spans: &mut [Span; COLORS],
-        scan: bool,
-    ) {
+    /// colours' masks (or, when `scan`, into `indices`), widens each active
+    /// colour's span, and returns the bitset of colours present in the band.
+    fn paint_band(&mut self, frame: &Frame<'_>, band: usize, width: usize, scan: bool) -> [u64; 4] {
+        let mut active = [0u64; 4];
         for row in 0..6 {
             let start = (band * 6 + row) * frame.stride;
             let pixels = frame.pixels[start..start + width * 4].as_chunks::<4>().0;
+            let bit = 1u8 << row;
+            let row_offset = row * width;
             let mut x = 0;
             while x < width {
                 let pixel = pixels[x];
+                let pixel_word = u32::from_ne_bytes(pixel);
                 let index = pixel_index(&pixel);
                 let mut end = x + 1;
-                while end < width && pixels[end] == pixel {
+                while end < width && u32::from_ne_bytes(pixels[end]) == pixel_word {
                     end += 1;
                 }
-                spans[usize::from(index)].add(x, end);
+                let color = usize::from(index);
+                active[color >> 6] |= 1u64 << (color & 63);
+                self.spans[color].add(x, end);
                 if scan {
-                    self.indices[row * width + x..row * width + end].fill(index);
+                    self.indices[row_offset + x..row_offset + end].fill(index);
                 } else {
-                    let masks = &mut self.masks[usize::from(index) * width..];
-                    for mask in &mut masks[x..end] {
-                        *mask |= 1 << row;
+                    let base = color * width;
+                    if row == 0 {
+                        self.masks[base + x..base + end].fill(1);
+                    } else {
+                        for mask in &mut self.masks[base + x..base + end] {
+                            *mask |= bit;
+                        }
                     }
                 }
                 x = end;
             }
         }
+        active
     }
 }
 
@@ -406,21 +450,7 @@ fn emit_preamble(out: &mut Out, place: CellRect, width: usize, height: usize) {
     at += 1;
     at += write_dec(&mut buf[at..], u32::try_from(height).unwrap_or(u32::MAX));
     out.push(&buf[..at]);
-    for (index, [red, green, blue]) in PALETTE.iter().enumerate() {
-        let mut buf = [0u8; 24];
-        buf[0] = b'#';
-        let mut at = 1 + write_dec(&mut buf[1..], u32::try_from(index).unwrap_or(0));
-        buf[at..at + 3].copy_from_slice(b";2;");
-        at += 3;
-        at += write_dec(&mut buf[at..], u32::from(*red));
-        buf[at] = b';';
-        at += 1;
-        at += write_dec(&mut buf[at..], u32::from(*green));
-        buf[at] = b';';
-        at += 1;
-        at += write_dec(&mut buf[at..], u32::from(*blue));
-        out.push(&buf[..at]);
-    }
+    out.push(&PALETTE_BYTES);
 }
 
 /// Selects register `index` (`#n`). Every register is defined in the preamble.
@@ -431,24 +461,96 @@ fn emit_select(out: &mut Out, index: u8) {
     out.push(&buf[..at]);
 }
 
+/// Two-digit ASCII decimal lookup table for `00..=99` so common short runs skip integer division.
+const DEC_2: &[u8; 200] = b"\
+0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+
+#[inline(always)]
+fn push_run_unchecked(buf: &mut Vec<u8>, value: u8, count: usize) {
+    let ch = b'?' + value;
+    if count == 1 {
+        buf.push(ch);
+    } else if count == 2 {
+        buf.extend_from_slice(&[ch, ch]);
+    } else if count < 10 {
+        buf.extend_from_slice(&[b'!', b'0' + count as u8, ch]);
+    } else if count < 100 {
+        let i = count * 2;
+        buf.extend_from_slice(&[b'!', DEC_2[i], DEC_2[i + 1], ch]);
+    } else if count < 1000 {
+        let hi = count / 100;
+        let lo = (count % 100) * 2;
+        buf.extend_from_slice(&[b'!', b'0' + hi as u8, DEC_2[lo], DEC_2[lo + 1], ch]);
+    } else {
+        let mut tmp = [0u8; 8];
+        tmp[0] = b'!';
+        let at = 1 + write_dec(&mut tmp[1..], u32::try_from(count).unwrap_or(u32::MAX));
+        tmp[at] = ch;
+        buf.extend_from_slice(&tmp[..=at]);
+    }
+}
+
 /// Sixel bytes for one colour of a band, whose columns are `span`: the empty
 /// sixels before it as runs, then its own. Trailing zero sixels are omitted.
 fn emit_sixels(out: &mut Out, masks: &[u8], span: Span) {
+    // Every run of length `n >= 1` writes at most `n` bytes (1 for 1, 2 for 2, 3 for 3..9, etc.),
+    // so emitting columns `0..span.end` writes at most `span.end` bytes. When the cap has room
+    // for the whole colour, write directly to `out.buf` without per-run cap checks.
+    if !out.over && out.buf.len().saturating_add(span.end) <= out.max {
+        let buf = &mut out.buf;
+        let mut x = 0;
+        while x < span.start {
+            let count = (span.start - x).min(REPEAT_MAX);
+            push_run_unchecked(buf, 0, count);
+            x += count;
+        }
+        let slice = &masks[span.start..span.end];
+        let mut i = 0;
+        let len = slice.len();
+        while i < len {
+            let value = slice[i];
+            let limit = (len - i).min(REPEAT_MAX);
+            let mut count = 1;
+            if limit >= 8 {
+                let splat = u64::from_ne_bytes([value; 8]);
+                while count + 8 <= limit
+                    && u64::from_ne_bytes(slice[i + count..i + count + 8].try_into().unwrap())
+                        == splat
+                {
+                    count += 8;
+                }
+            }
+            while count < limit && slice[i + count] == value {
+                count += 1;
+            }
+            push_run_unchecked(buf, value, count);
+            i += count;
+        }
+        out.produced = buf.len();
+        return;
+    }
     let mut x = 0;
     while x < span.start {
         let count = (span.start - x).min(REPEAT_MAX);
         emit_run(out, 0, count);
         x += count;
     }
-    let end = span.end;
-    while x < end {
-        let value = masks[x];
+    let slice = &masks[span.start..span.end];
+    let mut i = 0;
+    let len = slice.len();
+    while i < len {
+        let value = slice[i];
+        let limit = (len - i).min(REPEAT_MAX);
         let mut count = 1;
-        while x + count < end && count < REPEAT_MAX && masks[x + count] == value {
+        while count < limit && slice[i + count] == value {
             count += 1;
         }
         emit_run(out, value, count);
-        x += count;
+        i += count;
     }
 }
 
@@ -523,9 +625,9 @@ struct Out {
 }
 
 impl Out {
-    fn new(max: usize) -> Self {
+    fn with_hint(max: usize, hint: usize) -> Self {
         Self {
-            buf: Vec::with_capacity(1024.min(max)),
+            buf: Vec::with_capacity(hint.min(max)),
             max,
             produced: 0,
             over: false,
@@ -632,6 +734,29 @@ mod tests {
         let spec = std::str::from_utf8(&rest[..end]).unwrap();
         let (width, height) = spec.split_once(';').unwrap();
         (width.parse().unwrap(), height.parse().unwrap())
+    }
+
+    #[test]
+    fn over_black_matches_unpremultiply_composite_for_all_pairs() {
+        for alpha in 0u8..=255 {
+            for channel in 0u8..=255 {
+                let reference = match alpha {
+                    0 => 0,
+                    255 => channel,
+                    _ => {
+                        let straight =
+                            (u32::from(channel) * 255 + u32::from(alpha) / 2) / u32::from(alpha);
+                        let straight = straight.min(255);
+                        ((straight * u32::from(alpha) + 127) / 255) as u8
+                    }
+                };
+                assert_eq!(
+                    over_black(channel, alpha),
+                    reference,
+                    "({channel}, {alpha})"
+                );
+            }
+        }
     }
 
     #[test]

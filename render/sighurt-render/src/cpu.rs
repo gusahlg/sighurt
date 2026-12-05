@@ -174,7 +174,16 @@ impl Backend for CpuBackend {
             }
         }
         self.scratch = scratch;
-        self.last.insert(surface, (*metrics, scene.clone()));
+        match self.last.entry(surface) {
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                let (stored_metrics, stored_scene) = entry.get_mut();
+                *stored_metrics = *metrics;
+                stored_scene.copy_from(scene);
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert((*metrics, scene.clone()));
+            }
+        }
         let took = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.stats.frames += 1;
         self.stats.max_render_us = self.stats.max_render_us.max(took);
@@ -200,11 +209,27 @@ fn draw(
     fonts: &FontSystemHandle,
     glyphs: &mut GlyphCache,
 ) {
-    let Rgba { r, g, b, a } = bgra(scene.clear);
-    pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, a));
+    let clear = bgra(scene.clear);
+    if clear.a == 255 {
+        pixmap
+            .data_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .fill([clear.r, clear.g, clear.b, 255]);
+    } else if clear.a == 0 {
+        pixmap.data_mut().fill(0);
+    } else {
+        pixmap.fill(tiny_skia::Color::from_rgba8(
+            clear.r, clear.g, clear.b, clear.a,
+        ));
+    }
+    let opaque_target = clear.a == 255;
     let transform = shape::transform(mapping);
     for item in &scene.items {
         if let Kind::Text { run, color } = item.kind {
+            if color.a == 0 {
+                continue;
+            }
             let clip = match item.clip {
                 Some(clip) => mapping.snap(clip),
                 None => {
@@ -219,6 +244,7 @@ fn draw(
                     run,
                     bgra(color),
                     clip,
+                    opaque_target,
                     fonts,
                     glyphs,
                 );
@@ -236,8 +262,11 @@ fn draw(
         let mask = mask.as_ref();
         match item.kind {
             Kind::Rect { rect, color } => {
+                if color.a == 0 {
+                    continue;
+                }
                 if let Some(rect) = mapping.snap(rect).and_then(skia_rect) {
-                    pixmap.fill_rect(rect, &paint(bgra(color)), Transform::identity(), mask);
+                    fill_rect(&mut pixmap, rect, bgra(color), mask);
                 }
             }
             Kind::RoundedRect {
@@ -245,6 +274,9 @@ fn draw(
                 radius,
                 color,
             } => {
+                if color.a == 0 {
+                    continue;
+                }
                 if let Some(rect) = mapping.snap(rect).and_then(skia_rect) {
                     let radius = radius * mapping.scale();
                     fill_rounded(&mut pixmap, rect, radius, bgra(color), mask);
@@ -259,13 +291,36 @@ fn draw(
                 let Some(bordered) = mapping.bordered(rect, radius) else {
                     continue;
                 };
-                if let Some(outer) = skia_rect(bordered.outer) {
-                    let radius = bordered.outer_radius;
-                    fill_rounded(&mut pixmap, outer, radius, bgra(border), mask);
+                if mask.is_none() && border.a == 255 && fill.a == 255 {
+                    if let (Some(outer), Some((inner, inner_radius))) = (
+                        skia_rect(bordered.outer),
+                        bordered
+                            .inner
+                            .and_then(|(inner, r)| Some((skia_rect(inner)?, r))),
+                    ) {
+                        fill_bordered_opaque(
+                            &mut pixmap,
+                            outer,
+                            bordered.outer_radius,
+                            inner,
+                            inner_radius,
+                            bgra(border),
+                            bgra(fill),
+                        );
+                        continue;
+                    }
                 }
-                if let Some((inner, radius)) = bordered.inner {
-                    if let Some(inner) = skia_rect(inner) {
-                        fill_rounded(&mut pixmap, inner, radius, bgra(fill), mask);
+                if border.a != 0 {
+                    if let Some(outer) = skia_rect(bordered.outer) {
+                        let radius = bordered.outer_radius;
+                        fill_rounded(&mut pixmap, outer, radius, bgra(border), mask);
+                    }
+                }
+                if fill.a != 0 {
+                    if let Some((inner, radius)) = bordered.inner {
+                        if let Some(inner) = skia_rect(inner) {
+                            fill_rounded(&mut pixmap, inner, radius, bgra(fill), mask);
+                        }
                     }
                 }
             }
@@ -274,6 +329,9 @@ fn draw(
                 color,
                 stroke,
             } => {
+                if color.a == 0 {
+                    continue;
+                }
                 if let Some(path) = shape::skia_path(scene.path(path)) {
                     let color = bgra(color);
                     shape::paint_path(&mut pixmap, &path, color, stroke, transform, mask);
@@ -294,6 +352,7 @@ fn text(
     run: crate::scene::RunId,
     color: Rgba,
     clip: PixelRect,
+    opaque_target: bool,
     fonts: &FontSystemHandle,
     glyphs: &mut GlyphCache,
 ) {
@@ -304,41 +363,86 @@ fn text(
         (clip.right as i32).min(width),
         (clip.bottom as i32).min(height),
     );
+    if clip.0 >= clip.2 || clip.1 >= clip.3 {
+        return;
+    }
     let run = scene.run(run);
     let data = pixmap.data_mut();
+    let opaque = [color.r, color.g, color.b, 255];
     for glyph in &run.glyphs {
         let (x, y, key) = glyph_physical(mapping, run, glyph);
-        let Some(image) = glyphs.image(fonts, key) else {
-            continue;
-        };
-        let (w, h) = (image.placement.width as i32, image.placement.height as i32);
-        let x0 = x + image.placement.left;
-        let y0 = y - image.placement.top;
-        let (left, right) = (x0.max(clip.0), (x0 + w).min(clip.2));
-        if left >= right {
-            continue;
-        }
-        let columns = (right - left) as usize;
-        for row in (y0.max(clip.1))..((y0 + h).min(clip.3)) {
-            let source = ((row - y0) * w + (left - x0)) as usize;
-            let target = ((row * width + left) * 4) as usize;
-            let pixels = data[target..target + columns * 4].as_chunks_mut::<4>().0;
-            match image.content {
-                SwashContent::Mask => {
-                    let coverage = &image.data[source..source + columns];
-                    for (pixel, &coverage) in pixels.iter_mut().zip(coverage) {
-                        blend(pixel, color, coverage);
-                    }
-                }
-                SwashContent::Color => {
-                    let colors = &image.data[source * 4..(source + columns) * 4];
-                    for (pixel, &[r, g, b, a]) in pixels.iter_mut().zip(colors.as_chunks().0) {
-                        blend(pixel, bgra(Rgba { r, g, b, a }), 255);
-                    }
-                }
-                SwashContent::SubpixelMask => {}
+        glyphs.with_image(fonts, key, |image| {
+            let (w, h) = (image.placement.width as i32, image.placement.height as i32);
+            let x0 = x + image.placement.left;
+            let y0 = y - image.placement.top;
+            let (left, right) = (x0.max(clip.0), (x0 + w).min(clip.2));
+            if left >= right {
+                return;
             }
-        }
+            let columns = (right - left) as usize;
+            for row in (y0.max(clip.1))..((y0 + h).min(clip.3)) {
+                let source = ((row - y0) * w + (left - x0)) as usize;
+                let target = ((row * width + left) * 4) as usize;
+                let pixels = data[target..target + columns * 4].as_chunks_mut::<4>().0;
+                match image.content {
+                    SwashContent::Mask if color.a == 255 && opaque_target => {
+                        let coverage = &image.data[source..source + columns];
+                        for (pixel, &cov) in pixels.iter_mut().zip(coverage) {
+                            if cov == 0 {
+                                continue;
+                            }
+                            if cov == 255 {
+                                *pixel = opaque;
+                                continue;
+                            }
+                            let keep = 255 - cov;
+                            pixel[0] = mul(color.r, cov) + mul(pixel[0], keep);
+                            pixel[1] = mul(color.g, cov) + mul(pixel[1], keep);
+                            pixel[2] = mul(color.b, cov) + mul(pixel[2], keep);
+                        }
+                    }
+                    SwashContent::Mask if color.a == 255 => {
+                        let coverage = &image.data[source..source + columns];
+                        for (pixel, &cov) in pixels.iter_mut().zip(coverage) {
+                            if cov == 0 {
+                                continue;
+                            }
+                            if cov == 255 {
+                                *pixel = opaque;
+                                continue;
+                            }
+                            let keep = 255 - cov;
+                            pixel[0] = mul(color.r, cov).saturating_add(mul(pixel[0], keep));
+                            pixel[1] = mul(color.g, cov).saturating_add(mul(pixel[1], keep));
+                            pixel[2] = mul(color.b, cov).saturating_add(mul(pixel[2], keep));
+                            pixel[3] = cov.saturating_add(mul(pixel[3], keep));
+                        }
+                    }
+                    SwashContent::Mask => {
+                        let coverage = &image.data[source..source + columns];
+                        for (pixel, &cov) in pixels.iter_mut().zip(coverage) {
+                            if cov != 0 {
+                                blend(pixel, color, cov);
+                            }
+                        }
+                    }
+                    SwashContent::Color => {
+                        let colors = &image.data[source * 4..(source + columns) * 4];
+                        for (pixel, &[r, g, b, a]) in pixels.iter_mut().zip(colors.as_chunks().0) {
+                            if a == 0 {
+                                continue;
+                            }
+                            if a == 255 {
+                                *pixel = [b, g, r, 255];
+                            } else {
+                                blend(pixel, bgra(Rgba { r, g, b, a }), 255);
+                            }
+                        }
+                    }
+                    SwashContent::SubpixelMask => {}
+                }
+            }
+        });
     }
 }
 
@@ -364,6 +468,156 @@ fn bgra(color: Rgba) -> Rgba {
     }
 }
 
+/// Direct row fill for an integer-snapped, opaque, unclipped rectangle.
+fn fill_rect_opaque(
+    pixmap: &mut PixmapMut<'_>,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    color: Rgba,
+) {
+    let (w, h) = (pixmap.width() as i32, pixmap.height() as i32);
+    let x0 = left.max(0);
+    let y0 = top.max(0);
+    let x1 = right.min(w);
+    let y1 = bottom.min(h);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let px = [color.r, color.g, color.b, 255];
+    let stride = pixmap.width() as usize;
+    let pixels = pixmap.data_mut().as_chunks_mut::<4>().0;
+    let (x0, x1) = (x0 as usize, x1 as usize);
+    for y in y0 as usize..y1 as usize {
+        let row = y * stride;
+        pixels[row + x0..row + x1].fill(px);
+    }
+}
+
+fn fill_rect(pixmap: &mut PixmapMut<'_>, rect: Rect, color: Rgba, mask: Option<&Mask>) {
+    if mask.is_none()
+        && color.a == 255
+        && rect.left().fract() == 0.0
+        && rect.top().fract() == 0.0
+        && rect.right().fract() == 0.0
+        && rect.bottom().fract() == 0.0
+    {
+        fill_rect_opaque(
+            pixmap,
+            rect.left() as i32,
+            rect.top() as i32,
+            rect.right() as i32,
+            rect.bottom() as i32,
+            color,
+        );
+        return;
+    }
+    pixmap.fill_rect(rect, &paint(color), Transform::identity(), mask);
+}
+
+/// Fills a rounded rectangle path restricted to the horizontal row band `band_top..band_bottom`
+/// of `pixmap` without allocating, by constructing a sub-`PixmapMut` over those rows.
+fn fill_rounded_band(
+    pixmap: &mut PixmapMut<'_>,
+    path: &tiny_skia::Path,
+    color: Rgba,
+    band_top: i32,
+    band_bottom: i32,
+) {
+    let width = pixmap.width();
+    let height = pixmap.height() as i32;
+    let y0 = band_top.max(0);
+    let y1 = band_bottom.min(height);
+    if y0 >= y1 {
+        return;
+    }
+    let row_bytes = width as usize * 4;
+    let slice = &mut pixmap.data_mut()[y0 as usize * row_bytes..y1 as usize * row_bytes];
+    if let Some(mut sub) = PixmapMut::from_bytes(slice, width, (y1 - y0) as u32) {
+        sub.fill_path(
+            path,
+            &paint(color),
+            FillRule::Winding,
+            Transform::from_translate(0.0, -(y0 as f32)),
+            None,
+        );
+    }
+}
+
+/// Paints an opaque unclipped bordered rounded rectangle without double-filling the interior
+/// rows between the top and bottom corner bands.
+fn fill_bordered_opaque(
+    pixmap: &mut PixmapMut<'_>,
+    outer: Rect,
+    outer_radius: f32,
+    inner: Rect,
+    inner_radius: f32,
+    border: Rgba,
+    fill: Rgba,
+) {
+    let clamped_outer_r = outer_radius
+        .min(outer.width() / 2.0)
+        .min(outer.height() / 2.0)
+        .max(0.0);
+    let clamped_inner_r = inner_radius
+        .min(inner.width() / 2.0)
+        .min(inner.height() / 2.0)
+        .max(0.0);
+    if clamped_outer_r == 0.0 && clamped_inner_r == 0.0 {
+        let (ol, ot, or, ob) = (
+            outer.left() as i32,
+            outer.top() as i32,
+            outer.right() as i32,
+            outer.bottom() as i32,
+        );
+        let (il, it, ir, ib) = (
+            inner.left() as i32,
+            inner.top() as i32,
+            inner.right() as i32,
+            inner.bottom() as i32,
+        );
+        fill_rect_opaque(pixmap, ol, ot, or, it, border);
+        fill_rect_opaque(pixmap, ol, ib, or, ob, border);
+        fill_rect_opaque(pixmap, ol, it, il, ib, border);
+        fill_rect_opaque(pixmap, ir, it, or, ib, border);
+        fill_rect_opaque(pixmap, il, it, ir, ib, fill);
+        return;
+    }
+    let top_cut = (outer.top() + clamped_outer_r)
+        .max(inner.top() + clamped_inner_r)
+        .ceil() as i32;
+    let bot_cut = (outer.bottom() - clamped_outer_r)
+        .min(inner.bottom() - clamped_inner_r)
+        .floor() as i32;
+    if top_cut >= bot_cut {
+        fill_rounded(pixmap, outer, outer_radius, border, None);
+        fill_rounded(pixmap, inner, inner_radius, fill, None);
+        return;
+    }
+    let Some(outer_path) = rounded_rect(outer, outer_radius) else {
+        return;
+    };
+    let Some(inner_path) = rounded_rect(inner, inner_radius) else {
+        fill_rounded(pixmap, outer, outer_radius, border, None);
+        return;
+    };
+    let ot = outer.top().floor() as i32;
+    let ob = outer.bottom().ceil() as i32;
+    // Top corner band.
+    fill_rounded_band(pixmap, &outer_path, border, ot, top_cut);
+    fill_rounded_band(pixmap, &inner_path, fill, ot, top_cut);
+    // Middle flat band: single write per pixel (left border, interior fill, right border).
+    let (ol, or) = (outer.left() as i32, outer.right() as i32);
+    let (il, ir) = (inner.left() as i32, inner.right() as i32);
+    fill_rect_opaque(pixmap, ol, top_cut, il, bot_cut, border);
+    fill_rect_opaque(pixmap, il, top_cut, ir, bot_cut, fill);
+    fill_rect_opaque(pixmap, ir, top_cut, or, bot_cut, border);
+    // Bottom corner band.
+    fill_rounded_band(pixmap, &outer_path, border, bot_cut, ob);
+    fill_rounded_band(pixmap, &inner_path, fill, bot_cut, ob);
+}
+
 fn fill_rounded(
     pixmap: &mut PixmapMut<'_>,
     rect: Rect,
@@ -371,7 +625,36 @@ fn fill_rounded(
     color: Rgba,
     mask: Option<&Mask>,
 ) {
-    if let Some(path) = rounded_rect(rect, radius) {
+    let clamped = radius
+        .min(rect.width() / 2.0)
+        .min(rect.height() / 2.0)
+        .max(0.0);
+    if clamped == 0.0 {
+        fill_rect(pixmap, rect, color, mask);
+        return;
+    }
+    if mask.is_none() && color.a == 255 {
+        let top_cut = (rect.top() + clamped).ceil() as i32;
+        let bot_cut = (rect.bottom() - clamped).floor() as i32;
+        if top_cut < bot_cut && rect.left().fract() == 0.0 && rect.right().fract() == 0.0 {
+            if let Some(path) = rounded_rect(rect, clamped) {
+                let ot = rect.top().floor() as i32;
+                let ob = rect.bottom().ceil() as i32;
+                fill_rounded_band(pixmap, &path, color, ot, top_cut);
+                fill_rect_opaque(
+                    pixmap,
+                    rect.left() as i32,
+                    top_cut,
+                    rect.right() as i32,
+                    bot_cut,
+                    color,
+                );
+                fill_rounded_band(pixmap, &path, color, bot_cut, ob);
+            }
+            return;
+        }
+    }
+    if let Some(path) = rounded_rect(rect, clamped) {
         let transform = Transform::identity();
         pixmap.fill_path(&path, &paint(color), FillRule::Winding, transform, mask);
     }
@@ -425,14 +708,26 @@ fn blend(pixel: &mut [u8; 4], color: Rgba, coverage: u8) {
     }
 }
 
-/// `a × b / 255`, rounded.
+/// `a × b / 255`, rounded (bit-identical to `((a * b + 127) / 255) as u8` for all 65,536 pairs).
+#[inline(always)]
 fn mul(a: u8, b: u8) -> u8 {
-    ((u16::from(a) * u16::from(b) + 127) / 255) as u8
+    let t = u32::from(a) * u32::from(b) + 128;
+    ((t + (t >> 8)) >> 8) as u8
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_mul_matches_exact_division_for_all_pairs() {
+        for a in 0u8..=255 {
+            for b in 0u8..=255 {
+                let exact = ((u16::from(a) * u16::from(b) + 127) / 255) as u8;
+                assert_eq!(mul(a, b), exact, "mismatch for ({a}, {b})");
+            }
+        }
+    }
 
     #[test]
     fn blending_is_premultiplied_source_over() {

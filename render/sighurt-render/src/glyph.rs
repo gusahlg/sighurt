@@ -56,7 +56,10 @@ impl GlyphCache {
     ) -> Option<Cow<'_, SwashImage>> {
         let swash = self.swash.get_or_insert_with(SwashCache::new);
         if swash.image_cache.contains_key(&key) {
-            return swash.image_cache[&key].as_ref().map(Cow::Borrowed);
+            return swash
+                .image_cache
+                .get(&key)
+                .and_then(|image| image.as_ref().map(Cow::Borrowed));
         }
         if swash.image_cache.len() >= MAX_GLYPHS || self.bytes >= MAX_GLYPH_BYTES {
             return rasterize(fonts, swash, key).map(Cow::Owned);
@@ -65,6 +68,28 @@ impl GlyphCache {
         self.bytes += image.as_ref().map_or(0, |image| image.data.len());
         let slot = swash.image_cache.entry(key).or_insert(image);
         slot.as_ref().map(Cow::Borrowed)
+    }
+
+    /// Calls `f` with the cached or rasterized image of `key`, doing a single hash lookup on a
+    /// cache hit; does nothing for a glyph with no image.
+    #[inline]
+    pub fn with_image<R>(
+        &mut self,
+        fonts: &FontSystemHandle,
+        key: CacheKey,
+        f: impl FnOnce(&SwashImage) -> R,
+    ) -> Option<R> {
+        let swash = self.swash.get_or_insert_with(SwashCache::new);
+        if let Some(slot) = swash.image_cache.get(&key) {
+            return slot.as_ref().map(f);
+        }
+        if swash.image_cache.len() >= MAX_GLYPHS || self.bytes >= MAX_GLYPH_BYTES {
+            return rasterize(fonts, swash, key).as_ref().map(f);
+        }
+        let image = rasterize(fonts, swash, key);
+        self.bytes += image.as_ref().map_or(0, |image| image.data.len());
+        let slot = swash.image_cache.entry(key).or_insert(image);
+        slot.as_ref().map(f)
     }
 
     /// Whether it admits nothing more: its glyphs or its bytes are at their budget.

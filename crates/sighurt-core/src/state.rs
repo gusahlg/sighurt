@@ -827,10 +827,29 @@ pub struct BrowserState {
     engaged: BTreeSet<ViewId>,
     /// What [`crate::actions`] keeps.
     pub(crate) actions: crate::actions::Actions,
+    /// Unique identifier for this `BrowserState` instance (for snapshot caches).
+    instance_id: u64,
+    /// Incremented on every `update` that can change any tab's strip data (id, title, url,
+    /// content, error, engine, switching_to, loading, active).
+    tabs_revision: u64,
 }
 
 /// Applies `event` to `state` and returns what the executable should do.
 pub fn update(state: &mut BrowserState, event: BrowserEvent) -> Vec<Effect> {
+    let tabs_unchanged = matches!(
+        &event,
+        BrowserEvent::Engine {
+            event: EngineEvent::StatusTextChanged { .. }
+                | EngineEvent::CursorChanged { .. }
+                | EngineEvent::TextInputChanged { .. }
+                | EngineEvent::FrameReady { .. }
+                | EngineEvent::SemanticsChanged { .. },
+            ..
+        }
+    );
+    if !tabs_unchanged {
+        state.tabs_revision = state.tabs_revision.wrapping_add(1);
+    }
     let mut fx = Fx::default();
     if let BrowserEvent::Keyboard { at, .. }
     | BrowserEvent::Pointer { at, .. }
@@ -1491,7 +1510,24 @@ impl BrowserState {
             hint_pick: None,
             engaged: BTreeSet::new(),
             actions: Default::default(),
+            instance_id: {
+                static NEXT_INSTANCE: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(1);
+                NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
+            tabs_revision: 0,
         }
+    }
+
+    /// Unique identifier for this `BrowserState` instance.
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    /// Monotonic revision counter bumped on any `update` that may modify a tab's strip fields
+    /// (title, url, content, error, engine, switching_to, loading, active, or tab order).
+    pub fn tabs_revision(&self) -> u64 {
+        self.tabs_revision
     }
 
     /// The configuration in use.

@@ -349,9 +349,12 @@ fn keep_webkit_off_sigusr1() {
 
 /// WebKit settings its web processes inherit, unless the environment sets them already: no GL
 /// video sink, which paints H.264 and AV1 from software decoders solid green (it imports their
-/// YU12 DMA-BUFs; `experiments/wpe-issues/REPORT.md`), and no accessibility bus, which `sig`
-/// doesn't provide (each web process warned that it couldn't connect). Changes the
-/// environment, so it runs before any thread.
+/// YU12 DMA-BUFs; `experiments/wpe-issues/REPORT.md`), no accessibility bus, which `sig`
+/// doesn't provide (each web process warned that it couldn't connect), and on NVIDIA DRM
+/// drivers, Skia CPU tile painting (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`), which avoids silent
+/// black tiles under VRAM pressure, cuts per-tab VRAM ~3x, and cuts first-frame latency while
+/// keeping zero-copy DMA-BUF presentation and hardware WebGL. Changes the environment, so it
+/// runs before any thread.
 #[cfg(feature = "engine-wpe")]
 fn webkit_environment() {
     for (name, value) in [
@@ -362,6 +365,30 @@ fn webkit_environment() {
             std::env::set_var(name, value);
         }
     }
+    if std::env::var_os("WEBKIT_SKIA_ENABLE_CPU_RENDERING").is_none() && has_nvidia_drm() {
+        std::env::set_var("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1");
+    }
+}
+
+/// Whether any DRM device on this host is bound to the `nvidia` kernel driver.
+#[cfg(feature = "engine-wpe")]
+fn has_nvidia_drm() -> bool {
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        if !name.starts_with("card") || name.contains('-') {
+            return false;
+        }
+        std::fs::read_link(entry.path().join("device/driver"))
+            .ok()
+            .and_then(|link| link.file_name().map(|f| f == "nvidia"))
+            .unwrap_or(false)
+    })
 }
 
 /// The signals `sig` handles: each handler raises its request's flag, then writes a byte to a

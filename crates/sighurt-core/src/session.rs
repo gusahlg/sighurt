@@ -14,6 +14,7 @@
 //! Must not own: reading or writing files.
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
@@ -80,7 +81,47 @@ pub struct SessionSegment {
 impl Session {
     /// The session as text, for the executable to write.
     pub fn to_text(&self) -> String {
-        toml::to_string(self).expect("a session is plain data")
+        let mut out = String::with_capacity(64 + self.tabs.len() * 240);
+        let _ = writeln!(out, "version = {}", self.version);
+        let _ = writeln!(out, "active = {}", self.active);
+        if self.tabs.is_empty() {
+            out.push_str("tabs = []\n");
+            return out;
+        }
+        for tab in &self.tabs {
+            out.push_str("\n[[tabs]]\n");
+            let _ = writeln!(out, "current = {}", tab.current);
+            out.push_str("zoom = ");
+            write_toml_f64(&mut out, tab.zoom);
+            out.push('\n');
+            if tab.segments.is_empty() {
+                out.push_str("segments = []\n");
+                continue;
+            }
+            for seg in &tab.segments {
+                out.push_str("\n[[tabs.segments]]\n");
+                if let Some(engine) = &seg.engine {
+                    out.push_str("engine = ");
+                    write_toml_str(&mut out, engine);
+                    out.push('\n');
+                }
+                out.push_str("entries = [");
+                for (i, entry) in seg.entries.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    write_toml_str(&mut out, entry);
+                }
+                out.push_str("]\n");
+                let _ = writeln!(out, "current = {}", seg.current);
+                if let Some(title) = &seg.title {
+                    out.push_str("title = ");
+                    write_toml_str(&mut out, title);
+                    out.push('\n');
+                }
+            }
+        }
+        out
     }
 
     /// Reads a session written by [`Session::to_text`], checking everything in it and keeping
@@ -88,77 +129,10 @@ impl Session {
     /// and fields it doesn't know are ignored, each with a notice in [`Session::notices`].
     /// `Err` only for text that is not a session of this [`VERSION`].
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut file: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
-        match file.remove("version").as_ref().map(toml::Value::as_integer) {
-            Some(Some(version)) if version == i64::from(VERSION) => {}
-            Some(Some(version)) if version > i64::from(VERSION) => {
-                return Err(format!(
-                    "it was written by a newer sig (session version {version})"
-                ));
-            }
-            Some(Some(version)) => return Err(format!("unknown session version {version}")),
-            Some(None) | None => return Err("it has no session version".into()),
+        if let Some(session) = parse_fast(text) {
+            return Ok(session);
         }
-        let saved = match file.remove("tabs") {
-            None => Vec::new(),
-            Some(toml::Value::Array(tabs)) => tabs,
-            Some(_) => return Err("its tab list is not a list".into()),
-        };
-        let active = file.remove("active");
-        let active = active
-            .as_ref()
-            .and_then(toml::Value::as_integer)
-            .and_then(|active| usize::try_from(active).ok())
-            .unwrap_or(0);
-        // One more than a notice names, to know there are others.
-        let mut unknown: BTreeSet<String> =
-            file.keys().take(MAX_UNKNOWN_NAMED + 1).cloned().collect();
-        let mut session = Self {
-            version: VERSION,
-            active: 0,
-            tabs: Vec::new(),
-            notices: Vec::new(),
-        };
-        let (count, mut damaged) = (saved.len(), 0);
-        for (i, value) in saved.into_iter().take(MAX_TABS).enumerate() {
-            match saved_tab(value, &mut unknown) {
-                Some(tab) => {
-                    // The active tab, or the nearest one before it that is kept.
-                    if i <= active {
-                        session.active = session.tabs.len();
-                    }
-                    session.tabs.push(tab);
-                }
-                None => damaged += 1,
-            }
-        }
-        if damaged > 0 {
-            session.notices.push(match damaged {
-                1 => "A saved tab was damaged and is left out.".into(),
-                n => format!("{n} saved tabs were damaged and are left out."),
-            });
-        }
-        if count > MAX_TABS {
-            session.notices.push(format!(
-                "Only the first {MAX_TABS} of the {count} saved tabs are restored."
-            ));
-        }
-        if !unknown.is_empty() {
-            let named: Vec<String> = unknown
-                .iter()
-                .take(MAX_UNKNOWN_NAMED)
-                .map(|name| format!("{:?}", name.chars().take(40).collect::<String>()))
-                .collect();
-            let more = match unknown.len() > MAX_UNKNOWN_NAMED {
-                true => " and others",
-                false => "",
-            };
-            session.notices.push(format!(
-                "The saved tabs have fields this sig doesn't know, ignored: {}{more}.",
-                named.join(", ")
-            ));
-        }
-        Ok(session)
+        parse_slow(text)
     }
 
     /// Checks that nothing in it is out of bounds or inconsistent.
@@ -171,6 +145,429 @@ impl Session {
         }
         self.tabs.iter().try_for_each(SessionTab::check)
     }
+}
+
+/// Full TOML fallback parser: handles arbitrary valid TOML syntax, damaged-tab recovery,
+/// unknown-field notices, and version error messages.
+fn parse_slow(text: &str) -> Result<Session, String> {
+    let mut file: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    match file.remove("version").as_ref().map(toml::Value::as_integer) {
+        Some(Some(version)) if version == i64::from(VERSION) => {}
+        Some(Some(version)) if version > i64::from(VERSION) => {
+            return Err(format!(
+                "it was written by a newer sig (session version {version})"
+            ));
+        }
+        Some(Some(version)) => return Err(format!("unknown session version {version}")),
+        Some(None) | None => return Err("it has no session version".into()),
+    }
+    let saved = match file.remove("tabs") {
+        None => Vec::new(),
+        Some(toml::Value::Array(tabs)) => tabs,
+        Some(_) => return Err("its tab list is not a list".into()),
+    };
+    let active = file.remove("active");
+    let active = active
+        .as_ref()
+        .and_then(toml::Value::as_integer)
+        .and_then(|active| usize::try_from(active).ok())
+        .unwrap_or(0);
+    // One more than a notice names, to know there are others.
+    let mut unknown: BTreeSet<String> = file.keys().take(MAX_UNKNOWN_NAMED + 1).cloned().collect();
+    let mut session = Session {
+        version: VERSION,
+        active: 0,
+        tabs: Vec::new(),
+        notices: Vec::new(),
+    };
+    let (count, mut damaged) = (saved.len(), 0);
+    for (i, value) in saved.into_iter().take(MAX_TABS).enumerate() {
+        match saved_tab(value, &mut unknown) {
+            Some(tab) => {
+                // The active tab, or the nearest one before it that is kept.
+                if i <= active {
+                    session.active = session.tabs.len();
+                }
+                session.tabs.push(tab);
+            }
+            None => damaged += 1,
+        }
+    }
+    if damaged > 0 {
+        session.notices.push(match damaged {
+            1 => "A saved tab was damaged and is left out.".into(),
+            n => format!("{n} saved tabs were damaged and are left out."),
+        });
+    }
+    if count > MAX_TABS {
+        session.notices.push(format!(
+            "Only the first {MAX_TABS} of the {count} saved tabs are restored."
+        ));
+    }
+    if !unknown.is_empty() {
+        let named: Vec<String> = unknown
+            .iter()
+            .take(MAX_UNKNOWN_NAMED)
+            .map(|name| format!("{:?}", name.chars().take(40).collect::<String>()))
+            .collect();
+        let more = match unknown.len() > MAX_UNKNOWN_NAMED {
+            true => " and others",
+            false => "",
+        };
+        session.notices.push(format!(
+            "The saved tabs have fields this sig doesn't know, ignored: {}{more}.",
+            named.join(", ")
+        ));
+    }
+    Ok(session)
+}
+
+/// Writes `value` as a TOML basic string (`"..."`).
+fn write_toml_str(out: &mut String, value: &str) {
+    out.push('"');
+    let bytes = value.as_bytes();
+    if !bytes
+        .iter()
+        .any(|&b| b < 0x20 || b == b'"' || b == b'\\' || b == 0x7f)
+    {
+        out.push_str(value);
+        out.push('"');
+        return;
+    }
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Writes `value` in TOML float syntax (`1.0`, `1.25`, `nan`, `inf`, `-inf`).
+fn write_toml_f64(out: &mut String, value: f64) {
+    if value.is_nan() {
+        out.push_str("nan");
+    } else if value.is_infinite() {
+        if value.is_sign_negative() {
+            out.push_str("-inf");
+        } else {
+            out.push_str("inf");
+        }
+    } else {
+        let start = out.len();
+        let _ = write!(out, "{value}");
+        if !out[start..].contains(['.', 'e', 'E']) {
+            out.push_str(".0");
+        }
+    }
+}
+
+/// Parses a plain decimal non-negative TOML integer without signs or underscores.
+fn parse_uint(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || (bytes.len() > 1 && bytes[0] == b'0') {
+        return None;
+    }
+    if !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let v: i64 = s.parse().ok()?;
+    usize::try_from(v).ok()
+}
+
+/// Parses a plain finite TOML float (`1.0`, `1.25`, etc.).
+fn parse_float(s: &str) -> Option<f64> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty()
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+' | b'e' | b'E'))
+        || !bytes.iter().any(|b| matches!(b, b'.' | b'e' | b'E'))
+    {
+        return None;
+    }
+    // Reject TOML-invalid shapes like `.5` or `5.` or `-.5` so `parse_slow` rejects them properly.
+    if bytes[0] == b'.' || *bytes.last()? == b'.' {
+        return None;
+    }
+    let v: f64 = s.parse().ok()?;
+    v.is_finite().then_some(v)
+}
+
+/// Parses one TOML basic string `"..."` from the start of `input`, returning `(decoded, rest)`.
+fn take_toml_str(input: &str) -> Option<(String, &str)> {
+    let rest = input.strip_prefix('"')?;
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            return Some((rest[..i].to_owned(), &rest[i + 1..]));
+        }
+        if b == b'\\' {
+            break;
+        }
+        if b < 0x20 || b == 0x7f {
+            return None;
+        }
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    // Escaped string slow path.
+    let mut out = String::with_capacity(i + 16);
+    out.push_str(&rest[..i]);
+    let mut chars = rest[i..].char_indices();
+    while let Some((offset, ch)) = chars.next() {
+        match ch {
+            '"' => return Some((out, &rest[i + offset + 1..])),
+            '\\' => match chars.next()?.1 {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                'b' => out.push('\u{08}'),
+                'f' => out.push('\u{0c}'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    let mut code = 0u32;
+                    for _ in 0..4 {
+                        code = (code << 4) | chars.next()?.1.to_digit(16)?;
+                    }
+                    out.push(char::from_u32(code)?);
+                }
+                'U' => {
+                    let mut code = 0u32;
+                    for _ in 0..8 {
+                        code = (code << 4) | chars.next()?.1.to_digit(16)?;
+                    }
+                    out.push(char::from_u32(code)?);
+                }
+                _ => return None,
+            },
+            c if (c as u32) < 0x20 || c == '\u{7f}' => return None,
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn parse_toml_str(s: &str) -> Option<String> {
+    let (decoded, rest) = take_toml_str(s)?;
+    rest.is_empty().then_some(decoded)
+}
+
+fn parse_toml_str_array(s: &str) -> Option<Vec<String>> {
+    let mut rest = s.strip_prefix('[')?.strip_suffix(']')?;
+    let mut out = Vec::new();
+    rest = rest.trim_matches([' ', '\t']);
+    if rest.is_empty() {
+        return Some(out);
+    }
+    loop {
+        let (item, after) = take_toml_str(rest)?;
+        out.push(item);
+        rest = after.trim_start_matches([' ', '\t']);
+        if rest.is_empty() {
+            return Some(out);
+        }
+        rest = rest.strip_prefix(',')?.trim_start_matches([' ', '\t']);
+        if rest.is_empty() {
+            // Trailing comma: let full TOML parser decide.
+            return None;
+        }
+    }
+}
+
+/// Single-pass parser for the canonical format emitted by [`Session::to_text`]. Returns `None`
+/// on any unexpected syntax, unknown field, wrong version, excess tabs, or damaged tab so
+/// [`parse_slow`] handles full TOML recovery and notices identically.
+fn parse_fast(text: &str) -> Option<Session> {
+    enum Section {
+        Top,
+        Tab,
+        Segment,
+    }
+    struct TabBuilder {
+        current: Option<usize>,
+        zoom: Option<f64>,
+        segments: Vec<SessionSegment>,
+        segments_empty_seen: bool,
+    }
+    struct SegBuilder {
+        engine: Option<String>,
+        entries: Option<Vec<String>>,
+        current: Option<usize>,
+        title: Option<String>,
+    }
+
+    let mut section = Section::Top;
+    let mut version_seen = false;
+    let mut active: Option<usize> = None;
+    let mut tabs_empty_seen = false;
+    let mut tabs: Vec<SessionTab> = Vec::with_capacity((text.len() / 220).min(MAX_TABS));
+    let mut cur_tab: Option<TabBuilder> = None;
+    let mut cur_seg: Option<SegBuilder> = None;
+
+    let finish_seg =
+        |cur_tab: &mut Option<TabBuilder>, cur_seg: &mut Option<SegBuilder>| -> Option<()> {
+            if let Some(seg) = cur_seg.take() {
+                let tab = cur_tab.as_mut()?;
+                tab.segments.push(SessionSegment {
+                    engine: seg.engine,
+                    entries: seg.entries?,
+                    current: seg.current?,
+                    title: seg.title,
+                });
+            }
+            Some(())
+        };
+    let finish_tab = |tabs: &mut Vec<SessionTab>,
+                      cur_tab: &mut Option<TabBuilder>,
+                      cur_seg: &mut Option<SegBuilder>|
+     -> Option<()> {
+        finish_seg(cur_tab, cur_seg)?;
+        if let Some(tab) = cur_tab.take() {
+            if tabs.len() >= MAX_TABS {
+                return None;
+            }
+            tabs.push(SessionTab {
+                current: tab.current?,
+                zoom: tab.zoom?,
+                segments: tab.segments,
+            });
+        }
+        Some(())
+    };
+
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if line == "[[tabs]]" {
+            if tabs_empty_seen {
+                return None;
+            }
+            finish_tab(&mut tabs, &mut cur_tab, &mut cur_seg)?;
+            cur_tab = Some(TabBuilder {
+                current: None,
+                zoom: None,
+                segments: Vec::new(),
+                segments_empty_seen: false,
+            });
+            section = Section::Tab;
+            continue;
+        }
+        if line == "[[tabs.segments]]" {
+            finish_seg(&mut cur_tab, &mut cur_seg)?;
+            let tab = cur_tab.as_ref()?;
+            if tab.segments_empty_seen {
+                return None;
+            }
+            cur_seg = Some(SegBuilder {
+                engine: None,
+                entries: None,
+                current: None,
+                title: None,
+            });
+            section = Section::Segment;
+            continue;
+        }
+        match section {
+            Section::Top => {
+                if let Some(val) = line.strip_prefix("version = ") {
+                    if version_seen || parse_uint(val)? != VERSION as usize {
+                        return None;
+                    }
+                    version_seen = true;
+                } else if let Some(val) = line.strip_prefix("active = ") {
+                    if active.is_some() {
+                        return None;
+                    }
+                    active = Some(parse_uint(val)?);
+                } else if line == "tabs = []" {
+                    if tabs_empty_seen {
+                        return None;
+                    }
+                    tabs_empty_seen = true;
+                } else {
+                    return None;
+                }
+            }
+            Section::Tab => {
+                let tab = cur_tab.as_mut()?;
+                if let Some(val) = line.strip_prefix("current = ") {
+                    if tab.current.is_some() {
+                        return None;
+                    }
+                    tab.current = Some(parse_uint(val)?);
+                } else if let Some(val) = line.strip_prefix("zoom = ") {
+                    if tab.zoom.is_some() {
+                        return None;
+                    }
+                    tab.zoom = Some(parse_float(val)?);
+                } else if line == "segments = []" {
+                    if tab.segments_empty_seen || !tab.segments.is_empty() {
+                        return None;
+                    }
+                    tab.segments_empty_seen = true;
+                } else {
+                    return None;
+                }
+            }
+            Section::Segment => {
+                let seg = cur_seg.as_mut()?;
+                if let Some(val) = line.strip_prefix("engine = ") {
+                    if seg.engine.is_some() {
+                        return None;
+                    }
+                    seg.engine = Some(parse_toml_str(val)?);
+                } else if let Some(val) = line.strip_prefix("entries = ") {
+                    if seg.entries.is_some() {
+                        return None;
+                    }
+                    seg.entries = Some(parse_toml_str_array(val)?);
+                } else if let Some(val) = line.strip_prefix("current = ") {
+                    if seg.current.is_some() {
+                        return None;
+                    }
+                    seg.current = Some(parse_uint(val)?);
+                } else {
+                    let val = line.strip_prefix("title = ")?;
+                    if seg.title.is_some() {
+                        return None;
+                    }
+                    seg.title = Some(parse_toml_str(val)?);
+                }
+            }
+        }
+    }
+    finish_tab(&mut tabs, &mut cur_tab, &mut cur_seg)?;
+    if !version_seen {
+        return None;
+    }
+    let active = if tabs.is_empty() {
+        0
+    } else {
+        active.unwrap_or(0).min(tabs.len() - 1)
+    };
+    let session = Session {
+        version: VERSION,
+        active,
+        tabs,
+        notices: Vec::new(),
+    };
+    session.check().is_ok().then_some(session)
 }
 
 impl SessionTab {
@@ -342,5 +739,14 @@ mod tests {
         assert_eq!(read.tabs.len(), MAX_TABS);
         assert_eq!(read.active, MAX_TABS - 1);
         assert_eq!(read.notices.len(), 1, "{:?}", read.notices);
+    }
+
+    #[test]
+    fn fast_serializer_and_parser_match_toml_fallback() {
+        let mut tricky = session();
+        tricky.tabs[0].segments[1].title = Some("Quote \" \\ \t \n \u{07} — blåbär".into());
+        let text = tricky.to_text();
+        assert_eq!(parse_fast(&text), Some(tricky.clone()));
+        assert_eq!(parse_slow(&text), Ok(tricky));
     }
 }

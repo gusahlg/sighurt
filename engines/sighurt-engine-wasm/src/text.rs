@@ -15,6 +15,7 @@
 //! Owns: the font systems, the measurement cache, the cache of lines laid out for painting and
 //! the glyph cache, each bounded. Must not own: where text goes (the rasterizer).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -51,6 +52,7 @@ static MEASURING: LazyLock<Mutex<Measuring>> = LazyLock::new(|| {
     Mutex::new(Measuring {
         system: font_system(),
         measured: HashMap::new(),
+        faces: Vec::new(),
     })
 });
 
@@ -61,6 +63,7 @@ static PAINTING: LazyLock<Mutex<Painting>> = LazyLock::new(|| {
         glyphs: Glyphs::default(),
         lines: HashMap::new(),
         line_glyphs: 0,
+        faces: Vec::new(),
     })
 });
 
@@ -69,12 +72,18 @@ fn font_system() -> FontSystem {
     FontSystem::new_with_locale_and_db(locale.clone(), db.clone())
 }
 
+/// Cached result of resolving `(family, weight, italic)` against `fontdb::Database`.
+type ResolvedFace = Option<(String, Weight, Style, Stretch)>;
+type FaceCache = Vec<((String, u16, bool), ResolvedFace)>;
+const MAX_CACHED_FACES: usize = 64;
+
 struct Measuring {
     system: FontSystem,
     /// Measurements of short lines, by a hash of their [`Key`], which is kept to tell keys with
     /// the same hash apart. Guests that lay out text measure the same strings every frame, and
     /// shaping them costs far more than the lookup.
     measured: HashMap<u64, (Key, [f32; 3])>,
+    faces: FaceCache,
 }
 
 struct Painting {
@@ -86,6 +95,7 @@ struct Painting {
     lines: HashMap<u64, (Key, Option<LayoutLine>)>,
     /// The glyphs `lines` holds.
     line_glyphs: usize,
+    faces: FaceCache,
 }
 
 /// What a measurement depends on: line, size bits, family, weight and italic.
@@ -110,17 +120,19 @@ struct Glyphs {
 
 impl Glyphs {
     fn get(&mut self, system: &mut FontSystem, key: CacheKey) -> Option<Arc<SwashImage>> {
-        if !self.images.contains_key(&key) {
-            if self.bytes > MAX_GLYPH_BYTES {
-                self.images.clear();
-                self.bytes = 0;
-            }
-            let scaler = self.scaler.get_or_insert_with(SwashCache::new);
-            let image = scaler.get_image_uncached(system, key);
-            self.bytes += image.as_ref().map_or(0, |image| image.data.len());
-            self.images.insert(key, image.map(Arc::new));
+        if let Some(cached) = self.images.get(&key) {
+            return cached.clone();
         }
-        self.images[&key].clone()
+        if self.bytes > MAX_GLYPH_BYTES {
+            self.images.clear();
+            self.bytes = 0;
+        }
+        let scaler = self.scaler.get_or_insert_with(SwashCache::new);
+        let image = scaler.get_image_uncached(system, key);
+        self.bytes += image.as_ref().map_or(0, |image| image.data.len());
+        let arc = image.map(Arc::new);
+        self.images.insert(key, arc.clone());
+        arc
     }
 }
 
@@ -133,9 +145,11 @@ fn lock<T>(fonts: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub fn measure(text: &str, size: f32, family: &str, weight: u16, italic: bool) -> [f32; 3] {
     let line = first_line(text);
     let mut fonts = lock(&MEASURING);
+    let fonts = &mut *fonts;
     if line.len() + family.len() > MAX_CACHED_TEXT {
         return metrics(layout_line(
             &mut fonts.system,
+            &mut fonts.faces,
             line,
             size,
             family,
@@ -152,6 +166,7 @@ pub fn measure(text: &str, size: f32, family: &str, weight: u16, italic: bool) -
     }
     let metrics = metrics(layout_line(
         &mut fonts.system,
+        &mut fonts.faces,
         line,
         size,
         family,
@@ -177,6 +192,10 @@ pub struct Line<'a> {
     pub italic: bool,
 }
 
+thread_local! {
+    static GLYPH_SCRATCH: RefCell<Vec<(Arc<SwashImage>, i32, i32)>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Lays `line` out, asks `place` where the baseline starts given the line's width, ascent and
 /// descent, and hands the image of every glyph that may reach into `area` (left, top, right,
 /// bottom, in the same pixels) to `glyph` with the position of its top-left pixel. `glyph` runs
@@ -187,17 +206,23 @@ pub fn draw(
     area: [f32; 4],
     mut glyph: impl FnMut(&SwashImage, i32, i32),
 ) {
-    for (image, x, y) in glyphs(line, place, area) {
-        glyph(&image, x, y);
-    }
+    GLYPH_SCRATCH.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+        glyphs_into(line, place, area, &mut buf);
+        for (image, x, y) in buf.drain(..) {
+            glyph(&image, x, y);
+        }
+    });
 }
 
-/// The glyphs [`draw`] hands over, found under the painting lock.
-fn glyphs(
+/// The glyphs [`draw`] hands over, found under the painting lock into `found`.
+fn glyphs_into(
     line: Line<'_>,
     place: impl FnOnce([f32; 3]) -> (f32, f32),
     [left, top, right, bottom]: [f32; 4],
-) -> Vec<(Arc<SwashImage>, i32, i32)> {
+    found: &mut Vec<(Arc<SwashImage>, i32, i32)>,
+) {
     let mut fonts = lock(&PAINTING);
     let fonts = &mut *fonts;
     let Line {
@@ -210,17 +235,24 @@ fn glyphs(
     let text = first_line(text);
     let shaped;
     let line = if text.len() + family.len() > MAX_CACHED_TEXT {
-        shaped = layout_line(&mut fonts.system, text, size, family, weight, italic);
+        shaped = layout_line(
+            &mut fonts.system,
+            &mut fonts.faces,
+            text,
+            size,
+            family,
+            weight,
+            italic,
+        );
         shaped.as_ref()
     } else {
         let hash = painted_line(fonts, text, size, family, weight, italic);
         fonts.lines[&hash].1.as_ref()
     };
     let Some(line) = line else {
-        return Vec::new();
+        return;
     };
     let origin = place([line.w, line.max_ascent, line.max_descent]);
-    let mut found = Vec::new();
     for layout in &line.glyphs {
         let physical = layout.physical(origin, 1.0);
         // The glyph's advance, and a font size around it for what sticks out.
@@ -240,7 +272,6 @@ fn glyphs(
             found.push((image, x, y));
         }
     }
-    found
 }
 
 /// Lays `text` (a first line of at most [`MAX_CACHED_TEXT`] bytes with `family`) out into
@@ -260,7 +291,15 @@ fn painted_line(
         .get(&hash)
         .is_some_and(|((l, s, f, w, i), _)| (l.as_str(), *s, f.as_str(), *w, *i) == key);
     if !known {
-        let line = layout_line(&mut fonts.system, text, size, family, weight, italic);
+        let line = layout_line(
+            &mut fonts.system,
+            &mut fonts.faces,
+            text,
+            size,
+            family,
+            weight,
+            italic,
+        );
         let glyphs = line.as_ref().map_or(0, |line| line.glyphs.len());
         // Bound the memory a guest drawing ever new strings can take.
         if fonts.lines.len() >= 4096 || fonts.line_glyphs + glyphs > MAX_CACHED_GLYPHS {
@@ -286,6 +325,7 @@ pub fn measure_painted(text: &str, size: f32, family: &str, weight: u16, italic:
     if text.len() + family.len() > MAX_CACHED_TEXT {
         return metrics(layout_line(
             &mut fonts.system,
+            &mut fonts.faces,
             text,
             size,
             family,
@@ -316,9 +356,64 @@ fn metrics(line: Option<LayoutLine>) -> [f32; 3] {
     line.map_or([0.0; 3], |l| [l.w, l.max_ascent, l.max_descent])
 }
 
+/// Resolves `(family, weight, italic)` against `db`, caching recent lookups to avoid repeated
+/// font database scans on every shaped line.
+fn resolve_face<'a>(
+    db: &Database,
+    faces: &'a mut FaceCache,
+    family: &str,
+    weight: u16,
+    italic: bool,
+) -> Option<(&'a str, Weight, Style, Stretch)> {
+    if let Some(pos) = faces
+        .iter()
+        .position(|((f, w, i), _)| f.as_str() == family && *w == weight && *i == italic)
+    {
+        return faces[pos]
+            .1
+            .as_ref()
+            .map(|(n, w, s, st)| (n.as_str(), *w, *s, *st));
+    }
+    let mut stack = [Family::SansSerif; FALLBACKS.len() + 2];
+    let mut len = 0;
+    if !family.is_empty() {
+        stack[len] = Family::Name(family);
+        len += 1;
+    }
+    for name in FALLBACKS {
+        stack[len] = Family::Name(name);
+        len += 1;
+    }
+    stack[len] = Family::SansSerif;
+    len += 1;
+    let query = Query {
+        families: &stack[..len],
+        weight: Weight(weight),
+        stretch: Stretch::Normal,
+        style: if italic { Style::Italic } else { Style::Normal },
+    };
+    let resolved = db.query(&query).and_then(|id| db.face(id)).map(|face| {
+        (
+            face.families[0].0.clone(),
+            face.weight,
+            face.style,
+            face.stretch,
+        )
+    });
+    if faces.len() >= MAX_CACHED_FACES {
+        faces.clear();
+    }
+    faces.push(((family.to_owned(), weight, italic), resolved));
+    faces
+        .last()
+        .and_then(|(_, r)| r.as_ref())
+        .map(|(n, w, s, st)| (n.as_str(), *w, *s, *st))
+}
+
 /// `line` shaped and laid out at `size` pixels, in the face the family, weight and style pick.
 fn layout_line(
     fonts: &mut FontSystem,
+    faces: &mut FaceCache,
     line: &str,
     size: f32,
     family: &str,
@@ -328,29 +423,9 @@ fn layout_line(
     // Like GPUI, pick the face first (the closest weight and style in the first installed
     // family) and shape with exactly its attributes: cosmic-text itself would fall back to
     // another family for a weight the family lacks.
-    let families: Vec<_> = Some(family)
-        .filter(|name| !name.is_empty())
-        .into_iter()
-        .chain(FALLBACKS)
-        .map(Family::Name)
-        .chain([Family::SansSerif])
-        .collect();
-    let query = Query {
-        families: &families,
-        weight: Weight(weight),
-        stretch: Stretch::Normal,
-        style: if italic { Style::Italic } else { Style::Normal },
-    };
-    let db = fonts.db();
-    let face = db.query(&query).and_then(|id| db.face(id))?;
-    let (name, weight, style, stretch) = (
-        face.families[0].0.clone(),
-        face.weight,
-        face.style,
-        face.stretch,
-    );
+    let (name, weight, style, stretch) = resolve_face(fonts.db(), faces, family, weight, italic)?;
     let attrs = Attrs::new()
-        .family(Family::Name(&name))
+        .family(Family::Name(name))
         .weight(weight)
         .style(style)
         .stretch(stretch);

@@ -250,22 +250,37 @@ pub fn prepare(
     atlas: &mut Atlas,
     fonts: &FontSystemHandle,
 ) -> Result<Prepared, AtlasFull> {
+    let mut prepared = Prepared::default();
+    prepare_into(scene, metrics, atlas, fonts, &mut prepared)?;
+    Ok(prepared)
+}
+
+/// Like [`prepare`], writing into `prepared` so its vertex, index, batch and upload vectors keep
+/// their capacity across frames.
+pub fn prepare_into(
+    scene: &Scene,
+    metrics: &Metrics,
+    atlas: &mut Atlas,
+    fonts: &FontSystemHandle,
+    prepared: &mut Prepared,
+) -> Result<(), AtlasFull> {
     let buffer = metrics.buffer();
     let Rgba { r, g, b, .. } = scene.clear;
-    let mut prepared = Prepared {
-        size: (buffer.width, buffer.height),
-        clear: [
-            f32::from(r) / 255.0,
-            f32::from(g) / 255.0,
-            f32::from(b) / 255.0,
-            1.0,
-        ],
-        mask_size: atlas.size(PageKind::Mask),
-        color_size: atlas.size(PageKind::Color),
-        ..Prepared::default()
-    };
+    prepared.size = (buffer.width, buffer.height);
+    prepared.clear = [
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+        1.0,
+    ];
+    prepared.vertices.clear();
+    prepared.indices.clear();
+    prepared.batches.clear();
+    prepared.uploads.clear();
+    prepared.mask_size = atlas.size(PageKind::Mask);
+    prepared.color_size = atlas.size(PageKind::Color);
     if metrics.is_empty() || buffer.width == 0 || buffer.height == 0 {
-        return Ok(prepared);
+        return Ok(());
     }
     let mapping = Mapping::new(metrics);
     atlas.begin_frame(metrics.scale());
@@ -277,9 +292,7 @@ pub fn prepare(
             Err(page) => atlas.make_room(page)?,
         }
     };
-    let mut mesh = Mesh {
-        prepared: &mut prepared,
-    };
+    let mut mesh = Mesh { prepared };
     let mut icons = icons.into_iter();
     for item in &scene.items {
         let clip = visible(item, &mapping, surface);
@@ -357,7 +370,7 @@ pub fn prepare(
     prepared.uploads = atlas.take_uploads();
     prepared.mask_size = atlas.size(PageKind::Mask);
     prepared.color_size = atlas.size(PageKind::Color);
-    Ok(prepared)
+    Ok(())
 }
 
 /// Where `item` may draw: its clip, snapped, within the buffer `surface`; `None` for nowhere.

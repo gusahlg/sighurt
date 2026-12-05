@@ -35,6 +35,7 @@
 //! Must not own: what a visit is (the core's), or how a chrome shows a completion.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -43,7 +44,6 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
 use sighurt_api::ids::RequestId;
 use sighurt_core::ForgetOutcome;
 use url::Url;
@@ -90,18 +90,31 @@ pub struct Completion {
 /// ignoring ASCII case. `None` when it starts none of them. An explicitly typed scheme must
 /// match `url`'s.
 pub fn suffix<'a>(typed: &str, url: &'a str) -> Option<&'a str> {
+    let typed_bytes = typed.as_bytes();
+    let Some(&first) = typed_bytes.first() else {
+        return Some(url);
+    };
+    let first_lo = first.to_ascii_lowercase();
+    let check = |form: &'a str| -> Option<&'a str> {
+        let form_bytes = form.as_bytes();
+        if form_bytes.len() < typed_bytes.len() || form_bytes[0].to_ascii_lowercase() != first_lo {
+            return None;
+        }
+        let head = form.get(..typed.len())?;
+        head.eq_ignore_ascii_case(typed)
+            .then(|| &form[typed.len()..])
+    };
+    if let Some(rest) = check(url) {
+        return Some(rest);
+    }
     let schemeless = url
         .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"));
-    let hostname = schemeless.and_then(|rest| rest.strip_prefix("www."));
-    [Some(url), schemeless, hostname]
-        .into_iter()
-        .flatten()
-        .find_map(|form| {
-            let head = form.get(..typed.len())?;
-            head.eq_ignore_ascii_case(typed)
-                .then(|| &form[typed.len()..])
-        })
+        .or_else(|| url.strip_prefix("http://"))?;
+    if let Some(rest) = check(schemeless) {
+        return Some(rest);
+    }
+    let hostname = schemeless.strip_prefix("www.")?;
+    check(hostname)
 }
 
 /// One visited address.
@@ -111,6 +124,45 @@ struct Visit {
     /// When it was visited last, in seconds since 1970.
     last: u64,
     count: u32,
+    /// Precomputed ASCII-lowercased first bytes of the URL, the schemeless host, and the
+    /// `www.`-stripped host (0 when absent) packed into `Visit`'s padding so [`History::complete`]
+    /// rejects non-matches without chasing `url`'s heap allocation.
+    url_b0: u8,
+    host_b0: u8,
+    no_www_b0: u8,
+}
+
+impl Visit {
+    fn new(url: &str, title: String, last: u64, count: u32) -> Self {
+        let (url_b0, host_b0, no_www_b0) = url_first_bytes(url);
+        Self {
+            title,
+            last,
+            count,
+            url_b0,
+            host_b0,
+            no_www_b0,
+        }
+    }
+}
+
+fn url_first_bytes(url: &str) -> (u8, u8, u8) {
+    let url_b0 = url.as_bytes().first().map_or(0, u8::to_ascii_lowercase);
+    let Some(schemeless) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return (url_b0, 0, 0);
+    };
+    let host_b0 = schemeless
+        .as_bytes()
+        .first()
+        .map_or(0, u8::to_ascii_lowercase);
+    let no_www_b0 = schemeless
+        .strip_prefix("www.")
+        .and_then(|rest| rest.as_bytes().first())
+        .map_or(0, u8::to_ascii_lowercase);
+    (url_b0, host_b0, no_www_b0)
 }
 
 /// What a visit counts against [`MAX_BYTES`]: at least what it takes in the file, where TOML
@@ -279,11 +331,10 @@ impl History {
         }
         if commit {
             let new = !self.visits.contains_key(url);
-            let visit = self.visits.entry(url.to_owned()).or_insert_with(|| Visit {
-                title: String::new(),
-                last: now,
-                count: 0,
-            });
+            let visit = self
+                .visits
+                .entry(url.to_owned())
+                .or_insert_with(|| Visit::new(url, String::new(), now, 0));
             visit.last = now;
             visit.count = visit.count.saturating_add(1);
             if new {
@@ -315,19 +366,40 @@ impl History {
         if typed.is_empty() || !self.remember || self.reading.is_some() {
             return Vec::new();
         }
-        let mut found: Vec<(&String, &Visit)> = self
-            .visits
-            .iter()
-            .filter(|(url, _)| suffix(typed, url).is_some_and(|rest| !rest.is_empty()))
-            .collect();
-        found.sort_by(|(a, x), (b, y)| {
+        // Keep only the top MAX_COMPLETIONS matches in sorted order; once full, skip
+        // suffix-matching entries that cannot beat the current worst match.
+        let mut found: Vec<(&String, &Visit)> = Vec::with_capacity(MAX_COMPLETIONS + 1);
+        let later = |(a, x): &(&String, &Visit), (b, y): &(&String, &Visit)| {
             (y.last, y.count)
                 .cmp(&(x.last, x.count))
                 .then_with(|| a.cmp(b))
-        });
+        };
+        let first_lo = typed.as_bytes()[0].to_ascii_lowercase();
+        for entry in &self.visits {
+            let v = entry.1;
+            if v.url_b0 != first_lo && v.host_b0 != first_lo && v.no_www_b0 != first_lo {
+                continue;
+            }
+            if found.len() == MAX_COMPLETIONS {
+                let worst = found[MAX_COMPLETIONS - 1];
+                if (v.last, v.count) < (worst.1.last, worst.1.count) {
+                    continue;
+                }
+                if (v.last, v.count) == (worst.1.last, worst.1.count) && entry.0 >= worst.0 {
+                    continue;
+                }
+            }
+            if !suffix(typed, entry.0).is_some_and(|rest| !rest.is_empty()) {
+                continue;
+            }
+            let at = found.partition_point(|kept| later(kept, &entry).is_le());
+            if at < MAX_COMPLETIONS {
+                found.insert(at, entry);
+                found.truncate(MAX_COMPLETIONS);
+            }
+        }
         found
             .into_iter()
-            .take(MAX_COMPLETIONS)
             .map(|(url, visit)| Completion {
                 url: url.clone(),
                 title: visit.title.clone(),
@@ -349,6 +421,17 @@ impl History {
                 .then_with(|| a.cmp(b))
         };
         for entry in &self.visits {
+            if found.len() == n {
+                let worst = found[n - 1];
+                if (entry.1.last, entry.1.count) < (worst.1.last, worst.1.count) {
+                    continue;
+                }
+                if (entry.1.last, entry.1.count) == (worst.1.last, worst.1.count)
+                    && entry.0 >= worst.0
+                {
+                    continue;
+                }
+            }
             let at = found.partition_point(|kept| later(kept, &entry).is_le());
             if at < n {
                 found.insert(at, entry);
@@ -555,12 +638,19 @@ impl History {
         match read {
             Ok((mut visits, notices)) => {
                 self.notices.extend(notices);
-                // The most recently visited, as many as the bounds hold.
-                visits.sort_by(|(a, x), (b, y)| {
-                    (y.last, y.count)
-                        .cmp(&(x.last, x.count))
-                        .then_with(|| a.cmp(b))
-                });
+                let total_bytes: usize = visits
+                    .iter()
+                    .map(|(url, visit)| cost(url, visit))
+                    .fold(self.bytes, usize::saturating_add);
+                if self.visits.len() + visits.len() > MAX_VISITS || total_bytes > MAX_BYTES {
+                    // The most recently visited, as many as the bounds hold.
+                    visits.sort_by(|(a, x), (b, y)| {
+                        (y.last, y.count)
+                            .cmp(&(x.last, x.count))
+                            .then_with(|| a.cmp(b))
+                    });
+                }
+                self.visits.reserve(visits.len().min(MAX_VISITS));
                 for (url, visit) in visits {
                     let bytes = self.bytes + cost(&url, &visit);
                     if self.visits.len() == MAX_VISITS || bytes > MAX_BYTES {
@@ -610,35 +700,57 @@ impl History {
 
     /// The history as its file's text, the most recently visited first.
     fn to_text(&self) -> String {
-        #[derive(Serialize)]
-        struct File<'a> {
-            version: u32,
-            visits: Vec<Saved<'a>>,
-        }
-        #[derive(Serialize)]
-        struct Saved<'a> {
-            url: &'a str,
-            title: &'a str,
-            last: u64,
-            count: u32,
-        }
-        let mut visits: Vec<Saved<'_>> = self
+        let mut visits: Vec<(&str, &Visit)> = self
             .visits
             .iter()
-            .map(|(url, visit)| Saved {
-                url,
-                title: &visit.title,
-                last: visit.last,
-                count: visit.count,
-            })
+            .map(|(url, visit)| (url.as_str(), visit))
             .collect();
-        visits.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.url.cmp(b.url)));
-        toml::to_string(&File {
-            version: VERSION,
-            visits,
-        })
-        .expect("the history is plain data")
+        visits.sort_unstable_by(|(a, x), (b, y)| y.last.cmp(&x.last).then_with(|| a.cmp(b)));
+        let mut out = String::with_capacity(32 + visits.len() * 168);
+        let _ = writeln!(out, "version = {VERSION}");
+        if visits.is_empty() {
+            out.push_str("visits = []\n");
+            return out;
+        }
+        for (url, visit) in visits {
+            out.push_str("\n[[visits]]\nurl = ");
+            write_toml_str(&mut out, url);
+            out.push_str("\ntitle = ");
+            write_toml_str(&mut out, &visit.title);
+            let _ = writeln!(out, "\nlast = {}\ncount = {}", visit.last, visit.count);
+        }
+        out
     }
+}
+
+/// Writes `value` as a TOML basic string (`"..."`).
+fn write_toml_str(out: &mut String, value: &str) {
+    out.push('"');
+    let bytes = value.as_bytes();
+    if !bytes
+        .iter()
+        .any(|&b| b < 0x20 || b == b'"' || b == b'\\' || b == 0x7f)
+    {
+        out.push_str(value);
+        out.push('"');
+        return;
+    }
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// Whether `url`'s host is `host` or a name under it.
@@ -669,16 +781,105 @@ fn contained(title: &str) -> String {
         .collect()
 }
 
+fn contained_owned(title: String) -> String {
+    if title.len() <= MAX_TITLE && title.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return title;
+    }
+    contained(&title)
+}
+
+/// Fast path proving `url` is an already-canonical ASCII `http://` or `https://` URL with no
+/// credentials, port, dot segments, percent-encoding, IDNA, IPv4 ambiguity, or fragment.
+/// Returns `false` for any edge case so [`valid_url`] falls back to [`Url::parse`].
+fn valid_url_ascii_fast(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let bytes = rest.as_bytes();
+    let Some(slash) = bytes.iter().position(|&b| b == b'/') else {
+        return false;
+    };
+    let host = &bytes[..slash];
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if !host[0].is_ascii_lowercase() && !host[0].is_ascii_digit() {
+        return false;
+    }
+    if !host[host.len() - 1].is_ascii_lowercase() && !host[host.len() - 1].is_ascii_digit() {
+        return false;
+    }
+    let mut prev_dot = false;
+    let mut last_label_start = 0;
+    for (i, &b) in host.iter().enumerate() {
+        if b == b'.' {
+            if prev_dot {
+                return false;
+            }
+            prev_dot = true;
+            last_label_start = i + 1;
+        } else {
+            prev_dot = false;
+            if !(b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+                return false;
+            }
+        }
+    }
+    // Last label starting with an ASCII letter guarantees a domain name (not IPv4 or numeric host).
+    if !host[last_label_start].is_ascii_lowercase() {
+        return false;
+    }
+    if rest[..slash].contains("xn--") {
+        return false;
+    }
+    let tail = &bytes[slash..];
+    let (path, query) = match tail.iter().position(|&b| b == b'?') {
+        Some(q) => (&tail[..q], Some(&tail[q + 1..])),
+        None => (tail, None),
+    };
+    let mut prev_slash = false;
+    for &b in path {
+        if b == b'.' && prev_slash {
+            return false;
+        }
+        prev_slash = b == b'/';
+        if !(b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~')) {
+            return false;
+        }
+    }
+    if let Some(q) = query {
+        for &b in q {
+            if !(b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'/' | b'-' | b'.' | b'_' | b'~' | b'?' | b'&' | b'=' | b'+'
+                ))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Whether `url` is an address a visit is recorded under (as the core makes them).
 fn valid_url(url: &str) -> bool {
-    url.len() <= MAX_URL
-        && Url::parse(url).is_ok_and(|parsed| {
-            matches!(parsed.scheme(), "http" | "https")
-                && parsed.username().is_empty()
-                && parsed.password().is_none()
-                && parsed.fragment().is_none()
-                && parsed.as_str() == url
-        })
+    if url.len() > MAX_URL {
+        return false;
+    }
+    if valid_url_ascii_fast(url) {
+        return true;
+    }
+    Url::parse(url).is_ok_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https")
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.fragment().is_none()
+            && parsed.as_str() == url
+    })
 }
 
 fn unix_now() -> u64 {
@@ -696,10 +897,11 @@ fn read_bounded(path: &Path) -> Result<Option<String>, String> {
         Err(error) => return Err(error.to_string()),
     };
     let too_big = || format!("it is over the limit of {MAX_FILE} bytes");
-    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_FILE {
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    if len > MAX_FILE {
         return Err(too_big());
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(len as usize);
     file.take(MAX_FILE + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
@@ -729,6 +931,192 @@ fn read_file(path: &Path) -> ReadResult {
 /// what reading it left out, for the user. `Err` for text that is not a history of this
 /// [`VERSION`].
 fn parse(text: &str, now: u64) -> Result<Parsed, String> {
+    if let Some(parsed) = parse_fast(text, now) {
+        return Ok(parsed);
+    }
+    parse_slow(text, now)
+}
+
+fn parse_u64_toml(s: &str) -> Option<u64> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || (bytes.len() > 1 && bytes[0] == b'0') {
+        return None;
+    }
+    if !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let v: i64 = s.parse().ok()?;
+    u64::try_from(v).ok()
+}
+
+fn parse_toml_str(input: &str) -> Option<String> {
+    let rest = input.strip_prefix('"')?;
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            return (i + 1 == bytes.len()).then(|| rest[..i].to_owned());
+        }
+        if b == b'\\' {
+            break;
+        }
+        if b < 0x20 || b == 0x7f {
+            return None;
+        }
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    let mut out = String::with_capacity(i + 16);
+    out.push_str(&rest[..i]);
+    let mut chars = rest[i..].char_indices();
+    while let Some((offset, ch)) = chars.next() {
+        match ch {
+            '"' => return (i + offset + 1 == bytes.len()).then_some(out),
+            '\\' => match chars.next()?.1 {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                'b' => out.push('\u{08}'),
+                'f' => out.push('\u{0c}'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    let mut code = 0u32;
+                    for _ in 0..4 {
+                        code = (code << 4) | chars.next()?.1.to_digit(16)?;
+                    }
+                    out.push(char::from_u32(code)?);
+                }
+                'U' => {
+                    let mut code = 0u32;
+                    for _ in 0..8 {
+                        code = (code << 4) | chars.next()?.1.to_digit(16)?;
+                    }
+                    out.push(char::from_u32(code)?);
+                }
+                _ => return None,
+            },
+            c if (c as u32) < 0x20 || c == '\u{7f}' => return None,
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// Single-pass parser for the canonical format emitted by [`History::to_text`]. Returns `None`
+/// on any unexpected syntax, unknown field, wrong version, or damaged visit so [`parse_slow`]
+/// handles full TOML recovery and notices identically.
+fn parse_fast(text: &str, now: u64) -> Option<Parsed> {
+    struct VisitBuilder {
+        url: Option<String>,
+        title: Option<String>,
+        last: Option<u64>,
+        count: Option<u32>,
+    }
+    let oldest = now.saturating_sub(RETENTION.as_secs());
+    let mut version_seen = false;
+    let mut visits_empty_seen = false;
+    let mut in_visits = false;
+    let mut visits: HashMap<String, Visit> =
+        HashMap::with_capacity((text.len() / 160).min(MAX_VISITS));
+    let mut cur: Option<VisitBuilder> = None;
+
+    let finish =
+        |visits: &mut HashMap<String, Visit>, cur: &mut Option<VisitBuilder>| -> Option<()> {
+            let Some(b) = cur.take() else {
+                return Some(());
+            };
+            let url = b.url?;
+            if !valid_url(&url) {
+                return None;
+            }
+            let last = b.last?;
+            let count = b.count?;
+            if count == 0 {
+                return None;
+            }
+            if last < oldest {
+                return Some(());
+            }
+            let title = b.title.map_or_else(String::new, contained_owned);
+            let visit = Visit::new(&url, title, last, count);
+            let newer = visits.get(&url).is_none_or(|kept| kept.last < visit.last);
+            if newer {
+                visits.insert(url, visit);
+            }
+            Some(())
+        };
+
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if line == "[[visits]]" {
+            if visits_empty_seen {
+                return None;
+            }
+            finish(&mut visits, &mut cur)?;
+            cur = Some(VisitBuilder {
+                url: None,
+                title: None,
+                last: None,
+                count: None,
+            });
+            in_visits = true;
+            continue;
+        }
+        if !in_visits {
+            if let Some(val) = line.strip_prefix("version = ") {
+                if version_seen || parse_u64_toml(val)? != u64::from(VERSION) {
+                    return None;
+                }
+                version_seen = true;
+            } else if line == "visits = []" {
+                if visits_empty_seen {
+                    return None;
+                }
+                visits_empty_seen = true;
+            } else {
+                return None;
+            }
+        } else {
+            let b = cur.as_mut()?;
+            if let Some(val) = line.strip_prefix("url = ") {
+                if b.url.is_some() {
+                    return None;
+                }
+                b.url = Some(parse_toml_str(val)?);
+            } else if let Some(val) = line.strip_prefix("title = ") {
+                if b.title.is_some() {
+                    return None;
+                }
+                b.title = Some(parse_toml_str(val)?);
+            } else if let Some(val) = line.strip_prefix("last = ") {
+                if b.last.is_some() {
+                    return None;
+                }
+                b.last = Some(parse_u64_toml(val)?);
+            } else {
+                let val = line.strip_prefix("count = ")?;
+                if b.count.is_some() {
+                    return None;
+                }
+                let c = u32::try_from(parse_u64_toml(val)?).ok()?;
+                b.count = Some(c);
+            }
+        }
+    }
+    finish(&mut visits, &mut cur)?;
+    if !version_seen {
+        return None;
+    }
+    Some((visits.into_iter().collect(), Vec::new()))
+}
+
+fn parse_slow(text: &str, now: u64) -> Result<Parsed, String> {
     let mut file: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
     match file.remove("version").as_ref().map(toml::Value::as_integer) {
         Some(Some(version)) if version == i64::from(VERSION) => {}
@@ -747,7 +1135,7 @@ fn parse(text: &str, now: u64) -> Result<Parsed, String> {
     };
     let mut unknown: BTreeSet<String> = file.keys().take(MAX_UNKNOWN_NAMED + 1).cloned().collect();
     let oldest = now.saturating_sub(RETENTION.as_secs());
-    let mut visits: HashMap<String, Visit> = HashMap::new();
+    let mut visits: HashMap<String, Visit> = HashMap::with_capacity(saved.len().min(MAX_VISITS));
     let mut damaged = 0;
     for value in saved {
         let Some((url, visit)) = saved_visit(value, &mut unknown) else {
@@ -804,16 +1192,17 @@ fn saved_visit(value: toml::Value, unknown: &mut BTreeSet<String>) -> Option<(St
     };
     let title = match table.remove("title") {
         None => String::new(),
-        Some(toml::Value::String(title)) => contained(&title),
+        Some(toml::Value::String(title)) => contained_owned(title),
         Some(_) => return None,
     };
     let last = table.remove("last")?.as_integer()?;
     let count = table.remove("count")?.as_integer()?;
-    let visit = Visit {
+    let visit = Visit::new(
+        &url,
         title,
-        last: u64::try_from(last).ok()?,
-        count: u32::try_from(count).ok().filter(|&count| count > 0)?,
-    };
+        u64::try_from(last).ok()?,
+        u32::try_from(count).ok().filter(|&count| count > 0)?,
+    );
     Some((url, visit))
 }
 
@@ -1073,11 +1462,7 @@ mod tests {
         let visits: HashMap<_, _> = visits.into_iter().collect();
         assert_eq!(
             visits["https://a.example/"],
-            Visit {
-                title: "A   page".into(),
-                last: NOW + 5,
-                count: 2
-            }
+            Visit::new("https://a.example/", "A   page".into(), NOW + 5, 2)
         );
         assert_eq!(visits["http://b.example/x?q=1"].count, 1);
         // Read again by the next sig.
@@ -1563,5 +1948,52 @@ mod tests {
             );
         }
         history.finish();
+    }
+
+    #[test]
+    fn fast_url_validator_never_disagrees_with_url_parse() {
+        let cases = [
+            "https://example.com/",
+            "http://example.com/a/b/c?x=1&y=2+3",
+            "https://www.site12.example.com/articles/42/a-slug?ref=feed",
+            "https://localhost/test",
+            "https://example.com",
+            "https://EXAMPLE.com/",
+            "https://example.com:443/",
+            "https://example.com:8443/",
+            "https://user:pass@example.com/",
+            "https://example.com/a#frag",
+            "https://example.com/a/../b",
+            "https://example.com/a/./b",
+            "https://example.com/.",
+            "https://127.0.0.1/",
+            "https://0x7f.0.0.1/",
+            "https://a.0x1/",
+            "https://xn--bcher-kva.example/",
+            "https://example..com/",
+            "https://.example.com/",
+            "https://example.com./",
+            "https://example.com/a%20b",
+            "https://example.com/a b",
+            "https://example.com/a?x=a b",
+            "https://example.com/a?x=1#f",
+            "ftp://example.com/",
+            "not a url",
+            "",
+        ];
+        for url in cases {
+            let slow = url.len() <= MAX_URL
+                && Url::parse(url).is_ok_and(|parsed| {
+                    matches!(parsed.scheme(), "http" | "https")
+                        && parsed.username().is_empty()
+                        && parsed.password().is_none()
+                        && parsed.fragment().is_none()
+                        && parsed.as_str() == url
+                });
+            if valid_url_ascii_fast(url) {
+                assert!(slow, "fast validator accepted non-canonical url: {url:?}");
+            }
+            assert_eq!(valid_url(url), slow, "mismatch for {url:?}");
+        }
     }
 }

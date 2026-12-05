@@ -154,13 +154,15 @@ pub struct Fonts {
     family: Option<String>,
     /// The family it was made with, which [`Fonts::set_family`] falls back to.
     default: Option<String>,
-    shaped: HashMap<ShapeKey, Rc<ShapedText>>,
+    /// Two-level cache keyed by `(style, wrap)` (a handful of distinct styles scanned linearly)
+    /// then `text` so hits look up `&str` with zero heap allocation and a single hash.
+    shaped: Vec<(StyleKey, HashMap<String, Rc<ShapedText>>)>,
+    shaped_count: usize,
     shaped_bytes: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct ShapeKey {
-    text: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct StyleKey {
     style: TextStyle,
     /// The wrap width's bits, or `None` for one line.
     wrap: Option<u32>,
@@ -210,7 +212,8 @@ impl Fonts {
             system,
             default: family.clone(),
             family,
-            shaped: HashMap::new(),
+            shaped: Vec::new(),
+            shaped_count: 0,
             shaped_bytes: 0,
         }
     }
@@ -244,6 +247,7 @@ impl Fonts {
         if family != self.family {
             self.family = family;
             self.shaped.clear();
+            self.shaped_count = 0;
             self.shaped_bytes = 0;
         }
     }
@@ -286,13 +290,14 @@ impl Fonts {
     }
 
     fn shape(&mut self, text: &str, style: TextStyle, wrap: Option<f32>) -> Rc<ShapedText> {
-        let key = ShapeKey {
-            text: text.to_owned(),
+        let style_key = StyleKey {
             style,
             wrap: wrap.map(f32::to_bits),
         };
-        if let Some(shaped) = self.shaped.get(&key) {
-            return shaped.clone();
+        if let Some((_, bucket)) = self.shaped.iter().find(|(k, _)| *k == style_key) {
+            if let Some(shaped) = bucket.get(text) {
+                return shaped.clone();
+            }
         }
         let metrics = cosmic_text::Metrics::new(style.size.into(), style.line_height.into());
         let buffer = self.system.with(|system| {
@@ -316,13 +321,21 @@ impl Fonts {
 
         // Text too big for the budget isn't kept at all.
         if text.len() <= MAX_SHAPED_BYTES {
-            if self.shaped.len() >= MAX_SHAPED || self.shaped_bytes + text.len() > MAX_SHAPED_BYTES
+            if self.shaped_count >= MAX_SHAPED || self.shaped_bytes + text.len() > MAX_SHAPED_BYTES
             {
                 self.shaped.clear();
+                self.shaped_count = 0;
                 self.shaped_bytes = 0;
             }
+            self.shaped_count += 1;
             self.shaped_bytes += text.len();
-            self.shaped.insert(key, shaped.clone());
+            if let Some((_, bucket)) = self.shaped.iter_mut().find(|(k, _)| *k == style_key) {
+                bucket.insert(text.to_owned(), shaped.clone());
+            } else {
+                let mut bucket = HashMap::new();
+                bucket.insert(text.to_owned(), shaped.clone());
+                self.shaped.push((style_key, bucket));
+            }
         }
         shaped
     }
@@ -578,7 +591,7 @@ pub(crate) mod tests {
         let mut fonts = fonts();
         for i in 0..MAX_SHAPED * 2 {
             fonts.line(&i.to_string(), TextStyle::XS);
-            assert!(fonts.shaped.len() <= MAX_SHAPED);
+            assert!(fonts.shaped_count <= MAX_SHAPED);
         }
         fonts.line(&"x".repeat(MAX_SHAPED_BYTES + 1), TextStyle::XS);
         assert!(fonts.shaped_bytes <= MAX_SHAPED_BYTES);

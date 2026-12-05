@@ -73,6 +73,31 @@ impl Default for Scene {
 }
 
 impl Scene {
+    /// Copies `source` into `self`, reusing the existing allocations of `items`, `runs` and
+    /// `paths` so backends storing the last rendered scene do not reallocate every frame.
+    pub(crate) fn copy_from(&mut self, source: &Scene) {
+        self.clear = source.clear;
+        self.fonts = source.fonts;
+        self.items.clone_from(&source.items);
+        self.runs.truncate(source.runs.len());
+        for (dst, src) in self.runs.iter_mut().zip(&source.runs) {
+            dst.origin = src.origin;
+            dst.line_y = src.line_y;
+            dst.glyphs.clone_from(&src.glyphs);
+        }
+        if source.runs.len() > self.runs.len() {
+            self.runs.extend_from_slice(&source.runs[self.runs.len()..]);
+        }
+        self.paths.truncate(source.paths.len());
+        for (dst, src) in self.paths.iter_mut().zip(&source.paths) {
+            dst.commands.clone_from(&src.commands);
+        }
+        if source.paths.len() > self.paths.len() {
+            self.paths
+                .extend_from_slice(&source.paths[self.paths.len()..]);
+        }
+    }
+
     /// The glyph run `id` names.
     pub fn run(&self, id: RunId) -> &GlyphRun {
         &self.runs[id.0]

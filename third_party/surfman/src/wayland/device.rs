@@ -12,7 +12,7 @@ use crate::gl;
 pub use crate::mesa_surfaceless::device::Adapter;
 use crate::surface::Framebuffer;
 use crate::{ContextAttributes, Gl, SurfaceInfo};
-use crate::{Error, GLApi, SurfaceAccess, SurfaceType};
+use crate::{Error, GLApi, SurfaceAccess, SurfaceType, WindowingApiError};
 use euclid::default::Size2D;
 use glow::Texture;
 use std::os::raw::c_void;
@@ -356,7 +356,9 @@ impl Device {
     ) -> Result<Surface, Error> {
         let egl_window =
             (wayland_egl_handle().wl_egl_window_create)(wayland_surface, size.width, size.height);
-        assert!(!egl_window.is_null());
+        if egl_window.is_null() {
+            return Err(Error::SurfaceCreationFailed(WindowingApiError::BadAlloc));
+        }
 
         let context_descriptor = self.context_descriptor(context);
         let egl_config = context::egl_config_from_id(
@@ -364,13 +366,19 @@ impl Device {
             context_descriptor.egl_config_id,
         );
 
-        Ok(Surface(EGLBackedSurface::new_window(
+        match EGLBackedSurface::new_window(
             self.native_connection.egl_display,
             egl_config,
             egl_window as *mut c_void,
             context.0.id,
             size,
-        )))
+        ) {
+            Ok(surface) => Ok(Surface(surface)),
+            Err(err) => {
+                (wayland_egl_handle().wl_egl_window_destroy)(egl_window);
+                Err(err)
+            }
+        }
     }
 
     /// Creates a surface texture from an existing generic surface for use with the given context.

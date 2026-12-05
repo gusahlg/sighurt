@@ -37,9 +37,9 @@ use crate::chrome::{
 };
 use crate::extension::SurfaceName;
 use crate::hit_test::Target;
-use crate::layout::{Anchor, Edge, Kind, Sizing, TabLayout};
-use crate::state::TabSnapshot;
-use crate::text::TextStyle;
+use crate::layout::{Anchor, Edge, Kind, Layout, Sizing, TabLayout};
+use crate::state::{ChromeState, Snapshot, TabSnapshot};
+use crate::text::{Fonts, TextStyle};
 
 fn rect_f(rect: WindowRect) -> [f32; 4] {
     [
@@ -77,12 +77,32 @@ pub fn draw(pen: &mut Pen, chrome: &mut Model, surface: SurfaceName) {
         return;
     }
     let colors = *chrome.colors();
-    let layout = chrome.layout().clone();
-    let label = layout
-        .surface(surface)
-        .and_then(|s| Some((s.label?, s.layer)));
-    let overlay = surface == STATUS && layout.status_layer.is_some()
-        || label.is_some_and(|(_, layer)| layer.is_some());
+    let (label, overlay, tabs_vertical, has_tab_strip, has_toolbar, kinds_buf, kinds_len) = {
+        let layout = chrome.layout();
+        let surf = layout.surface(surface);
+        let label = surf.and_then(|s| Some((s.label?, s.layer)));
+        let overlay = surface == STATUS && layout.status_layer.is_some()
+            || label.is_some_and(|(_, layer)| layer.is_some());
+        let mut kinds_buf = [Kind::TabBar; 4];
+        let mut kinds_len = 0usize;
+        if let Some(surf) = surf {
+            for &k in &surf.kinds {
+                if kinds_len < kinds_buf.len() {
+                    kinds_buf[kinds_len] = k;
+                    kinds_len += 1;
+                }
+            }
+        }
+        (
+            label,
+            overlay,
+            layout.tabs_vertical,
+            !layout.tab_strip.size().is_empty(),
+            !layout.toolbar.size().is_empty(),
+            kinds_buf,
+            kinds_len,
+        )
+    };
     let background = if overlay { colors.surface } else { colors.bg };
     pen.clear(Rgba {
         a: 255,
@@ -95,20 +115,15 @@ pub fn draw(pen: &mut Pen, chrome: &mut Model, surface: SurfaceName) {
         return;
     }
     if let Some((id, _)) = label {
-        draw_label(pen, chrome, &colors, id);
+        draw_label(pen, chrome, id);
         return;
     }
-    let kinds = layout.surface(surface).map(|s| s.kinds.clone());
-    for kind in kinds.unwrap_or_default() {
+    for &kind in &kinds_buf[..kinds_len] {
         match kind {
-            Kind::TabBar if layout.tabs_vertical => draw_tab_list(pen, chrome, &colors),
-            Kind::TabBar if !layout.tab_strip.size().is_empty() => {
-                draw_tab_strip(pen, chrome, &colors)
-            }
-            Kind::AddressBar if !layout.toolbar.size().is_empty() => {
-                draw_toolbar(pen, chrome, &colors)
-            }
-            Kind::StatusBar => draw_status(pen, chrome, &colors),
+            Kind::TabBar if tabs_vertical => draw_tab_list(pen, chrome),
+            Kind::TabBar if has_tab_strip => draw_tab_strip(pen, chrome),
+            Kind::AddressBar if has_toolbar => draw_toolbar(pen, chrome, &colors),
+            Kind::StatusBar => draw_status(pen, chrome),
             _ => {}
         }
     }
@@ -126,50 +141,57 @@ fn separator(pen: &mut Pen, rect: WindowRect, edge: Edge, colors: &Colors) {
     pen.fill(line, colors.border);
 }
 
-fn draw_tab_strip(pen: &mut Pen, chrome: &mut Model, colors: &Colors) {
-    let layout = chrome.layout().clone();
+fn draw_tab_strip(pen: &mut Pen, chrome: &mut Model) {
+    let (layout, snapshot, state, colors, fonts) = chrome.paint_parts();
     separator(pen, layout.tab_strip, layout.edges.tabs, colors);
-    draw_tabs(pen, chrome, colors);
+    draw_tabs(pen, layout, snapshot, state, colors, fonts);
     let [x, y, w, h] = rect_f(layout.new_tab);
     if w > 0.0 {
-        plus(pen, chrome, (x + w / 2.0, y + h / 2.0), colors);
+        plus(pen, layout, state, (x + w / 2.0, y + h / 2.0), colors);
     }
 }
 
 /// The tab list: rows, then the new-tab button as the last row, and a line along the edge that
 /// faces the page.
-fn draw_tab_list(pen: &mut Pen, chrome: &mut Model, colors: &Colors) {
-    let layout = chrome.layout().clone();
+fn draw_tab_list(pen: &mut Pen, chrome: &mut Model) {
+    let (layout, snapshot, state, colors, fonts) = chrome.paint_parts();
     separator(pen, layout.tab_list, layout.edges.tabs, colors);
-    draw_tabs(pen, chrome, colors);
+    draw_tabs(pen, layout, snapshot, state, colors, fonts);
     let [x, y, _, h] = rect_f(layout.new_tab);
     if !layout.new_tab.size().is_empty() {
-        plus(pen, chrome, (x + h / 2.0, y + h / 2.0), colors);
+        plus(pen, layout, state, (x + h / 2.0, y + h / 2.0), colors);
     }
 }
 
 /// Every tab with room, where the layout puts it: the strip's or the list's.
-fn draw_tabs(pen: &mut Pen, chrome: &mut Model, colors: &Colors) {
-    let layout = chrome.layout().clone();
-    let tabs = chrome.snapshot().tabs.clone();
-    for (tab, place) in tabs.iter().zip(&layout.tabs) {
+fn draw_tabs(
+    pen: &mut Pen,
+    layout: &Layout,
+    snapshot: &Snapshot,
+    state: &ChromeState,
+    colors: &Colors,
+    fonts: &mut Fonts,
+) {
+    for (tab, place) in snapshot.tabs.iter().zip(&layout.tabs) {
         if !place.rect.size().is_empty() {
-            draw_tab(pen, chrome, tab, place, colors);
+            draw_tab(pen, layout, state, colors, fonts, tab, place);
         }
     }
 }
 
 fn draw_tab(
     pen: &mut Pen,
-    chrome: &mut Model,
+    layout: &Layout,
+    state: &ChromeState,
+    colors: &Colors,
+    fonts: &mut Fonts,
     tab: &TabSnapshot,
     place: &TabLayout,
-    colors: &Colors,
 ) {
-    let sizing = chrome.layout().sizing;
-    let labelled = chrome.layout().tab_bar.is_some_and(|bar| bar.engine_label);
+    let sizing = layout.sizing;
+    let labelled = layout.tab_bar.is_some_and(|bar| bar.engine_label);
     let k = |px| sizing.scaled(px);
-    let hover = chrome.state().hover;
+    let hover = state.hover;
     let rect = rect_f(place.rect);
     if tab.active {
         pen.fill_rounded(rect, k(6.0), colors.tab);
@@ -201,16 +223,14 @@ fn draw_tab(
     let title = tab.display_title();
     let room = (right - left).max(0.0);
     let label = match labelled {
-        true => engine_label(chrome.fonts(), sizing, tab, room / 2.0 - k(8.0)),
+        true => engine_label(fonts, sizing, tab, room / 2.0 - k(8.0)),
         false => None,
     };
     let label = label.map(|label| (right - label.width, label));
     if let Some((x, _)) = &label {
         right = x - k(8.0);
     }
-    let text = chrome
-        .fonts()
-        .fitted(&title, style, (right - left).max(0.0));
+    let text = fonts.fitted(&title, style, (right - left).max(0.0));
     let top = center_y - f32::from(style.line_height) / 2.0;
     let color = if tab.active {
         colors.text
@@ -220,16 +240,22 @@ fn draw_tab(
     let clip = [left, rect[1], (right - left).max(0.0), rect[3]];
     pen.text(&text, (left, top), color, clip);
     if let Some((x, label)) = label {
-        let at = (x, label_top(chrome.fonts(), sizing, style, top));
+        let at = (x, label_top(fonts, sizing, style, top));
         let clip = [x, rect[1], label.width, rect[3]];
         pen.text(&label, at, colors.text_muted, clip);
     }
 }
 
 /// The new-tab button's +, centred at `(cx, cy)`.
-fn plus(pen: &mut Pen, chrome: &Model, (cx, cy): (f32, f32), colors: &Colors) {
-    let sizing = chrome.layout().sizing;
-    let color = match chrome.state().hover == Some(Target::NewTab) {
+fn plus(
+    pen: &mut Pen,
+    layout: &Layout,
+    state: &ChromeState,
+    (cx, cy): (f32, f32),
+    colors: &Colors,
+) {
+    let sizing = layout.sizing;
+    let color = match state.hover == Some(Target::NewTab) {
         true => colors.text,
         false => colors.text_muted,
     };
@@ -255,48 +281,50 @@ fn cross(pen: &mut Pen, sizing: Sizing, (cx, cy): (f32, f32), size: f32, color: 
 }
 
 fn draw_toolbar(pen: &mut Pen, chrome: &mut Model, colors: &Colors) {
-    let layout = chrome.layout().clone();
-    let sizing = layout.sizing;
-    let k = |px| sizing.scaled(px);
-    separator(pen, layout.toolbar, layout.edges.toolbar, colors);
-    let snapshot = chrome.snapshot();
-    let loading = snapshot.active().is_some_and(|tab| tab.loading);
-    let buttons = [
-        (layout.back, Target::Back, snapshot.can_go_back),
-        (layout.forward, Target::Forward, snapshot.can_go_forward),
-        (layout.reload, Target::ReloadOrStop, true),
-    ];
-    let hover = chrome.state().hover;
-    for (place, target, enabled) in buttons {
-        if place.size().is_empty() {
-            continue;
-        }
-        let [x, y, w, h] = rect_f(place);
-        if enabled && hover == Some(target) {
-            pen.fill_rounded([x, y, w, h], k(6.0), colors.hover);
-        }
-        let color = if enabled {
-            colors.text_muted
-        } else {
-            colors.text_dim
-        };
-        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-        match target {
-            // Filled triangles, as the old toolbar's ◀ and ▶.
-            Target::Back => pen.shape(color, |path| {
-                path.move_to(cx + k(3.5), cy - k(5.0));
-                path.line_to(cx + k(3.5), cy + k(5.0));
-                path.line_to(cx - k(4.5), cy);
-                path.close();
-            }),
-            Target::Forward => pen.shape(color, |path| {
-                path.move_to(cx - k(3.5), cy - k(5.0));
-                path.line_to(cx - k(3.5), cy + k(5.0));
-                path.line_to(cx + k(4.5), cy);
-                path.close();
-            }),
-            _ if loading => cross(pen, sizing, (cx, cy), 4.0, color),
-            _ => reload_icon(pen, sizing, (cx, cy), color),
+    {
+        let layout = chrome.layout();
+        let sizing = layout.sizing;
+        let k = |px| sizing.scaled(px);
+        separator(pen, layout.toolbar, layout.edges.toolbar, colors);
+        let snapshot = chrome.snapshot();
+        let loading = snapshot.active().is_some_and(|tab| tab.loading);
+        let buttons = [
+            (layout.back, Target::Back, snapshot.can_go_back),
+            (layout.forward, Target::Forward, snapshot.can_go_forward),
+            (layout.reload, Target::ReloadOrStop, true),
+        ];
+        let hover = chrome.state().hover;
+        for (place, target, enabled) in buttons {
+            if place.size().is_empty() {
+                continue;
+            }
+            let [x, y, w, h] = rect_f(place);
+            if enabled && hover == Some(target) {
+                pen.fill_rounded([x, y, w, h], k(6.0), colors.hover);
+            }
+            let color = if enabled {
+                colors.text_muted
+            } else {
+                colors.text_dim
+            };
+            let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+            match target {
+                // Filled triangles, as the old toolbar's ◀ and ▶.
+                Target::Back => pen.shape(color, |path| {
+                    path.move_to(cx + k(3.5), cy - k(5.0));
+                    path.line_to(cx + k(3.5), cy + k(5.0));
+                    path.line_to(cx - k(4.5), cy);
+                    path.close();
+                }),
+                Target::Forward => pen.shape(color, |path| {
+                    path.move_to(cx - k(3.5), cy - k(5.0));
+                    path.line_to(cx - k(3.5), cy + k(5.0));
+                    path.line_to(cx + k(4.5), cy);
+                    path.close();
+                }),
+                _ if loading => cross(pen, sizing, (cx, cy), 4.0, color),
+                _ => reload_icon(pen, sizing, (cx, cy), color),
+            }
         }
     }
     draw_address(pen, chrome, colors);
@@ -445,20 +473,21 @@ fn arrow(pen: &mut Pen, sizing: Sizing, (x, cy): (f32, f32), color: Rgba) {
 
 /// The status line: a strip with a line along the edge facing the page, or an overlay over a
 /// corner of the page with lines along its two edges inside the page.
-fn draw_status(pen: &mut Pen, chrome: &mut Model, colors: &Colors) {
-    let layout = chrome.layout().clone();
+fn draw_status(pen: &mut Pen, chrome: &mut Model) {
+    let status = chrome.status_line();
+    let (layout, _, _, colors, fonts) = chrome.paint_parts();
     let k = |px| layout.sizing.scaled(px);
     let [x, y, w, h] = rect_f(layout.status);
     match layout.status_layer {
         None => separator(pen, layout.status, layout.edges.status, colors),
         Some((anchor, _)) => layer_separators(pen, layout.status, anchor, colors),
     }
-    let Some((line, shade)) = chrome.status_line() else {
+    let Some((line, shade)) = status else {
         return;
     };
     let style = layout.sizing.text(TextStyle::XS);
     let width = (w - k(16.0)).max(0.0);
-    let text = chrome.fonts().fitted(&line, style, width);
+    let text = fonts.fitted(&line, style, width);
     let top = y + (h - f32::from(style.line_height)) / 2.0;
     let clip = [x + k(8.0), y, width, h];
     pen.text(&text, (x + k(8.0), top), tone(colors, shade), clip);
@@ -478,8 +507,8 @@ fn layer_separators(pen: &mut Pen, rect: WindowRect, anchor: Anchor, colors: &Co
 
 /// A label: its line or layer's separators, then its spans in their tones, from 8 px in, the
 /// one that reaches the end cut with an ellipsis and the rest dropped.
-fn draw_label(pen: &mut Pen, chrome: &mut Model, colors: &Colors, id: u16) {
-    let layout = chrome.layout().clone();
+fn draw_label(pen: &mut Pen, chrome: &mut Model, id: u16) {
+    let (layout, snapshot, _, colors, fonts) = chrome.paint_parts();
     let Some(place) = layout.labels.iter().find(|label| label.id == id) else {
         return;
     };
@@ -493,20 +522,16 @@ fn draw_label(pen: &mut Pen, chrome: &mut Model, colors: &Colors, id: u16) {
     let end = x + w - k(8.0);
     let top = y + (h - f32::from(style.line_height)) / 2.0;
     let clip = [x, y, w, h];
-    let spans = chrome
-        .snapshot()
-        .labels
-        .iter()
-        .find(|(label, _)| *label == id)
-        .map(|(_, spans)| spans.clone())
-        .unwrap_or_default();
+    let Some((_, spans)) = snapshot.labels.iter().find(|(label, _)| *label == id) else {
+        return;
+    };
     let mut at = x + k(8.0);
     for span in spans {
         let room = (end - at).max(0.0);
-        let whole = chrome.fonts().line(&span.text, style);
+        let whole = fonts.line(&span.text, style);
         let (text, last) = match whole.width <= room {
             true => (whole, false),
-            false => (chrome.fonts().fitted(&span.text, style, room), true),
+            false => (fonts.fitted(&span.text, style, room), true),
         };
         let color = match span.tone {
             SpanTone::Text => colors.text,

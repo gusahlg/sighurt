@@ -206,7 +206,7 @@ impl Wayland {
             || height == 0
             || i32::try_from(width).is_err()
             || i32::try_from(height).is_err()
-            || (!table.is_empty() && !table.contains(&(format, modifier)))
+            || (!table.is_empty() && table.binary_search(&(format, modifier)).is_err())
         {
             return Err(format!(
                 "a DMA-BUF the compositor does not import ({width}x{height}, format {format:#x}, modifier {modifier:#x}, {planes} planes)"
@@ -562,7 +562,11 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for State {
                 }
                 feedback.tranche.clear();
             }
-            Event::Done => feedback.done = true,
+            Event::Done => {
+                feedback.table.sort_unstable();
+                feedback.table.dedup();
+                feedback.done = true;
+            }
             _ => {}
         }
     }

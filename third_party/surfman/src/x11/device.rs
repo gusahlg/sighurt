@@ -365,13 +365,14 @@ impl Device {
         );
         let size = Size2D::new(width as i32, height as i32);
 
-        Ok(Surface(EGLBackedSurface::new_window(
+        EGLBackedSurface::new_window(
             self.native_connection.egl_display,
             egl_config,
             &mut x11_window as *mut Window as *mut c_void,
             context.0.id,
             &size,
-        )))
+        )
+        .map(Surface)
     }
 
     /// Creates a surface texture from an existing generic surface for use with the given context.

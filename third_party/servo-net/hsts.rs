@@ -73,7 +73,8 @@ impl HstsEntry {
     }
 
     fn matches_subdomain(&self, host: &str) -> bool {
-        host.ends_with(&format!(".{}", self.host))
+        host.strip_suffix(&self.host)
+            .is_some_and(|prefix| prefix.ends_with('.'))
     }
 }
 
@@ -125,23 +126,39 @@ impl HstsPreloadList {
 
     pub fn is_host_secure(&self, host: &str) -> bool {
         let base_domain = reg_suffix(host);
-        let parts = host[..host.len() - base_domain.len()].rsplit_terminator('.');
-        let mut domain_to_test = base_domain.to_owned();
+        let prefix = &host[..host.len() - base_domain.len()];
 
-        if self.0.get(&domain_to_test).is_some_and(|id| {
-            // The FST map ids were constructed such that the parity represents the includeSubdomain flag
-            id % 2 == 1 || domain_to_test == host
-        }) {
+        let matches = |candidate: &str| {
+            self.0.get(candidate).is_some_and(|id| {
+                // The FST map ids were constructed such that the parity represents the includeSubdomain flag
+                id % 2 == 1 || candidate == host
+            })
+        };
+
+        if matches(base_domain) {
             return true;
         }
 
-        // Check all further subdomains up to the passed host
-        for part in parts {
+        if prefix.is_empty() {
+            return false;
+        }
+
+        if prefix.ends_with('.') {
+            let mut start = prefix.len();
+            for part in prefix.rsplit_terminator('.') {
+                start -= part.len() + 1;
+                if matches(&host[start..]) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Fallback when `base_domain` is not preceded by a dot (e.g. empty reg_suffix).
+        let mut domain_to_test = base_domain.to_owned();
+        for part in prefix.rsplit_terminator('.') {
             domain_to_test = format!("{}.{}", part, domain_to_test);
-            if self.0.get(&domain_to_test).is_some_and(|id| {
-                // The FST map ids were constructed such that the parity represents the includeSubdomain flag
-                id % 2 == 1 || domain_to_test == host
-            }) {
+            if matches(&domain_to_test) {
                 return true;
             }
         }

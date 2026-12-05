@@ -161,7 +161,7 @@ impl EGLBackedSurface {
         native_window: *mut c_void,
         context_id: ContextID,
         size: &Size2D<i32>,
-    ) -> EGLBackedSurface {
+    ) -> Result<EGLBackedSurface, Error> {
         EGL_FUNCTIONS.with(|egl| unsafe {
             let window_surface_attribs = [egl::NONE as EGLAttrib];
             let egl_surface = egl.CreatePlatformWindowSurface(
@@ -170,9 +170,13 @@ impl EGLBackedSurface {
                 native_window,
                 window_surface_attribs.as_ptr(),
             );
-            assert_ne!(egl_surface, egl::NO_SURFACE);
+            if egl_surface == egl::NO_SURFACE {
+                return Err(Error::SurfaceCreationFailed(
+                    egl.GetError().to_windowing_api_error(),
+                ));
+            }
 
-            EGLBackedSurface {
+            Ok(EGLBackedSurface {
                 context_id,
                 size: *size,
                 objects: EGLSurfaceObjects::Window {
@@ -180,7 +184,7 @@ impl EGLBackedSurface {
                     egl_surface,
                 },
                 destroyed: false,
-            }
+            })
         })
     }
 

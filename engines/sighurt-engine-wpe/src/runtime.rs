@@ -111,7 +111,7 @@ use crate::present::{self, BufferKey, PresentStats, Wayland};
 use crate::screen::{VblankStats, DEFAULT_REFRESH_MHZ};
 use crate::semantic::{self, Tag};
 use crate::target::WpeTarget;
-use crate::view::{self, Answer, Note, Page, RequestKind, Shared, Shown, TextInput};
+use crate::view::{self, Answer, Note, Page, PendingDamage, RequestKind, Shared, Shown, TextInput};
 
 /// What the WPE engine supports, for the executable's registry before the runtime exists.
 pub const CAPABILITIES: EngineCapabilities = EngineCapabilities {
@@ -664,7 +664,8 @@ impl<T: WpeTarget> WpeRuntime<T> {
         match note {
             Note::Frame(buffer, damage) => {
                 self.produced += 1;
-                if let Some((old, _)) = page.pending.replace((buffer, damage)) {
+                page.pending_damage.add(damage);
+                if let Some(old) = page.pending.replace(buffer) {
                     self.stats.dropped += 1;
                     finish_unshown(page.wpe(), &old);
                 }
@@ -793,7 +794,8 @@ impl<T: WpeTarget> WpeRuntime<T> {
                 }
             }
             Note::Terminated(reason) => {
-                if let Some((frame, _)) = page.pending.take() {
+                page.pending_damage.mark_full();
+                if let Some(frame) = page.pending.take() {
                     finish_unshown(page.wpe(), &frame);
                 }
                 for navigation in page.navigator.crashed() {
@@ -1269,13 +1271,14 @@ impl<T: WpeTarget> WpeRuntime<T> {
             ffi::wpe_view_resized(page.wpe(), width, height);
         }
         // A frame of the old geometry would never be shown: WebKit may render the new one now.
+        page.pending_damage.mark_full();
         let buffer = metrics.buffer();
         if page
             .pending
             .as_ref()
-            .is_some_and(|(frame, _)| frame.size() != (buffer.width, buffer.height))
+            .is_some_and(|frame| frame.size() != (buffer.width, buffer.height))
         {
-            let (frame, _) = page.pending.take().expect("checked");
+            let frame = page.pending.take().expect("checked");
             self.stats.dropped += 1;
             finish_unshown(page.wpe(), &frame);
         }
@@ -1475,7 +1478,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
             unsafe { ffi::webkit_web_view_terminate_web_process(page.web()) };
         }
         page.view.set_sink(None);
-        if let Some((frame, _)) = &page.pending {
+        if let Some(frame) = &page.pending {
             finish_unshown(page.wpe(), frame);
         }
         self.in_flight.retain(|_, (v, _)| *v != view);
@@ -1570,13 +1573,14 @@ impl<T: WpeTarget> WpeRuntime<T> {
         start: Instant,
     ) -> Result<PresentOutcome, EngineError> {
         let page = self.pages.get_mut(&view).expect("present checked the view");
-        let (frame, damage) = page.pending.take().expect("checked");
+        let frame = page.pending.take().expect("checked");
         let buffer = T::permit_buffer(&permit, page.buffer);
         let size = (buffer.width, buffer.height);
         let (width, height) = frame.size();
         if width.abs_diff(size.0) > 1 || height.abs_diff(size.1) > 1 {
             self.stale_frames += 1;
             self.stats.dropped += 1;
+            page.pending_damage.mark_full();
             finish_unshown(page.wpe(), &frame);
             T::dismiss(permit, unchanged);
             return Ok(unchanged);
@@ -1618,15 +1622,25 @@ impl<T: WpeTarget> WpeRuntime<T> {
         };
         let Some(((wl_buffer, key), copied)) = imported else {
             // Every SHM buffer of ours is still with the compositor: keep the frame.
-            page.pending = Some((frame, damage));
+            page.pending = Some(frame);
             T::dismiss(permit, unchanged);
             return Ok(unchanged);
         };
         let surface = &page.slot.as_ref().expect("a Wayland view").surface;
+        let full = copied
+            || page.presented != Some(epoch)
+            || page.reshow
+            || matches!(page.pending_damage, PendingDamage::Full);
+        let damage = if full {
+            &[]
+        } else {
+            page.pending_damage.as_slice()
+        };
         surface.attach(Some(&wl_buffer), 0, 0);
-        present::damage(surface, if copied { &[] } else { &damage }, size);
+        present::damage(surface, damage, size);
         T::submitting(&permit);
         surface.commit();
+        page.pending_damage.clear();
         page.presented = Some(epoch);
         page.reshow = false;
         unsafe { ffi::wpe_view_buffer_rendered(page.wpe(), frame.as_ptr()) };
@@ -1658,7 +1672,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
         start: Instant,
     ) -> Result<PresentOutcome, EngineError> {
         let page = self.pages.get_mut(&view).expect("present checked the view");
-        let (frame, _) = page.pending.take().expect("checked");
+        let frame = page.pending.take().expect("checked");
         if frame.is_dma_buf() {
             finish_unshown(page.wpe(), &frame);
             T::dismiss(permit, PresentOutcome::NotReady);
@@ -1682,6 +1696,7 @@ impl<T: WpeTarget> WpeRuntime<T> {
                 self.total_copy += took;
                 self.stats.shm_copies += 1;
                 self.stats.shm_bytes += u64::from(width) * u64::from(height) * 4;
+                page.pending_damage.clear();
                 page.presented = Some(epoch);
                 page.reshow = false;
                 // Released once a newer frame replaces it: shown again, it is copied again.
@@ -1754,7 +1769,9 @@ impl<T: WpeTarget> WpeRuntime<T> {
         let surface = &page.slot.as_ref().expect("a Wayland view").surface;
         surface.attach(Some(&wl_buffer), 0, 0);
         present::damage(surface, &[], size);
+        T::submitting(&permit);
         surface.commit();
+        page.pending_damage.clear();
         page.presented = Some(epoch);
         T::dismiss(permit, PresentOutcome::Submitted);
         self.account_present(start);
@@ -2317,6 +2334,7 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                 view: wpe_view,
                 input: Input::default(),
                 pending: None,
+                pending_damage: PendingDamage::Full,
                 presented: None,
                 shown: None,
                 reshow: false,
@@ -2436,6 +2454,9 @@ impl<T: WpeTarget> EngineRuntime for WpeRuntime<T> {
                         false => ffi::wpe_view_unmap(page.wpe()),
                     }
                 }
+                // Hiding unmaps the subsurface; its next commit after remapping must damage the
+                // whole buffer even when a newer partial-damage frame arrived in the meantime.
+                page.pending_damage.mark_full();
                 // A target shown again waits for a frame, and a static page renders none: the
                 // last one is submitted again unless a newer one waits.
                 page.reshow = visible && page.pending.is_none() && page.shown.is_some();

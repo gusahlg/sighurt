@@ -539,12 +539,15 @@ pub async fn main_fetch(
     let current_scheme = current_url.scheme();
 
     // Intercept the request and maybe override the response.
-    context
-        .request_interceptor
-        .lock()
-        .await
-        .intercept_request(request, &mut response, context)
-        .await;
+    // SIGHURT-PATCH: skip the async mutex lock and embedder IPC hop when interception is off.
+    if RequestInterceptor::is_enabled() {
+        context
+            .request_interceptor
+            .lock()
+            .await
+            .intercept_request(request, &mut response, context)
+            .await;
+    }
 
     let mut response = match response {
         Some(response) => response,

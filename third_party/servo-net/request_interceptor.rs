@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use content_security_policy::Destination;
 use embedder_traits::{GenericEmbedderProxy, WebResourceRequest, WebResourceResponseMsg};
 use log::error;
@@ -13,6 +15,11 @@ use net_traits::response::{Response, ResponseBody};
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::methods::FetchContext;
 
+/// SIGHURT-PATCH: Sighurt's Servo adapter does not override `load_web_resource`. Skipping the
+/// per-request `WebResourceRequested` round-trip to the embedder avoids cloning every request's
+/// headers, waking the owner thread, and stalling every subresource fetch behind the main loop.
+static INTERCEPTION_ENABLED: AtomicBool = AtomicBool::new(false);
+
 #[derive(Clone)]
 pub struct RequestInterceptor {
     embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
@@ -23,12 +30,26 @@ impl RequestInterceptor {
         RequestInterceptor { embedder_proxy }
     }
 
+    /// Whether requests are forwarded to the embedder's `load_web_resource` hook.
+    #[inline]
+    pub fn is_enabled() -> bool {
+        INTERCEPTION_ENABLED.load(Ordering::Relaxed)
+    }
+
+    /// Enables or disables forwarding requests to the embedder's `load_web_resource` hook.
+    pub fn set_enabled(enabled: bool) {
+        INTERCEPTION_ENABLED.store(enabled, Ordering::Relaxed);
+    }
+
     pub async fn intercept_request(
         &self,
         request: &mut Request,
         response: &mut Option<Response>,
         context: &FetchContext,
     ) {
+        if !Self::is_enabled() {
+            return;
+        }
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let is_for_main_frame = matches!(request.destination, Destination::Document);
         let web_resource_request = WebResourceRequest {
@@ -85,5 +106,19 @@ impl RequestInterceptor {
                 WebResourceResponseMsg::DoNotIntercept => break,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RequestInterceptor;
+
+    #[test]
+    fn interception_defaults_disabled_and_toggles() {
+        assert!(!RequestInterceptor::is_enabled());
+        RequestInterceptor::set_enabled(true);
+        assert!(RequestInterceptor::is_enabled());
+        RequestInterceptor::set_enabled(false);
+        assert!(!RequestInterceptor::is_enabled());
     }
 }

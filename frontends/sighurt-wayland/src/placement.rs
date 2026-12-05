@@ -145,7 +145,26 @@ pub(crate) fn validate(
             current,
         });
     }
-    let mut seen = HashSet::new();
+    if live.len() <= 64 {
+        let mut seen = [false; 64];
+        for entry in &placement.targets {
+            let Some(index) = live.iter().position(|&t| t == entry.target) else {
+                return Err(PlacementError::UnknownTarget(entry.target));
+            };
+            if seen[index] {
+                return Err(PlacementError::Duplicate(entry.target));
+            }
+            seen[index] = true;
+            if !entry.rect.size().is_empty() && !inside(entry.rect, current) {
+                return Err(PlacementError::OutOfBounds(entry.target));
+            }
+        }
+        return match live.iter().enumerate().find(|&(index, _)| !seen[index]) {
+            Some((_, &missing)) => Err(PlacementError::Missing(missing)),
+            None => Ok(()),
+        };
+    }
+    let mut seen = HashSet::with_capacity(live.len());
     for entry in &placement.targets {
         if !live.contains(&entry.target) {
             return Err(PlacementError::UnknownTarget(entry.target));
