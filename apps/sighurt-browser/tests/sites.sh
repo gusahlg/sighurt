@@ -58,6 +58,7 @@
 # each of the others: a page that paints only once it is touched shows as a dark first picture
 # and a large difference. The pictures are for eyes; nothing of them is a check.
 # SITES_NO_DUMP=1 leaves the --dump pass out.
+# SITES_CONFIG=FILE adds FILE's tables to the run's configuration.
 #
 # Exits with the number of failed checks.
 set -u
@@ -193,6 +194,8 @@ keymap = "bindings"
 "alt-k" = "page.send-key home"
 "ctrl-q" = "browser.quit"
 CONF
+# SITES_CONFIG=FILE: more configuration, after the tables above (an engine's preferences, say).
+[[ -n ${SITES_CONFIG:-} ]] && cat "$SITES_CONFIG" >> "$out/config/sighurt/config.toml"
 
 failures=0
 check() {

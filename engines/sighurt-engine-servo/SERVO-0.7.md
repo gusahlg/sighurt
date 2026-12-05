@@ -191,6 +191,23 @@ can show is marked as not measured.
   and aws-lc calls `abort()`, which mozjs turns into `mozalloc_abort`'s SIGSEGV. `shutdown`
   waits (at most 5 s) until the threads that appeared during the build hold no prewarm thread
   and none not yet named (`src/prewarm.rs`); `tests/quit_at_launch.rs` shuts down at once.
+- **What real pages showed on 5 December 2026** (round 5; louise-pc, a private sway,
+  screenshots in `/data/sig-builds/test-out/round-1205/`), none of it the adapter's to mend:
+  - CSS masks (`mask-image`) are not supported, so an icon drawn as a masked background is a
+    solid square: Wikipedia's menu and section marks, crates.io's icons.
+  - WebGL2 is partial: `texSubImage3D`, `copyTexSubImage3D` and the compressed 3D calls are
+    commented out of 0.7's interface. openfront.io draws its terrain and never its territories
+    (and reports `texSubImage3D is not a function`); the game takes its clicks all the same. It
+    plays in WPE WebKit: `[routing.wpe] hosts = ["openfront.io", "frontwars.io"]`.
+  - openfront.io's SOLO dialog, a tall dialog with a footer, does not scroll (wheel or keys):
+    its start button is out of reach in a window less than about 1700 px tall.
+  - ChatGPT's switches (checkboxes drawn by the page) show their knob and no track; a click
+    still toggles them.
+  - A tab keeps the documents of its history alive (Servo's `session_history_max_length`, 20
+    by default), so one tab's memory grows with every site visited in it.
+  - Two defects found the same day are patched in the vendored servo-script: user scripts ran
+    again for every document a page parsed, and a document parsed by a script in a srcdoc
+    frame panicked the page's thread (`third_party/servo-script/SIGHURT-PATCH.md`).
 
 ## What the page is helped with
 
