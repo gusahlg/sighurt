@@ -488,8 +488,10 @@ check "ctrl-q exits cleanly" "$(answer "$([[ $code == 0 ]]; echo $?)" "exit code
 sleep 5
 left=$(leaked | tr '\n' ' ')
 check "no process of the run is left 5 s after sig exits (GUI pass)" "$(answer "$([[ -z $left ]]; echo $?)" "left: ${left:-none}")"
-# How long they stay, for the record: looked at every second, at most 40 s more.
+# What they are and how long they stay, for the record: looked at every second, at most 40 s
+# more.
 if [[ -n $left ]]; then
+  info "left: $(for x in $left; do ps -o pid=,ppid=,etimes=,stat=,pcpu=,cputime=,comm= -p "${x%%:*}" 2>/dev/null | tr -s ' ' | tr '\n' ';'; done)"
   gone=
   for i in $(seq 40); do
     sleep 1

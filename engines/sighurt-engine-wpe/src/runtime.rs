@@ -1533,6 +1533,10 @@ impl<T: WpeTarget> WpeRuntime<T> {
             {
                 context.end();
             }
+            // With the last page gone, a web process still below this one is one WebKit kept
+            // of a page a view left: it would end only when it has taken that page apart
+            // (`processes`). It is ended now, as a view's own is at shutdown.
+            crate::processes::end_web_processes();
             if drain {
                 self.drain_glib(Duration::from_millis(400));
             }
