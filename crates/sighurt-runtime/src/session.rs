@@ -1128,6 +1128,7 @@ impl<F: Frontend> Session<F> {
                 if self.views.get(view).is_some_and(|e| e.engine == engine) {
                     self.forget_view(frontend, *view);
                 }
+                crate::memory::view_closed();
             }
             EngineEvent::RuntimeFailed { message } => {
                 self.diag

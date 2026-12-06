@@ -203,8 +203,13 @@ can show is marked as not measured.
     its start button is out of reach in a window less than about 1700 px tall.
   - ChatGPT's switches (checkboxes drawn by the page) show their knob and no track; a click
     still toggles them.
-  - A tab keeps the documents of its history alive (Servo's `session_history_max_length`, 20
-    by default), so one tab's memory grows with every site visited in it.
+  - `sig`'s resident memory grew by about 80 MiB with every page visited in one tab (the same
+    page ten times: 544 to 1 518 MiB), though the core keeps three views alive at most. Not a
+    leak of Servo's: its memory report shows what is allocated level (467 and 449 MiB) while
+    what glibc's allocator holds of the system grows. A session history of 2 documents
+    (`session_history_max_length`, 20 by default) changes nothing; `sig` now asks glibc for
+    its free pages back when a view has closed (`sighurt_runtime::memory`), and the same ten
+    visits end at 1 042 MiB, level from the fourth.
   - Three defects found the same day are patched in vendored crates: user scripts ran again
     for every document a page parsed, and a document parsed by a script in a srcdoc frame
     panicked the page's thread (`third_party/servo-script/SIGHURT-PATCH.md`); and the style

@@ -3,7 +3,8 @@
 //! Owns the engine registry and runtime lifecycle, carrying out the core's effects (except
 //! what a frontend does), per-view bookkeeping, services, configuration and session files,
 //! the history of visited pages and completing addresses from it, what `sig://home` says
-//! ([`home`]), diagnostics, and the [`session::Session`] that runs events in, the core, effects out,
+//! ([`home`]), handing a closed view's memory back to the system ([`memory`]), diagnostics, and
+//! the [`session::Session`] that runs events in, the core, effects out,
 //! engine pumps, and events back. A frontend — the Wayland GUI, and later the terminal —
 //! supplies targets, permits, the clipboard and the chrome through [`frontend::Frontend`].
 //!
@@ -15,6 +16,7 @@ pub mod engines;
 pub mod frontend;
 pub mod history;
 pub mod home;
+pub mod memory;
 pub mod page_info;
 pub mod paste;
 pub mod persistence;
