@@ -351,10 +351,14 @@ fn keep_webkit_off_sigusr1() {
 /// video sink, which paints H.264 and AV1 from software decoders solid green (it imports their
 /// YU12 DMA-BUFs; `experiments/wpe-issues/REPORT.md`), no accessibility bus, which `sig`
 /// doesn't provide (each web process warned that it couldn't connect), and on NVIDIA DRM
-/// drivers, Skia CPU tile painting (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`), which avoids silent
-/// black tiles under VRAM pressure, cuts per-tab VRAM ~3x, and cuts first-frame latency while
-/// keeping zero-copy DMA-BUF presentation and hardware WebGL. Changes the environment, so it
-/// runs before any thread.
+/// drivers, Skia CPU tile painting (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`). WebKit's GPU tiles
+/// come out black, without a word, when the GPU's memory is nearly full, and are painted only
+/// as the page is scrolled or touched: with a language model holding 7.6 of an RTX 4060's
+/// 8.2 GB, seven of eight sites were 94 to 99 % black, and none with CPU tiles (6 December
+/// 2026, decision 180). The price, measured the same day: the same frames, and about 31 % more
+/// CPU in the web process while a page scrolls. Presentation stays zero-copy DMA-BUF and WebGL
+/// stays on the GPU. `WEBKIT_SKIA_ENABLE_CPU_RENDERING=0` in the environment keeps GPU tiles.
+/// Changes the environment, so it runs before any thread.
 #[cfg(feature = "engine-wpe")]
 fn webkit_environment() {
     for (name, value) in [

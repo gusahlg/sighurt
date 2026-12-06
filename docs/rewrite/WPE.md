@@ -1098,3 +1098,17 @@ whole of `engines.sh`, 217 checks, passes with them):
    cookies, an ephemeral session's only copy.
 11. **"ERROR: invalid option: JSC_SIGNAL_FOR_GC=12"** in `sig`'s log, once per WebKit process:
    JavaScriptCore's option parser's view of the variable that keeps it off SIGUSR1.
+14. **Tiles are painted on the CPU on NVIDIA** (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`, set by
+   `sig` when a DRM card is bound to the `nvidia` driver and the variable is not set; decision
+   180). With GPU tiles WebKit paints black, silently, when the GPU's memory is nearly full, and
+   repaints a part only when it is scrolled or touched: on louise-pc (RTX 4060, 8.2 GB) with a
+   language model holding 7.6 GB, seven of eight real sites came up 94 to 99 % black, and with
+   CPU tiles none (`sites.sh` with `SITES_SHOTS=1`, 6 December 2026). The price on the same
+   machine, scrolling a long page: the same frames (549 to 553 in the run), 16 ms from a
+   frame's readiness to its presentation either way, and 8.8 s against 6.7 s of CPU in the web
+   process (31 % more). `WEBKIT_SKIA_ENABLE_CPU_RENDERING=0` in `sig`'s environment keeps GPU
+   tiles. Presentation (DMA-BUF) and WebGL are on the GPU either way.
+15. **Web processes of pages a view left** are WebKit's to keep while the view lives. When the
+   last WPE page closes they are ended at once (`processes.rs`): left to WebKit they end the
+   slow way, and one lived 43 s after `sig` had exited, several more than 45 s with the GPU's
+   memory full.
