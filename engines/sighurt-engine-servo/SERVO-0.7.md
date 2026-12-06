@@ -205,9 +205,12 @@ can show is marked as not measured.
     still toggles them.
   - A tab keeps the documents of its history alive (Servo's `session_history_max_length`, 20
     by default), so one tab's memory grows with every site visited in it.
-  - Two defects found the same day are patched in the vendored servo-script: user scripts ran
-    again for every document a page parsed, and a document parsed by a script in a srcdoc
-    frame panicked the page's thread (`third_party/servo-script/SIGHURT-PATCH.md`).
+  - Three defects found the same day are patched in vendored crates: user scripts ran again
+    for every document a page parsed, and a document parsed by a script in a srcdoc frame
+    panicked the page's thread (`third_party/servo-script/SIGHURT-PATCH.md`); and the style
+    engine forgot the end state of an animation that fills forwards at the element's next
+    restyle, so stardance.hackclub.com's loading screen, faded out that way, came back and
+    stayed (`third_party/stylo/SIGHURT-PATCH.md`).
 
 ## What the page is helped with
 

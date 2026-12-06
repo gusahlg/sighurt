@@ -139,6 +139,11 @@
 #           pages/typing.html: a character typed with AltGr held
 #           ("@" on a Swedish keyboard) and one typed with Caps Lock held go into an <input>, a
 #           <textarea> and editable content whose caret the page placed (as ChatGPT's box does)
+#   style   what the vendored style engine must keep, in Servo, and in WPE for comparison.
+#           pages/fill.html: a cover faded out and a text faded in by animations that fill
+#           forwards (how stardance.hackclub.com removes its loading screen) keep their end
+#           state when the page adds a stylesheet and when a class of theirs changes; stylo
+#           0.22.0 lost both, and the page stayed covered
 #
 # Exits with the number of failed checks.
 set -u
@@ -156,7 +161,7 @@ if [[ ${1:-} != --inside ]]; then
   out=$(realpath -m "${1:?usage: engines.sh [--no-build] OUT [SCENARIO ...]}")
   shift
   scenarios=("$@")
-  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo crash wasm cross settings links wpe showcase labels switch find fullscreen paste choose actions downloads hints ask input)
+  [[ ${#scenarios[@]} == 0 ]] && scenarios=(servo crash wasm cross settings links wpe showcase labels switch find fullscreen paste choose actions downloads hints ask input style)
   mkdir -p "$out"
   # Other builds replace target/debug/sig (the demo engine's tests build it with other
   # features); this link keeps the binary these runs use. It is made under the same hold of the
@@ -2451,6 +2456,29 @@ CONF
   }
   input_checks servo "$base"
   input_checks wpe "$lh"
+  ;;
+style)
+  lh=http://localhost:$(cat "$out/port")
+  cat >> "$out/config/sighurt/config.toml" <<CONF
+[routing.wpe]
+hosts = ["localhost"]
+CONF
+  for pair in "servo $base" "wpe $lh"; do
+    read -r engine b <<< "$pair"
+    rm -f "$session"
+    step "$engine: fill.html"
+    start_sig "$b/fill.html"
+    check "$engine: fill.html opens in $engine" "$(sess 30 "url(1).startswith('$b/fill.html#') and seg(1)['engine']=='$engine', (seg(1)['engine'], url(1))")"
+    check "$engine: what an animation that fills forwards left stays through a new stylesheet and a changed class" \
+      "$(sess 15 "url(1).endswith('#fill=ok') or 'fill=lost' in url(1), url(1)" | sed 's/^0 \(.*fill=lost.*\)/1 \1/')"
+    shot "$engine-01-fill"
+    check "$engine: the page shows its text and not its cover" \
+      "$(grim -t ppm "$out/fill.ppm"; python3 "$probe" pixel "$out/fill.ppm" 640 $((chrome_h + 300)) | awk '{ if ($1 > 200 && $2 > 200 && $3 > 200) print "0 white " $0; else print "1 not white " $0 }')"
+    key -M ctrl q -m ctrl
+    wait_sig; code=$?
+    check "$engine: ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
+    rm -f "$session"
+  done
   ;;
 esac
 finish

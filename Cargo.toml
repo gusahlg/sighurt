@@ -140,7 +140,10 @@ opt-level = 3
 # environment. See third_party/surfman/SIGHURT-PATCH.md.
 # servo-net 0.7.0 with crash-safe cookie and HSTS commits. See
 # third_party/servo-net/SIGHURT-PATCH.md.
+# stylo 0.22.0 (Servo's style engine) with upstream's later fix for animations that fill
+# forwards. See third_party/stylo/SIGHURT-PATCH.md.
 [patch.crates-io]
 surfman = { path = "third_party/surfman" }
 servo-net = { path = "third_party/servo-net" }
 servo-script = { path = "third_party/servo-script" }
+stylo = { path = "third_party/stylo" }

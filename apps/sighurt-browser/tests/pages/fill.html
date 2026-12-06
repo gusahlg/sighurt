@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>fill</title>
+<!-- What an animation leaves behind when it fills forwards: a cover that fades out and stays
+     out (how stardance.hackclub.com removes its loading screen: opacity 0, visibility hidden,
+     "forwards"), and a text that fades in and stays in. Both are done after half a second.
+     Then the page does what pages do all day and what made Servo 0.7's style engine forget
+     both end states: it adds a stylesheet (every element is styled again), and it gives each
+     of the two a class that a rule names (that element is styled again in full).
+
+     The state is in the address (history.replaceState), which sig saves in its session, so
+     engines.sh reads it there: "fill=ok" when the cover was hidden and the text shown at every
+     look, or "fill=lost:<when>:<cover's visibility>/<its opacity>/<the text's opacity>" for
+     the first look that found otherwise; while the page works it is "fill=wait". The looks:
+     "done" (both animations over), "sheet" and "sheet+" (0.1 s and 1 s after the stylesheet),
+     "class" and "class+" (the same after the classes). -->
+<style>
+  body { margin: 0; font: 16px sans-serif; background: #fff; }
+  #cover { position: fixed; inset: 0; z-index: 10; background: #05031e;
+           animation: cover-out 200ms ease 300ms forwards; }
+  @keyframes cover-out { to { opacity: 0; visibility: hidden } }
+  #text { margin: 40px; opacity: 0; animation: text-in 200ms ease 300ms forwards; }
+  @keyframes text-in { to { opacity: 1 } }
+  #cover.later, #text.later { outline: 1px solid transparent; }
+</style>
+<div id="cover"></div>
+<p id="text">text that an animation made visible</p>
+<script>
+  const cover = document.getElementById("cover"), text = document.getElementById("text");
+  let verdict = "wait";
+  const say = () => history.replaceState(null, "", "#fill=" + verdict);
+  const look = (when) => {
+    if (verdict !== "wait") return;
+    const c = getComputedStyle(cover), t = getComputedStyle(text);
+    const kept = c.visibility === "hidden" && Number(c.opacity) === 0 && Number(t.opacity) === 1;
+    if (!kept) {
+      verdict = `lost:${when}:${c.visibility}/${Number(c.opacity).toFixed(2)}/${Number(t.opacity).toFixed(2)}`;
+      say();
+    }
+  };
+  const at = (ms, f) => setTimeout(f, ms);
+  say();
+  at(1200, () => look("done"));
+  at(1300, () => {
+    const sheet = document.createElement("style");
+    sheet.textContent = ".nothing-has-this-class { color: red }";
+    document.head.appendChild(sheet);
+  });
+  at(1400, () => look("sheet"));
+  at(2300, () => look("sheet+"));
+  at(2400, () => { cover.classList.add("later"); text.classList.add("later"); });
+  at(2500, () => look("class"));
+  at(3400, () => look("class+"));
+  at(3500, () => { if (verdict === "wait") { verdict = "ok"; say(); } });
+</script>
