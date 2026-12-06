@@ -488,6 +488,16 @@ check "ctrl-q exits cleanly" "$(answer "$([[ $code == 0 ]]; echo $?)" "exit code
 sleep 5
 left=$(leaked | tr '\n' ' ')
 check "no process of the run is left 5 s after sig exits (GUI pass)" "$(answer "$([[ -z $left ]]; echo $?)" "left: ${left:-none}")"
+# How long they stay, for the record: looked at every second, at most 40 s more.
+if [[ -n $left ]]; then
+  gone=
+  for i in $(seq 40); do
+    sleep 1
+    [[ -z $(leaked) ]] && { gone=$((5 + i)); break; }
+  done
+  if [[ -n $gone ]]; then info "the processes left were gone $gone s after sig"
+  else info "the processes left were still there 45 s after sig"; fi
+fi
 kill_leaked
 
 # ── --dump, no window involved ────────────────────────────────────────────────────────────
