@@ -272,6 +272,13 @@ nix/build-wpewebkit.sh --pull HOST      # copy it from a machine that has it
 Run `sig` inside `nix-shell`: it sets the library path and WebKit's `GIO_EXTRA_MODULES` (TLS for
 `https:`) and `GST_PLUGIN_SYSTEM_PATH_1_0` (media); `sig` warns when the last two are missing.
 
+On a machine with an NVIDIA card `sig` has WebKit paint its tiles on the CPU
+(`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`): painted on the GPU they come out black when the card's
+memory is nearly full (a language model beside the browser is enough), and stay black until
+the page is scrolled. It costs about a third more CPU in WebKit's process while a page scrolls,
+at the same frame rate. `WEBKIT_SKIA_ENABLE_CPU_RENDERING=0` in `sig`'s environment keeps GPU
+tiles.
+
 ### CEF (Chromium)
 
 CEF 150.0.22 is Chromium, opt-in, the engine name `cef`. `libcef.so` is opened with `dlopen`
@@ -517,6 +524,15 @@ In this order:
 `page.open-in <engine>` overrides all of it for one page. There is no network probe: an engine
 that gets content it can't show downloads it, in the engines that can ("Downloads and saving
 pages"), or says so.
+
+Servo is young. A page that needs what it lacks is better given to WPE WebKit, for good:
+openfront.io and frontwars.io draw their maps with a part of WebGL2 that Servo 0.7 has not, so
+their territories never show there.
+
+```toml
+[routing.wpe]
+hosts = ["openfront.io", "frontwars.io"]
+```
 
 `sig --engine <name>` is the engine this run starts with, overriding `[engines] default`: the
 engine that opens http(s) and file URLs no routing rule claims. An engine the build lacks, or
