@@ -254,13 +254,13 @@ impl ShadowRoot {
         let stylesheets = &mut self.author_styles.borrow_mut().stylesheets;
         let sheet = cssom_stylesheet.style_stylesheet().clone();
 
-        let insertion_point = stylesheets.iter().last().cloned();
-
+        // SIGHURT-PATCH: appended, after the shadow tree's own sheets; Servo 0.7 inserted it
+        // before the last of them (see `Document::append_constructed_stylesheet`).
         DocumentOrShadowRoot::add_stylesheet(
             StylesheetSource::Constructed(Dom::from_ref(cssom_stylesheet)),
             StylesheetSetRef::Author(stylesheets),
             sheet,
-            insertion_point,
+            None,
             self.document.style_shared_author_lock(),
         );
     }

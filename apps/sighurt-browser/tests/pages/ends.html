@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>ends</title>
+<!-- What an element shows once its animation or transition is over, while another animation
+     on the page goes on. Sighurt's Servo styles an element again at an animation tick only
+     while one of its own animations still moves, and once more at the tick in which one ends
+     (third_party/servo-script, SIGHURT-PATCH.md); that last time is what puts the end values
+     in place, and takes an animation that does not fill away again. Nothing here styles the
+     elements for another reason, and the spinner keeps the ticks coming.
+
+     #kept ends at opacity 0.5 and stays (forwards); #gone ends and is back at 1 (no fill);
+     #late waits 600 ms and then does as #kept (both); #twice goes there in two rounds;
+     #moved is 110 px wide after a transition. Four animations and one transition end.
+
+     The state is in the address (history.replaceState), which sig saves in its session, so
+     engines.sh reads it there: "ends=ok" when both looks (1.5 s and 2.5 s) found all of that,
+     or "ends=lost:<when>:<kept>/<gone>/<late>/<twice>/<moved's width>/<animations
+     ended>/<transitions ended>" for the first look that found otherwise; "ends=wait" while
+     the page works. -->
+<style>
+  body { margin: 20px; font: 16px sans-serif; background: #fff; }
+  div { height: 20px; margin: 4px; background: #246; }
+  @keyframes to-half { to { opacity: 0.5 } }
+  @keyframes spin { to { transform: rotate(360deg) } }
+  #spin { width: 20px; background: #c33; animation: spin 700ms linear infinite; }
+  #kept { animation: to-half 200ms linear forwards; }
+  #gone { animation: to-half 200ms linear; }
+  #late { animation: to-half 200ms linear 600ms both; }
+  #twice { animation: to-half 100ms linear 2 forwards; }
+  #moved { width: 10px; transition: width 200ms linear; }
+  #moved.wide { width: 110px; }
+</style>
+<div id="spin"></div>
+<div id="kept"></div>
+<div id="gone"></div>
+<div id="late"></div>
+<div id="twice"></div>
+<div id="moved"></div>
+<script>
+  const el = (id) => document.getElementById(id);
+  let verdict = "wait", animations = 0, transitions = 0;
+  const say = () => history.replaceState(null, "", "#ends=" + verdict);
+  addEventListener("animationend", () => animations++);
+  addEventListener("transitionend", () => transitions++);
+  const opacity = (id) => Number(getComputedStyle(el(id)).opacity);
+  const look = (when) => {
+    if (verdict !== "wait") return;
+    const seen = [opacity("kept"), opacity("gone"), opacity("late"), opacity("twice"),
+                  getComputedStyle(el("moved")).width, animations, transitions].join("/");
+    if (seen !== "0.5/1/0.5/0.5/110px/4/1") { verdict = `lost:${when}:${seen}`; say(); }
+  };
+  const at = (ms, f) => setTimeout(f, ms);
+  say();
+  at(100, () => el("moved").classList.add("wide"));
+  at(1500, () => look("done"));
+  at(2500, () => look("later"));
+  at(2600, () => { if (verdict === "wait") { verdict = "ok"; say(); } });
+</script>

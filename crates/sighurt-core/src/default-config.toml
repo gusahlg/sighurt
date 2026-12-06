@@ -88,9 +88,10 @@ default = "servo"
 #     same CPU, a full core either way. The table is in the Servo engine's SERVO-0.7.md. To
 #     turn it off, set dom_intersection_observer_enabled to false in your own file's
 #     [engines.servo.preferences].
-#     The flag turns the whole set on. It does not enable adopted stylesheets or web
-#     animations, and Servo has no preference for requestIdleCallback; set a preference on
-#     its own below.
+#     The flag turns the whole set on. It does not enable web animations, and Servo has no
+#     preference for requestIdleCallback; set a preference on its own below. Adopted
+#     stylesheets (dom_adoptedstylesheet_enabled), which pages built of web components need
+#     (archive.org is blank without them), are on in the baseline since 1.2.1.
 #   smooth-scroll: true plays each mouse wheel notch out over about 120 ms in Servo; pages
 #     then see several small wheel events per notch, as from a touchpad, instead of one. It
 #     costs some CPU while scrolling, and a notch over another element waits (up to half a
@@ -111,7 +112,7 @@ default = "servo"
 #   smooth-scroll = true
 #
 #   [engines.servo.preferences]
-#   dom_adoptedstylesheet_enabled = true
+#   dom_web_animations_enabled = true
 
 # ── Routing ──────────────────────────────────────────────────────────────────────────────
 #

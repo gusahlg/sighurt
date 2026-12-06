@@ -4859,21 +4859,13 @@ impl Document {
         debug_assert!(cssom_stylesheet.is_constructed());
 
         let sheet = cssom_stylesheet.style_stylesheet().clone();
-        let insertion_point = {
-            let stylesheets = &mut *self.stylesheets.borrow_mut();
 
-            stylesheets
-                .iter()
-                .last()
-                .map(|(sheet, _origin)| sheet)
-                .cloned()
-        };
-
+        // SIGHURT-PATCH: Servo 0.7 inserted the sheet before the document's last sheet (it
+        // named that one as the insertion point, and a sheet is inserted before its insertion
+        // point), so the last <style> or <link> of a page won over what the page adopted.
+        // Adopted sheets come after all of the document's own; appended, as upstream does now.
         if self.has_browsing_context() {
-            self.add_stylesheet_to_stylist(
-                sheet.clone(),
-                insertion_point.as_ref().map(|s| s.sheet.clone()),
-            );
+            self.add_stylesheet_to_stylist(sheet.clone(), None);
         }
 
         let stylesheets = &mut *self.stylesheets.borrow_mut();
@@ -4881,7 +4873,7 @@ impl Document {
             StylesheetSource::Constructed(Dom::from_ref(cssom_stylesheet)),
             StylesheetSetRef::Document(stylesheets),
             sheet,
-            insertion_point,
+            None,
             self.style_shared_author_lock(),
         );
     }

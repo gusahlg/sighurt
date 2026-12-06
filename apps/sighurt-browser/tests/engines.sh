@@ -144,6 +144,11 @@
 #           forwards (how stardance.hackclub.com removes its loading screen) keep their end
 #           state when the page adds a stylesheet and when a class of theirs changes; stylo
 #           0.22.0 lost both, and the page stayed covered
+#           pages/ends.html: what an element shows once its animation or transition is over
+#           while another animation goes on (Servo styles it one last time at the tick in
+#           which it ends, and not at every tick after it)
+#           pages/adopted.html: constructed style sheets that a document and a shadow tree
+#           adopt (Servo's preference for them is on in sig's baseline)
 #
 # Exits with the number of failed checks.
 set -u
@@ -2477,6 +2482,21 @@ CONF
     key -M ctrl q -m ctrl
     wait_sig; code=$?
     check "$engine: ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
+    for page in ends adopted; do
+      case $page in
+        ends) what="an ended animation or transition shows its end while another animation goes on" ;;
+        adopted) what="a document and a shadow tree are styled by the sheets they adopt" ;;
+      esac
+      rm -f "$session"
+      step "$engine: $page.html"
+      start_sig "$b/$page.html"
+      check "$engine: $page.html opens in $engine" "$(sess 30 "url(1).startswith('$b/$page.html#') and seg(1)['engine']=='$engine', (seg(1)['engine'], url(1))")"
+      check "$engine: $what" \
+        "$(sess 15 "url(1).endswith('#$page=ok') or '$page=lost' in url(1), url(1)" | sed "s/^0 \(.*$page=lost.*\)/1 \1/")"
+      key -M ctrl q -m ctrl
+      wait_sig; code=$?
+      check "$engine: $page.html: ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
+    done
     rm -f "$session"
   done
   ;;

@@ -2626,6 +2626,13 @@ fn preferences(config: &ServoConfig) -> Preferences {
     prefs.dom_storage_manager_api_enabled = true;
     prefs.dom_webgl2_enabled = true;
     prefs.dom_intersection_observer_enabled = true;
+    // `document.adoptedStyleSheets` and constructed style sheets, which pages made of web
+    // components style themselves with: without it archive.org is a blank page under its
+    // header and github.com's home page script stops at its first line. Off in Servo, and
+    // off here while it panicked Servo 0.5's layout (microsoft.com); on 0.7 it did not once in
+    // the 40-site corpus and ten more sites (6 December 2026, decision 180). A preference can
+    // turn it off.
+    prefs.dom_adoptedstylesheet_enabled = true;
     prefs.layout_columns_enabled = true;
     prefs.layout_container_queries_enabled = true;
     prefs.layout_grid_enabled = true;
@@ -2635,10 +2642,8 @@ fn preferences(config: &ServoConfig) -> Preferences {
     // off, reddit-rust 1.74s CPU / 16 frames, microsoft 9.39s / 44, github-servo 2.42s / 7;
     // with it on, reddit-rust 3.27s / 411, microsoft 9.52s / 53, github-servo 2.66s / 38.
     // All six classified OK. None spun, so the baseline turns it on. A preference can turn
-    // it off. `adoptedStyleSheets` panics layout
-    // (microsoft.com) and is not in that set: set `dom_adoptedstylesheet_enabled` to ask for it.
-    // Web animations (`Element.animate`) and `requestIdleCallback` are not in the set either;
-    // only the first has a preference (`dom_web_animations_enabled`).
+    // it off. Web animations (`Element.animate`) and `requestIdleCallback` are not in the
+    // experimental set; only the first has a preference (`dom_web_animations_enabled`).
     //
     // Off, and not in the experimental set, so the flag does not turn it back on: a page's
     // shared worker never exits, so Servo can't shut down (x.com) and the browser's exit would
@@ -2807,7 +2812,7 @@ mod tests {
         let off = preferences(&ServoConfig::default());
         assert!(off.dom_intersection_observer_enabled);
         assert!(!off.dom_async_clipboard_enabled);
-        assert!(!off.dom_adoptedstylesheet_enabled);
+        assert!(off.dom_adoptedstylesheet_enabled);
         assert!(!off.dom_web_animations_enabled);
         assert!(off.layout_grid_enabled);
         assert!(off.dom_indexeddb_enabled);
@@ -2822,7 +2827,7 @@ mod tests {
             assert_eq!(on.get_value(name), PrefValue::Bool(true), "{name}");
         }
         // Not in servoshell's set, so the flag leaves them as the baseline did.
-        assert!(!on.dom_adoptedstylesheet_enabled);
+        assert!(on.dom_adoptedstylesheet_enabled);
         assert!(!on.dom_web_animations_enabled);
         assert!(!on.dom_sharedworker_enabled);
         assert_eq!(on.layout_threads, 2);
@@ -2836,7 +2841,7 @@ mod tests {
                 ),
                 (
                     "dom_adoptedstylesheet_enabled".into(),
-                    ServoPreference::Bool(true),
+                    ServoPreference::Bool(false),
                 ),
                 (
                     "dom_web_animations_enabled".into(),
@@ -2849,7 +2854,7 @@ mod tests {
         };
         let prefs = preferences(&config);
         assert!(!prefs.dom_intersection_observer_enabled);
-        assert!(prefs.dom_adoptedstylesheet_enabled);
+        assert!(!prefs.dom_adoptedstylesheet_enabled);
         assert!(prefs.dom_web_animations_enabled);
         assert_eq!(prefs.layout_threads, 4);
         assert!(!prefs.layout_grid_enabled);

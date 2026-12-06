@@ -2455,7 +2455,7 @@ mod tests {
             config
                 .engine_settings("servo")
                 .preferences
-                .get("dom_adoptedstylesheet_enabled"),
+                .get("dom_web_animations_enabled"),
             Some(&ServoPrefValue::Bool(true))
         );
         assert_eq!(config.downloads(), Some(Path::new("/home/me/Downloads")));

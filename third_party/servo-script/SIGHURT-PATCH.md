@@ -147,4 +147,41 @@ last step.
 
 Regression check: `apps/sighurt-browser/tests/engines.sh OUT crash` (`srcdoc-parser.html`).
 
+## Only animations that still move are styled again at a tick (`dom/document/animation_manager.rs`)
+
+`mark_animating_nodes_as_dirty` marked every node that has an animation set whenever the
+animation timeline advanced. Upstream stylo 0.22.0 dropped a finished animation at the node's
+next restyle, so such a set was soon gone; Sighurt's stylo keeps a finished animation that
+fills forwards (`third_party/stylo/SIGHURT-PATCH.md`), and then every element an animation
+had left in its end state was styled again at every frame of any other animation on the page.
+A set is now marked only while one of its animations or transitions is pending or running,
+and once more in the update in which one of them changes state (its start, iteration or end
+event is pending), which is when the end values are applied and an animation that does not
+fill is taken away. `Document::update_animations_and_send_events` marks the nodes after it has
+updated the sets and before it sends the events, so the events of that update are still
+pending then.
+
+Measured on louise-pc (6 December 2026, release builds, a private sway, three runs each,
+the two builds alternating): 400 elements an animation had faded in beside one spinner, `sig`
+used 27.6 to 28.0 % of a core over ten seconds before and 10.2 to 10.7 % after; the same
+elements simply shown, 8.6 to 9.0 % before and 8.6 to 8.8 % after (11.7 % once).
+
+Regression checks: `apps/sighurt-browser/tests/engines.sh OUT style` (`pages/fill.html`: the
+end values are applied and kept; `pages/ends.html`: with another animation going on, an
+animation that fills, one that does not, a delayed one, one of two rounds and a transition
+all show their end, and their end events arrive).
+
+## Adopted style sheets come after the document's own (`dom/document/document.rs`, `dom/shadowroot.rs`)
+
+`append_constructed_stylesheet` named the last sheet of the document (or of the shadow tree)
+as the insertion point of an adopted sheet, and a sheet is inserted *before* its insertion
+point: what a page adopted came before the page's last `<style>` or `<link>` and lost to it
+wherever both had a rule, where the standard puts adopted sheets after all of the document's
+own. With one `<style>` saying `#doc { width: 10px }` and an adopted sheet saying `123px`, the
+element was 10 px wide. The sheet is appended now, as on upstream's main branch (the sheets of
+elements are already inserted before the constructed ones). It matters since Sighurt 1.2.1,
+whose baseline turns `dom_adoptedstylesheet_enabled` on.
+
+Regression check: `apps/sighurt-browser/tests/engines.sh OUT style` (`pages/adopted.html`).
+
 Changing this crate rebuilds servo-script and everything above it.

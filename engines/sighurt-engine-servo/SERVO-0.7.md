@@ -117,8 +117,10 @@ can show is marked as not measured.
 - **Workarounds kept without re-reading the 0.7 script or layout code:** history names for
   `pushState` / `replaceState` (the projection workaround in `navigation.rs`), reload
   reported as the page's own navigation, resize-while-hidden so a CSS animation does not
-  keep the old layout, `layout_threads = 2`, `dom_sharedworker_enabled = false`, and
-  `adoptedStyleSheets` left off. IntersectionObserver's blank-page bug was fixed
+  keep the old layout, `layout_threads = 2` and `dom_sharedworker_enabled = false`.
+  `adoptedStyleSheets`, left off the same way until 1.2.1, was tried on 6 December 2026: no
+  panic in the 40-site corpus and ten more sites, archive.org rendered where it was blank,
+  and it is on (decision 180). IntersectionObserver's blank-page bug was fixed
   upstream in servo/servo#47693 after 0.5. It stays on (decision 106): github.com
   freezes without it, and the one site that does more with it on, microsoft.com,
   presents more frames at the same CPU. A user's file can set
@@ -216,6 +218,14 @@ can show is marked as not measured.
     engine forgot the end state of an animation that fills forwards at the element's next
     restyle, so stardance.hackclub.com's loading screen, faded out that way, came back and
     stayed (`third_party/stylo/SIGHURT-PATCH.md`).
+  - Two more on 6 December, both in servo-script's notes: every element that has an animation
+    set was styled again at every animation tick, which with finished animations kept cost a
+    fifth of a core for 400 such elements beside one spinner; and an adopted style sheet was
+    inserted before the document's last sheet where it belongs after all of them (found by
+    the page that checks the preference now on, `tests/pages/adopted.html`).
+  - github.com's home page keeps its first screen blank with adopted style sheets too (its
+    script error is gone; fills that are `var()` in its SVG fall back to black). A
+    repository's page renders well.
 
 ## What the page is helped with
 

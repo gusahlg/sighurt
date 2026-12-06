@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>adopted</title>
+<!-- Constructed style sheets that a document and a shadow tree adopt, which pages built of
+     web components style themselves with (archive.org is a blank page under its header
+     without them). Servo 0.7 has them behind a preference that sig's baseline turns on since
+     1.2.1.
+
+     The document adopts a sheet that makes #doc 123 px wide, a shadow tree one that makes its
+     #in 77 px wide; then the document's sheet is replaced by one that says 150 px.
+
+     The state is in the address (history.replaceState), which sig saves in its session, so
+     engines.sh reads it there: "adopted=ok", or "adopted=lost:<when>:<#doc's width>/<#in's
+     width>" for the first look that found otherwise ("first": once adopted; "replaced": after
+     the sheet's rules were replaced), or "adopted=lost:<the error's name>" when the page could
+     not adopt a sheet at all; "adopted=wait" while it works. -->
+<style>
+  body { margin: 20px; font: 16px sans-serif; background: #fff; }
+  #doc { width: 10px; height: 20px; background: #246; }
+</style>
+<div id="doc"></div>
+<div id="host"></div>
+<script>
+  let verdict = "wait";
+  const say = () => history.replaceState(null, "", "#adopted=" + verdict);
+  say();
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync("#doc { width: 123px }");
+    document.adoptedStyleSheets = [sheet];
+    const root = document.getElementById("host").attachShadow({ mode: "open" });
+    root.innerHTML = '<div id="in" style="height: 20px; background: #c33"></div>';
+    const inner = new CSSStyleSheet();
+    inner.replaceSync("#in { width: 77px }");
+    root.adoptedStyleSheets = [inner];
+    const look = (when, doc) => {
+      if (verdict !== "wait") return;
+      const seen = getComputedStyle(document.getElementById("doc")).width + "/" +
+                   getComputedStyle(root.getElementById("in")).width;
+      if (seen !== doc + "/77px") { verdict = `lost:${when}:${seen}`; say(); }
+    };
+    setTimeout(() => look("first", "123px"), 300);
+    setTimeout(() => sheet.replaceSync("#doc { width: 150px }"), 400);
+    setTimeout(() => look("replaced", "150px"), 700);
+    setTimeout(() => { if (verdict === "wait") { verdict = "ok"; say(); } }, 800);
+  } catch (e) {
+    verdict = "lost:" + e.name;
+    say();
+  }
+</script>

@@ -81,8 +81,9 @@ tools/headless-sway --renderer gles2 -- target/debug/examples/servo-window --exi
   handlers, until `tests/crash.rs` shows that 0.7 finishes (see `SERVO-0.7.md`).
 
 Servo's preferences are the old `sig-servo`'s (`preferences()` in `src/runtime.rs`, reasons
-there): grid, IntersectionObserver and other features on, `SharedWorker` and
-`adoptedStyleSheets` off, two layout threads, a Firefox user agent. `[engines.servo]` can turn
+there): grid, IntersectionObserver, `adoptedStyleSheets` (since 1.2.1: archive.org is blank
+without it, and it no longer panics layout in 0.7) and other features on, `SharedWorker`
+off, two layout threads, a Firefox user agent. `[engines.servo]` can turn
 the experimental set on and set any preference; see below. The previous out-of-process engine,
 `sig-servo`, is at git tag `gpui-baseline`; its README records site compatibility and measured
 rendering costs.
@@ -108,9 +109,9 @@ They can be unstable. IntersectionObserver made script spin and pages stay blank
 run of reddit.com, microsoft.com and github.com with it on did not spin (see
 `default-config.toml`). Grid is not in this set; the baseline turns `layout_grid_enabled`
 on by itself.
-The flag does not enable adopted stylesheets (`dom_adoptedstylesheet_enabled`) or web
-animations (`dom_web_animations_enabled`), and Servo has no preference for
-`requestIdleCallback`. It also does not turn `SharedWorker` back on or change the two layout
+The flag does not enable web animations (`dom_web_animations_enabled`), and Servo has no
+preference for `requestIdleCallback`; adopted stylesheets (`dom_adoptedstylesheet_enabled`)
+are on in the baseline. It also does not turn `SharedWorker` back on or change the two layout
 threads: both are outside the set, for the reasons above.
 
 `[engines.servo.preferences]` is a table of Servo 0.7 preference names (the fields of
@@ -125,7 +126,7 @@ the configuration loads. The name and type list is generated from `prefs.rs` 0.7
 experimental-features = true
 
 [engines.servo.preferences]
-dom_adoptedstylesheet_enabled = true
+dom_web_animations_enabled = true
 dom_intersection_observer_enabled = false
 ```
 

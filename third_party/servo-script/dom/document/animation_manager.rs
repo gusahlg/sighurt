@@ -130,11 +130,23 @@ impl AnimationManager {
 
         let sets = self.sets.sets.read();
         let rooted_nodes = self.rooted_animation_nodes.borrow();
-        for node in sets
-            .keys()
-            .filter_map(|key| rooted_nodes.get(&NoTrace(key.node)))
-        {
-            node.dirty(no_gc, NodeDamage::Style);
+        // SIGHURT-PATCH: upstream marks every node that has an animation set. Sighurt's stylo
+        // keeps a finished animation that fills forwards (its patch), so every element an
+        // animation had left in its end state was styled again at every frame of any other
+        // animation: 400 such elements beside one spinner cost a fifth of a core. A set whose
+        // animations and transitions are all over shows nothing new at a new time. It is
+        // marked once more when one of them changes state in this update (a start, an
+        // iteration, an end: the event is pending), which is when its end values are applied.
+        let pending_events = self.pending_events.borrow();
+        for (key, set) in sets.iter() {
+            if !set.needs_animation_ticks() &&
+                !pending_events.iter().any(|event| event.node == key.node)
+            {
+                continue;
+            }
+            if let Some(node) = rooted_nodes.get(&NoTrace(key.node)) {
+                node.dirty(no_gc, NodeDamage::Style);
+            }
         }
 
         true
