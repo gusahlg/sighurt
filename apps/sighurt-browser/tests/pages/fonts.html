@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>fonts</title>
+<!-- What a page gets for a font it names that the system has a stand-in for and not the font
+     itself: Arial on a Linux system, where fontconfig puts Liberation Sans (or Arimo) in its
+     place. Firefox, Chromium and WebKit take the stand-in; Servo 0.7 looked for the very name,
+     found nothing and went on to the next family, and a page that names no generic family
+     after it (chatgpt.com: its "sans-serif" is in quotes) was set in the last-resort serif.
+     Sighurt's servo-fonts asks fontconfig (third_party/servo-fonts, SIGHURT-PATCH.md).
+
+     Three lines of the same text: in "Arial, monospace", in "monospace", and in a font face
+     whose only source is local("Arial") with monospace after it. With a stand-in for Arial the
+     first is not as wide as the second (the text is ten i and ten m: one width in a monospace
+     font, quite another in any other). local() means that very font, so the third is as wide
+     as the second in Servo; WebKit takes the stand-in there too.
+
+     The state is in the address (history.replaceState), which sig saves in its session, so
+     engines.sh reads it there: "local=<exact|stand-in>;fonts=ok" when the first line differs
+     from the second, or "...;fonts=lost:<the three widths>" when it does not; "fonts=wait"
+     while the page works. engines.sh runs this only where fontconfig has a stand-in. -->
+<style>
+  body { margin: 20px; background: #fff; }
+  span { font-size: 40px; white-space: nowrap; }
+  @font-face { font-family: only-local-arial; src: local("Arial"); }
+  #named { font-family: Arial, monospace; }
+  #mono { font-family: monospace; }
+  #local { font-family: only-local-arial, monospace; }
+</style>
+<p><span id="named">iiiiiiiiiimmmmmmmmmm</span></p>
+<p><span id="mono">iiiiiiiiiimmmmmmmmmm</span></p>
+<p><span id="local">iiiiiiiiiimmmmmmmmmm</span></p>
+<script>
+  history.replaceState(null, "", "#fonts=wait");
+  const width = (id) => Math.round(document.getElementById(id).getBoundingClientRect().width);
+  const look = () => {
+    const named = width("named"), mono = width("mono"), local = width("local");
+    const verdict = named !== mono ? "ok" : `lost:${named}/${mono}/${local}`;
+    history.replaceState(null, "", `#local=${local === mono ? "exact" : "stand-in"};fonts=${verdict}`);
+  };
+  // Once the fonts are in: the font face above settles (it fails, in Servo), then a moment more.
+  const settled = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
+  settled.then(() => setTimeout(look, 500), () => setTimeout(look, 500));
+</script>

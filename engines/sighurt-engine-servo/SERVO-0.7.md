@@ -223,6 +223,10 @@ can show is marked as not measured.
     fifth of a core for 400 such elements beside one spinner; and an adopted style sheet was
     inserted before the document's last sheet where it belongs after all of them (found by
     the page that checks the preference now on, `tests/pages/adopted.html`).
+  - chatgpt.com was partly set in a serif face: Servo 0.7 looks a font up by its very name,
+    a Linux system has stand-ins for Arial and Helvetica and not the fonts, and the page's
+    font list ends in no generic family. Sighurt's servo-fonts asks fontconfig for the
+    stand-in, as other browsers do (`third_party/servo-fonts/SIGHURT-PATCH.md`).
   - github.com's home page keeps its first screen blank with adopted style sheets too (its
     script error is gone; fills that are `var()` in its SVG fall back to black). A
     repository's page renders well.

@@ -149,6 +149,9 @@
 #           which it ends, and not at every tick after it)
 #           pages/adopted.html: constructed style sheets that a document and a shadow tree
 #           adopt (Servo's preference for them is on in sig's baseline)
+#           pages/fonts.html: a font the page names that the system has only a stand-in for
+#           (Arial, for which fontconfig gives Liberation Sans) is set in the stand-in, and
+#           a local() source in Servo is not; skipped where fontconfig has no stand-in
 #
 # Exits with the number of failed checks.
 set -u
@@ -2497,6 +2500,24 @@ CONF
       wait_sig; code=$?
       check "$engine: $page.html: ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
     done
+    # A stand-in for Arial: fontconfig answers Arial with another family than it answers a
+    # name it has never heard of.
+    arial=$(fc-match Arial family 2>/dev/null) nothing=$(fc-match sighurt-no-such-family family 2>/dev/null)
+    if [[ -z $arial || $arial == "$nothing" ]]; then
+      info "$engine: fonts.html skipped: fontconfig has no stand-in for Arial here (Arial: ${arial:-no answer})"
+    else
+      rm -f "$session"
+      step "$engine: fonts.html"
+      start_sig "$b/fonts.html"
+      check "$engine: fonts.html opens in $engine" "$(sess 30 "url(1).startswith('$b/fonts.html#') and seg(1)['engine']=='$engine', (seg(1)['engine'], url(1))")"
+      check "$engine: a font the system has a stand-in for ($arial for Arial) is set in it" \
+        "$(sess 15 "url(1).endswith('fonts=ok') or 'fonts=lost' in url(1), url(1)" | sed 's/^0 \(.*fonts=lost.*\)/1 \1/')"
+      [[ $engine == servo ]] && check "$engine: local(\"Arial\") is that very font or nothing" \
+        "$(sess 5 "'local=exact' in url(1), url(1)")"
+      key -M ctrl q -m ctrl
+      wait_sig; code=$?
+      check "$engine: fonts.html: ctrl-q exits cleanly" "$(answer "$code" "exit code $code")"
+    fi
     rm -f "$session"
   done
   ;;

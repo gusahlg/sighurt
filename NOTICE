@@ -55,10 +55,11 @@ Exceptions:
   calls `Adapter::set_environment_variables`, which wrote
   `LIBGL_ALWAYS_SOFTWARE` and `DRI_PRIME` after other threads existed.
 
-- third_party/stylo, third_party/servo-net and third_party/servo-script are the
-  crates.io sources of stylo 0.22.0 (https://github.com/servo/stylo) and of
-  servo-net 0.7.0 and servo-script 0.7.0 (https://github.com/servo/servo), the
-  versions Servo 0.7 uses, under the Mozilla Public License, Version 2.0
+- third_party/stylo, third_party/servo-net, third_party/servo-script and
+  third_party/servo-fonts are the crates.io sources of stylo 0.22.0
+  (https://github.com/servo/stylo) and of servo-net 0.7.0, servo-script 0.7.0
+  and servo-fonts 0.7.0 (https://github.com/servo/servo; servo-fonts without
+  the fonts of its tests), the versions Servo 0.7 uses, under the Mozilla Public License, Version 2.0
   (https://mozilla.org/MPL/2.0/); their source files keep their notices. Each
   is patched, and each patch is recorded in its SIGHURT-PATCH.md.
 
