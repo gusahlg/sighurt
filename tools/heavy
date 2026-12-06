@@ -32,8 +32,9 @@ props=()
 # On louise-pc nothing heavy runs then: run it on the desktop instead. On the desktop, jobs run
 # at idle CPU and IO priority with 2 cores and 6G, Servo is built on louise-pc instead, and
 # nothing started here may reach the user's live Wayland session.
-# A running Steam game (anything under steamapps/common/) counts as the user being here too.
-if [[ -e /tmp/gusahlg-desktop-embargo ]] || pgrep -f "steamapps/commo[n]/" >/dev/null; then
+# A running game counts as the user being here too: a Steam game (anything under
+# steamapps/common/) or Roblox (the process `sober`, which louise-pc's owner plays).
+if [[ -e /tmp/gusahlg-desktop-embargo ]] || pgrep -f "steamapps/commo[n]/" >/dev/null || pgrep -x sober >/dev/null; then
   if [[ $host == louise ]]; then
     echo "tools/heavy: the user is using louise-pc right now (gaming): refusing heavy work here;" \
       "run it on the desktop instead (the same command without tools/remote)." >&2
