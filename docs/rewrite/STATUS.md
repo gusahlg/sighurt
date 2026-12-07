@@ -6138,12 +6138,23 @@ Newest last. Each entry says what was decided and why.
     to 49 % less; in the flood workload a key reaches the screen in 0.8 ms against 46 at the median,
     with 424 wakeups a second against 308 at the same CPU (the rasterizer's band threads).
     *The Ports failure on 1.2.0's last commit* (macOS,
-    `supervised_sig_guards_against_a_crash_loop`): the terminal frontend installed its signal
-    handlers after the probe, so a `sig` that crashed while it waited for the terminal's answer left
-    the alternate screen; they are installed first now. The test's helper also took a terminal that
-    was already gone for a failure of its own. A paste test's fake `wl-paste` had the race of 179
-    (3) in a second helper: three different tests failed that way on 5 December; none in 40 runs
-    since.
+    `supervised_sig_guards_against_a_crash_loop_and_gives_up_at_the_third`: "the alternate screen
+    was not left"). Two things were mended first and were not the cure: the terminal frontend
+    installed its signal handlers after the probe, so a `sig` that crashed while it waited for the
+    terminal's answer had none yet (they are installed first now), and the test's helper took a
+    terminal that was already gone for a failure of its own. The workflow failed the same way on
+    3a909f5, and its log shows the leave sequences of the first two crashes reaching the terminal
+    and the third's not. After a crash the supervisor puts the terminal back; after the third it
+    ends at once, the last to hold the terminal, and on macOS what a terminal has not yet taken when
+    its last holder goes is thrown away. The supervisor now waits, at most half a second, until the
+    terminal has taken what it wrote (`TIOCOUTQ`). On 55288a5 the macOS job is green (run
+    47793476451, 1 390 tests): one run, of a test that had failed on three of the four commits
+    before it. The Windows job of that run failed a time bound of the Wasm engine's tests
+    (`a_frame_of_text_does_bounded_work`: 2.26 s where 2 s were allowed; 58 ms on the desktop with
+    1.2.0's code and with this tree alike, and within the bound on Windows one commit earlier): the
+    bound is 8 s now, and all 4 000 lines would still take minutes. A paste test's fake `wl-paste`
+    had the race of 179 (3) in a second helper: three different tests failed that way on 5 December;
+    none in 40 runs since.
     *Servo's adopted stylesheets are on.* `dom_adoptedstylesheet_enabled` was left off since Servo
     0.5, where it panicked layout on microsoft.com, and 0.7 was never tried with it. Pages built of
     web components style themselves with it: without it archive.org is blank under its header, and
@@ -6202,20 +6213,23 @@ Newest last. Each entry says what was decided and why.
     in every one of those runs, with either build, none for the user's own Rio windows and none in
     the week before. The sixel encoder's bytes are 1.2.0's (600 generated frames, 27 MiB of output,
     one hash from both trees; the test was not kept), and the terminal frontend's only other change
-    is the order of two calls at its start. So it is Rio 0.5.28's renderer on this GPU under the
-    test's sixel load and not this release; whether this tree provokes it more often (4 runs of 8
-    against 1) is not settled by sixteen runs.
+    is the order of two calls at its start. So it is Rio 0.5.28's renderer losing its device and
+    drawing empty frames under the test's sixel load, as 133 and 153 found it (Xid 109 then), and
+    not this release; whether this tree provokes it more often (4 runs of 8 against 1) is not
+    settled by sixteen runs.
     *Evidence.* On louise-pc (RTX 4060), 6 December, the tree before (11): clippy of the Servo and
     WPE adapters, of `sig` and the experiments, and of `sig` with every feature; the adapters' 118
     unit tests; 318 tests of `sig`, the runtime and the window with every feature; `headless.sh`,
     498 checks; the WPE and the Servo adapter's compositor tests; `ui-headless`, 35; `faults.sh`,
     109; the Wayland host's 21 tests and the Wasm adapter's; a 31-minute soak, 589 checks;
     `engines.sh`, 734 of 737 (the three of (11)); `real-terminals.sh`, 20 of 21 (above); eight real
-    sites in each engine on the release build, all loaded. On the desktop (RTX 3070), 7 December,
-    the tree as released: `engines.sh`, 761 of 761; the Servo adapter's lints and its 82 unit tests;
+    sites in each engine on the release build, all loaded. On the desktop (RTX 3070), 7 December, the tree with (11): `engines.sh`, 761 of 761; the Servo adapter's lints and its 82 unit tests;
     `real-terminals.sh`, 20 of 22 (Rio died in the redraw storm, and F2 did not switch). Without
     Servo, on the desktop, before (11), which touches none of it: fmt, clippy of the workspace and
-    of the set, 1 982, 225 and 99 tests, both cross checks.
+    of the set, 1 982, 225 and 99 tests, both cross checks; after the supervisor's change, the
+    terminal-only `sig`'s 99 tests and `headless.sh`'s `supervisor` scenario, 13 of 13. GitHub's
+    workflows on 55288a5: CI green (run 47793476366); Ports as above (macOS 1 390 tests, Windows 1
+    279 and the time bound); the Servo workflow fails there building mozangle, as since 159.
     *Known and open.* In Servo 0.7: no CSS masks (icons drawn as solid squares on Wikipedia and
     crates.io); WebGL2 without `texSubImage3D` (openfront.io draws no territories there: play it in
     WPE WebKit, `[routing.wpe] hosts = ["openfront.io", "frontwars.io"]`); openfront.io's SOLO

@@ -1396,8 +1396,11 @@ mod tests {
         paint_list(vec![text(10.0)]);
         let (took, _) = paint_list(vec![text(10.0); 4000]);
         eprintln!("4000 on-screen lines of 16 KiB: {took:?}");
+        // The budget admits a few of the lines: 58 ms on a desktop, and 2.3 s once on GitHub's
+        // Windows runner (7 December 2026), where 2 s were allowed. All 4 000 would take
+        // minutes anywhere.
         assert!(
-            took < Duration::from_secs(2),
+            took < Duration::from_secs(8),
             "on-screen text took {took:?}"
         );
     }
