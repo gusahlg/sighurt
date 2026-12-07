@@ -66,6 +66,8 @@ const DUMP_ALLOWANCE: Duration = Duration::from_secs(60);
 /// The signals that ask `sig` to end: a browser that crashes after one is not started again.
 const ENDING: [i32; 4] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
 /// `crashes.log` keeps at most this many records...
+/// How long the supervisor waits for the terminal to take what it has just written to it.
+const DRAIN: Duration = Duration::from_millis(500);
 const MAX_RECORDS: usize = 200;
 /// ...and at most this many bytes.
 const MAX_LOG_BYTES: usize = 64 * 1024;
@@ -571,7 +573,8 @@ impl Terminal {
         Some(Self { termios, flags })
     }
 
-    /// Writes the terminal frontend's leave sequences, then puts the saved state back.
+    /// Writes the terminal frontend's leave sequences, puts the saved state back, and waits
+    /// for the terminal to take what was written.
     fn restore(&self) {
         #[cfg(feature = "frontend-tui")]
         use std::os::fd::AsFd;
@@ -584,6 +587,26 @@ impl Terminal {
             &self.termios,
         );
         let _ = rustix::fs::fcntl_setfl(&stdout, self.flags);
+        drain();
+    }
+}
+
+/// Waits, at most [`DRAIN`], until the terminal on stdout has taken everything written to it.
+/// After the last crash the supervisor ends right after it has put the terminal back, and it is
+/// the last to hold the terminal: on macOS what a terminal has not yet taken when its last
+/// holder goes is thrown away, the leave sequences with it, and the terminal stayed in the
+/// alternate screen (Linux keeps it for the reader).
+fn drain() {
+    let start = Instant::now();
+    loop {
+        let mut queued: libc::c_int = 0;
+        // SAFETY: TIOCOUTQ writes one int, the bytes still queued for the terminal.
+        let known =
+            unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCOUTQ as _, &mut queued) } == 0;
+        if !known || queued <= 0 || start.elapsed() >= DRAIN {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
