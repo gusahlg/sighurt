@@ -9,15 +9,17 @@ log with what was decided instead.
 
 ## Where things stand
 
-**Latest release: 1.2.0** (2 December 2026, decision 179): the crash the user met is fixed (a
-garbage-collection hazard in Servo 0.7's timers, in the vendored servo-script) and `sig` starts
-again with its tabs after any other crash; downloads, and `page.save` on Ctrl+S; copy and paste
-with text and pictures (`page.copy`, `page.paste`, `page.hint image`); link hints (`f`, `F`);
-one prompt for a page's dialogs, sign-ins and permissions, and `tab.pick`; scrolling, a hard
-reload and paste-and-go as commands, links for other programs; the experience in Rust gains
-commands, labels and a mode by address; `sig --tab` hands addresses to the running `sig`; thin
-LTO. Before it: 1.1.0 (17 November 2026, decision 159), 1.0.0 (6 November 2026, decision 144)
-and 0.10.0 (31 October 2026, decision 120). The snapshot below predates some
+**Latest release: 1.2.1** (7 December 2026, decision 180): what a hand does on a page works
+(WPE WebKit had lost every pointer release: openfront.io's map takes clicks and drags; Servo
+types "@" and every other AltGr or Caps Lock character and drags a slider); pages no longer go
+dark (Servo's style engine keeps what an animation that fills forwards left; WebKit's tiles are
+painted on the CPU on NVIDIA); ChatGPT is set in a sans face (Servo takes fontconfig's stand-in
+for a font the system lacks); adopted style sheets are on (archive.org); `f` shows its hints
+after a text field was used; a visited page's memory goes back to the system and WebKit's
+processes end with `sig`; the terminal's encoders, the chrome's CPU renderer and the session
+file are faster. Before it: 1.2.0 (2 December 2026, decision 179), 1.1.0 (17 November 2026,
+decision 159), 1.0.0 (6 November 2026, decision 144) and 0.10.0 (31 October 2026, decision
+120). The snapshot below predates some
 of the decisions that amend it (Servo is 0.7, the modal keymap is now the example
 configuration); the decisions log is current.
 
@@ -6040,3 +6042,188 @@ Newest last. Each entry says what was decided and why.
     Claude Sonnet 5.5 (`page.save`, the clip, image, tab and docs lanes, the audit, three parts of
     the actions lane), GPT-6 Astra (the customization review and the round's two review passes),
     Mellum 2.1 (one line in `supervise.rs`).
+180. **Sighurt 1.2.1** (7 December 2026; the user on 5 December: "I want you personally to test to
+    that the graphics are good and and glitchless and that everything is as performant as is
+    possible. [...] in chatgpt there are some options or switches that you switch by dragging
+    something by holding down left click and moving the mouse in some direction, this does not work
+    currently [...] writing certain special tokens like @ on servo does not work properly
+    sometimes", and: "I cannot play games like openfront.io or frontwars.io because I literally
+    can't interact with the map by clicking on it"; the day before, to another session: "a newly
+    added rendering issue on the GUI frontend that makes much of the website be completely dark
+    until interacted with. It is not that way for all websites"). Every cause below was found on the
+    real page or on a page built like it, in a private sway on louise-pc (RTX 4060) or, on the last
+    day, on the desktop, and each fix was confirmed there, with the unfixed build beside it, before
+    it was recorded.
+    *What a hand does.* (1) **WPE WebKit lost every release.** The adapter gave WebKit the buttons
+    held before a button event; WebKit takes `MouseEvent.buttons` from those bits
+    (`WebEventFactoryWPE.cpp`), so every `mouseup` still showed its own button, which
+    `PointerCaptureController::pointerEventForMouseEvent` reads as a chorded release: it sent
+    `pointermove` in place of `pointerup`, and after a page's first press no `pointerdown` either.
+    Mouse events and `click` were right, so menus worked and whatever listens to pointer events did
+    not: openfront.io's map (`pointerdown` on an empty element over the canvas, `pointerup` on the
+    window) took no click, and no slider that captures the pointer (Radix UI's) moved after the
+    first press. The bits are now those held once the event has happened, as WebKit's own Wayland
+    seat sends them. On openfront.io itself: with the build of 1 December three clicks on the map of
+    a solo game did nothing; with the fix the same clicks chose the spawn and attacked, a drag
+    panned and the wheel zoomed. frontwars.io is the same code; its menu was loaded, no game played.
+    (2) **Servo typed nothing with AltGr or a lock key.** Servo 0.7 inserts a key's character only
+    when the event has no modifier but Shift (`editing_action_from_keyboard_event`); sig reports
+    AltGr, Caps Lock and Num Lock, as a page's `getModifierState` wants them, so "@", "{", "[" and
+    "\" of a Swedish keyboard, and every letter while Caps Lock was on, were never inserted into a
+    field or editable content (the address line and WPE WebKit were unaffected: "sometimes"). The
+    vendored servo-script now inserts unless Control, Alt or the logo key is held. (3) **What Servo
+    0.7 lacks for drags**: no `MouseEvent.movementX`/`movementY` (`undefined`: a drag that sums them
+    moves by NaN), and a range input that is drawn and never moves. A second user script of the
+    adapter, `compat.js`, gives pages both. ChatGPT's own draggable controls need an account and
+    were not tried; its settings' switches toggle on a click in both engines.
+    *The dark page had two causes, one in each engine.* (4) **Servo: stylo 0.22.0 forgot what an
+    animation that fills forwards left behind.** It drops every finished animation from an element's
+    set when the element is next restyled, so the end values held only until then.
+    stardance.hackclub.com removes its loading screen with nothing else (`animation: app-loading-out
+    200ms ease 300ms forwards`, `to { opacity: 0; visibility: hidden }`): in Servo the cover was
+    gone at 1.2 s and back at 1.5 s, for good. stylo is now the fourth vendored crate
+    (`third_party/stylo`), with upstream's own later fix, and the page shows and stays. (5) **WPE
+    WebKit: black tiles when the GPU's memory is nearly full.** With a language model holding 7.6 of
+    the RTX 4060's 8.2 GB (the user's desktop runs one on its RTX 3070), seven of eight real sites
+    came up 94 to 99 % black with WebKit's GPU tiles, parts appearing as the page was scrolled; with
+    tiles painted on the CPU none did. That is what the session of 4 December had set for NVIDIA
+    cards (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`), and it stays; its price was measured: the same
+    frames (549 to 553 over 180 wheel notches), 16 ms from a frame's readiness to its presentation
+    either way, and 8.8 s against 6.7 s of CPU in the web process (31 % more).
+    `WEBKIT_SKIA_ENABLE_CPU_RENDERING=0` keeps GPU tiles.
+    *Servo, found on those pages.* (6) **User scripts ran again for every document a page parsed.**
+    Servo runs them whenever any `<head>` is put in a tree, in the window of that element's
+    document, and a `DOMParser` or `createHTMLDocument` document has the page's window: sig's
+    download script wrapped `dispatchEvent`, `HTMLElement.prototype.click` and `URL.createObjectURL`
+    once more and added one more observer of the whole document each time, without bound, on every
+    site that sanitizes HTML (four runs in openfront.io's first seconds; in 1.2.0 too). servo-script
+    now runs them for the window's own document only, and both scripts refuse a second run. (7) **A
+    script-made document in a srcdoc frame panicked the page's thread** ("about:srcdoc page should
+    always have an about base URL"): an advertisement's frame did it on openfront.io half a minute
+    into a game ("Servo crashed!"). Patched in servo-script.
+    *Memory.* (8) **A closed view's memory went nowhere.** `sig` grew by about 75 MiB with every
+    page visited in one tab (the same page ten times: 544 to 1 518 MiB), though the core keeps three
+    views alive at most. Servo's memory report showed what is allocated level (467 and 449 MiB) and
+    what glibc's allocator holds of the system growing. `sig` now calls `malloc_trim` a second after
+    an engine reports a view closed (`sighurt_runtime::memory`): the same ten visits end at 1 042
+    MiB, level from the fourth. `MALLOC_ARENA_MAX=2` did as well (1 069 MiB) at the price of Servo's
+    threads sharing two arenas; a Servo session history of 2 documents changed nothing. (9)
+    **WebKit's web processes outlived `sig`.** The ones WebKit keeps of pages a view left end "the
+    normal way" on WPE (`AuxiliaryProcess::didClose` stops their run loop): one of bbc.com lived 43
+    s after `sig` had exited, several more than 45 s with the GPU's memory full, their GPU contexts
+    with them. When the last WPE page closes, at shutdown too, the runtime now ends every web
+    process below it (`processes.rs`): after eight real sites in WPE WebKit on the release build, no
+    process of the run was left 5 s after `sig` had exited, and four WebKit processes at most ran at
+    once (`f1-wpe.log`, and again on the last release build, `f2-wpe.log`).
+    *The changes of 4 December* (another session's, uncommitted, 38 files; kept as commit 27c9118
+    and reviewed by Claude Opus 5.5 file by file against 1.2.0, with differential fuzzing of the two
+    hand-written parsers): kept, with four corrections. `download-hook.js` is 1.2.0's again (the
+    rewrite read live collections' lengths on every mutation batch, which in Servo walks the whole
+    document); the CPU renderer's rounded-rectangle bands are taken only for a rectangle inside the
+    surface (partly outside, their pixels differed by up to 62 levels); the session's fast float
+    parser declines `1.e5`, `-.5` and `01.5`, which TOML does not allow; the Wasm rasterizer's band
+    pool raises a band's panic in the caller again and survives a poisoned lock. Its fix of two
+    timer defects of 179's list is confirmed by a page (`timers-cancel.html`). What its rewrites of
+    hot paths bought, by the crates' own timing tests against 1.2.0 on the desktop (release, three
+    runs each, the two trees alternating, the desktop not quiet; `timing-ab.log`): a 1280 x 696
+    frame is encoded for kitty in 2.2 to 2.4 ms against 2.8 to 5.2 and as sixels in 0.81 to 0.86 ms
+    against 1.1 to 2.3, the sizes equal (and the sixel bytes: below); the home page's chrome frame
+    is rendered on the CPU in 0.27 ms in two runs and 0.39 in the third, against 0.36 in all three;
+    a session of 100 tabs is parsed in 66 to 82 µs against 326 to 605 and written in 27 to 29 µs
+    against 141 to 285. The benchmark of decision 94 (16 workloads, the release build of 1 December
+    against this one, the two interleaved on louise-pc) stopped at run 110 of 160 when the machine
+    went into use: with two to three rounds a side none of its 670 comparisons is more than noise.
+    Its medians, for what two rounds say: the memory `sig` keeps after ten tabs were opened on an
+    article and closed grew by 31 MiB against 51 (the trim of (8)); a Wasm page's present takes 17
+    to 49 % less; in the flood workload a key reaches the screen in 0.8 ms against 46 at the median,
+    with 424 wakeups a second against 308 at the same CPU (the rasterizer's band threads).
+    *The Ports failure on 1.2.0's last commit* (macOS,
+    `supervised_sig_guards_against_a_crash_loop`): the terminal frontend installed its signal
+    handlers after the probe, so a `sig` that crashed while it waited for the terminal's answer left
+    the alternate screen; they are installed first now. The test's helper also took a terminal that
+    was already gone for a failure of its own. A paste test's fake `wl-paste` had the race of 179
+    (3) in a second helper: three different tests failed that way on 5 December; none in 40 runs
+    since.
+    *Servo's adopted stylesheets are on.* `dom_adoptedstylesheet_enabled` was left off since Servo
+    0.5, where it panicked layout on microsoft.com, and 0.7 was never tried with it. Pages built of
+    web components style themselves with it: without it archive.org is blank under its header, and
+    github.com's home page script stops at its first line. The 40-site corpus of decision 94 in
+    Servo, 6 December: without it 40 OK; with it 39 OK and linkedin "partial" for one logged error
+    of a worker (it draws 46 % of its area against 18 %), archive.org drawn (57 % against 9 %), no
+    crash and no timeout in either, microsoft.com among them. It is on in the adapter's baseline; a
+    preference turns it off. The page that checks it (`adopted.html`) found a defect at once: Servo
+    0.7 inserted an adopted sheet before the document's last sheet, so a page's last `<style>` won
+    over what the page adopted (`adopted=lost:first:10px/77px`, WebKit `ok`); it is appended now, as
+    on upstream's main branch (servo-script), and the page passes in both engines.
+    *What the stylo fix cost, and its remedy.* Servo marks every node that has an animation set for
+    a restyle whenever the animation timeline advances; with finished animations kept, 400 elements
+    an animation had faded in beside one spinner made `sig` use 27.6 to 28.0 % of a core against 8.6
+    to 9.0 % with the same elements simply shown. The vendored servo-script now marks a set only
+    while one of its animations or transitions is pending or running, and once more in the update in
+    which one changes state (its event is still pending when the nodes are marked): 10.2 to 10.7 %,
+    the two release builds alternating, three runs each (`m12-anim-ab.log`). Upstream's main branch
+    still marks every set. `ends.html` in the `style` scenario holds what the last restyle is for.
+    *ChatGPT in a serif face.* (10) **Servo looked a font up by its very name only.** A Linux system
+    rarely has Arial or Helvetica; its fontconfig says what stands in for them, and Firefox,
+    Chromium and WebKit take that. Servo 0.7 went on to the next family, which is harmless while a
+    generic family follows; chatgpt.com's root font list has none (`"system-ui"` and `"sans-serif"`
+    are in quotes there, so they are names), and its headings, buttons and input were set in Servo's
+    last-resort DejaVu Serif, in 1.2.0 too. servo-fonts is the fifth vendored crate: a `font-family`
+    name that is not installed is looked up as the first installed family fontconfig substitutes for
+    it ahead of its defaults (Firefox's method; on the user's machines Arial is Liberation Sans,
+    Helvetica TeX Gyre Heros, "system-ui" Noto Sans CJK KR, what WebKit shows there); a `local()`
+    source stays exact. On chatgpt.com the build without it shows the serif face and the build with
+    it the face and layout of WPE WebKit (screenshots of both, louise-pc); `fonts.html` in the
+    `style` scenario holds it.
+    *A key that did nothing after a field.* (11) **Servo's adapter passed on a text field of the
+    page that was left.** The whole verification of 6 December failed three checks of `engines.sh`'s
+    `hints` scenario, in Servo only: after a field had been focused by its label and typed into and
+    the page opened again from the address line, `f` showed no labels (5 of 13 runs). The keys
+    arrived (the compositor's protocol log, the counters); a build with three log lines showed that
+    no hint request reached the adapter for the new document. Servo reports a focused field from the
+    document's script thread and a commit from the constellation: the old page's field, focused
+    again as the address line gave the keyboard back, was reported after the new page's commit,
+    Servo never withdraws it, and the core took the new page for one with a field focused, where `f`
+    is no command. The adapter now drops a field whose pipeline is that of the document just left,
+    for two seconds after the commit (a bound, because the navigator may take a history change for a
+    new document while the page stays). The scenario, which now tries the sequence four times in
+    each engine, passed eight times of eight (117 checks; two runs on louise-pc, six on the
+    desktop), and the adapter's log shows the late report dropped 12 times in those 32 tries. The
+    adapter's code is 1.2.0's; whether 1.2.0 showed it as often was not measured (no build of it was
+    left).
+    *The terminal in Rio.* The same verification failed one check of `real-terminals.sh`
+    (`rio-tmux-sixel still`: one screenshot of 791 without the page, as the find field closed and a
+    new sixel frame came). Held against 1.2.0 on the desktop on 7 December, a terminal `sig` with
+    the demo engine built from each tree, the checks eight times each, the two alternating:
+    screenshots without the page in 1 run of 8 with 1.2.0 (4 of them) and in 4 of 8 with this tree
+    (2, 4, 8, and 121 in a run in which Rio died); Rio itself died in 1 and in 3 runs
+    (`ERROR_DEVICE_LOST` in its Vulkan renderer), and "F2 did not switch to tab 2" (179's) came once
+    with each. The kernel logged NVIDIA Xid 13 graphics exceptions (MMU faults) for the test's Rio
+    in every one of those runs, with either build, none for the user's own Rio windows and none in
+    the week before. The sixel encoder's bytes are 1.2.0's (600 generated frames, 27 MiB of output,
+    one hash from both trees; the test was not kept), and the terminal frontend's only other change
+    is the order of two calls at its start. So it is Rio 0.5.28's renderer on this GPU under the
+    test's sixel load and not this release; whether this tree provokes it more often (4 runs of 8
+    against 1) is not settled by sixteen runs.
+    *Evidence.* On louise-pc (RTX 4060), 6 December, the tree before (11): clippy of the Servo and
+    WPE adapters, of `sig` and the experiments, and of `sig` with every feature; the adapters' 118
+    unit tests; 318 tests of `sig`, the runtime and the window with every feature; `headless.sh`,
+    498 checks; the WPE and the Servo adapter's compositor tests; `ui-headless`, 35; `faults.sh`,
+    109; the Wayland host's 21 tests and the Wasm adapter's; a 31-minute soak, 589 checks;
+    `engines.sh`, 734 of 737 (the three of (11)); `real-terminals.sh`, 20 of 21 (above); eight real
+    sites in each engine on the release build, all loaded. On the desktop (RTX 3070), 7 December,
+    the tree as released: `engines.sh`, 761 of 761; the Servo adapter's lints and its 82 unit tests;
+    `real-terminals.sh`, 20 of 22 (Rio died in the redraw storm, and F2 did not switch). Without
+    Servo, on the desktop, before (11), which touches none of it: fmt, clippy of the workspace and
+    of the set, 1 982, 225 and 99 tests, both cross checks.
+    *Known and open.* In Servo 0.7: no CSS masks (icons drawn as solid squares on Wikipedia and
+    crates.io); WebGL2 without `texSubImage3D` (openfront.io draws no territories there: play it in
+    WPE WebKit, `[routing.wpe] hosts = ["openfront.io", "frontwars.io"]`); openfront.io's SOLO
+    dialog does not scroll; ChatGPT's switches show no track; github.com's home page keeps its first
+    screen blank; stardance.hackclub.com's bar of hours is laid out wrongly. stardance.hackclub.com
+    once did not load in Servo on the release build (no commit in 30 s, nothing logged) and loaded
+    in the next pass: not explained. Rio 0.5.28 (above). The benchmark has two to three rounds a
+    side where four were meant. louise-pc's owner uses it too: `tools/heavy` now takes Roblox for a
+    game there. Work: Claude Fable 5.2 (the lead: every diagnosis and fix but the four below, the
+    tests, the graphics and performance runs), Claude Opus 5.5 (the review of the changes of 4
+    December), Claude Sonnet 5.5 (its four corrections).
