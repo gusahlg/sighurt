@@ -107,7 +107,10 @@
 #           overlay with labels over the page (pixels), a follows the first link; F and s open
 #           the second in a new tab; y l and d copy the third's address and follow nothing; f
 #           and the field's label focus the field, and typing reaches it; Escape ends hint mode;
-#           the link in a same-origin frame is labelled and followed in the frame; on a page
+#           the link in a same-origin frame is labelled and followed in the frame; three more
+#           times the field is focused and typed into and the page opened again from the
+#           address line, and f still starts hint mode (Servo may report the old page's field
+#           after the new page's commit, in about two tries of five; then f was no command); on a page
 #           its script scrolled, the first label is the visible link's; 2 000 links are labelled
 #           with a notice that the answer was cut; y i (page.hint image) on /pic/start.html: a PNG
 #           the server gives only with the page's cookie lands on the clipboard byte for byte, and
@@ -2072,7 +2075,7 @@ CONF
   }
   # hints_in ENGINE URL-BASE: the checks in a sig whose tab 1 opens URL-BASE/hints.html in ENGINE.
   hints_in() {
-    local engine=$1 b=$2 n
+    local engine=$1 b=$2 n round
     step "$engine: hints.html"
     start_sig "$b/hints.html"
     check "$engine: the page opens in its engine" "$(sess 30 "url(1)=='$b/hints.html' and seg(1)['engine']=='$engine', (seg(1)['engine'], url(1))")"
@@ -2142,6 +2145,26 @@ CONF
     check "$engine: g follows the link inside the frame" "$(got /hinted/framed)"
     check "$engine: which navigates the frame, not the tab" "$(sess 5 "url(1)=='$b/hints.html', url(1)")"
     check "$engine: Escape followed nothing" "$(answer "$([[ $(served /hinted/followed) == 1 ]]; echo $?)" "$(served /hinted/followed) request(s) of the first link")"
+
+    step "$engine: a field focused in the page that is left, three more times"
+    for round in 1 2 3; do
+      open "$b/hints.html"
+      check "$engine: round $round: hints.html" "$(sess 30 "url(1)=='$b/hints.html', url(1)")"
+      sleep 1
+      key f
+      check "$engine: round $round: f shows the hint overlay" "$(dg 10 "$hints_up, [x['role'] for x in t]")"
+      key f
+      check "$engine: round $round: the field's label ends hint mode" "$(dg 5 "not ($hints_up), [x['role'] for x in t]")"
+      key abc
+      sleep 0.3
+    done
+    open "$b/hints.html"
+    check "$engine: hints.html after the last field" "$(sess 30 "url(1)=='$b/hints.html', url(1)")"
+    sleep 1
+    key f
+    check "$engine: f shows the hint overlay after the last field" "$(dg 10 "$hints_up, [x['role'] for x in t]")"
+    key -k Escape
+    check "$engine: Escape ends it" "$(dg 5 "not ($hints_up), [x['role'] for x in t]")"
 
     step "$engine: a page scrolled by its script"
     open "$b/hints-scrolled.html"

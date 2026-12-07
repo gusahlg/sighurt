@@ -150,7 +150,7 @@ use crate::presentation::{physical, Egl, GlInfo, OffscreenAdapter, PageSurface, 
 use crate::prewarm::Started;
 use crate::semantic::{self, Tag};
 use crate::target::ServoTarget;
-use crate::view::{Load, Paste, Pending, View, PASTE_TEXT_WAIT};
+use crate::view::{Load, Paste, Pending, View, LEFT_FIELD, PASTE_TEXT_WAIT};
 
 /// Events handed over per pump; the rest wait for the next.
 const MAX_EVENTS_PER_PUMP: usize = 256;
@@ -974,6 +974,12 @@ impl<T: ServoTarget> ServoRuntime<T> {
                                 },
                             );
                         }
+                        // A field of the old document that Servo reports from here on is
+                        // not this one's (`View::ime_left`).
+                        view.ime_left = view
+                            .ime_last
+                            .take()
+                            .map(|control| (control, Instant::now()));
                         if loaded {
                             // The load Servo had in flight brought this document (a traversal
                             // doesn't end one): the navigation waiting for it goes now.
@@ -1141,7 +1147,18 @@ impl<T: ServoTarget> ServoRuntime<T> {
                 );
             }
             Note::Control(EmbedderControl::InputMethod(control)) => {
-                view.ime = Some(control.id());
+                let control_id = control.id();
+                // A field of the document the view has left, reported after the commit: the
+                // browser would take the new document for one with a text field focused,
+                // for as long as it is shown (keys bound outside fields did nothing).
+                if view.ime_left.is_some_and(|(left, since)| {
+                    left.pipeline_id == control_id.pipeline_id && since.elapsed() < LEFT_FIELD
+                }) {
+                    log::debug!("servo: a text field of the document that was left: not reported");
+                    return;
+                }
+                view.ime = Some(control_id);
+                view.ime_last = Some(control_id);
                 let state = text_input_state(
                     control.input_method_type(),
                     &control.text(),

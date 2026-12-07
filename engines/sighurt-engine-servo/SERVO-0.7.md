@@ -227,6 +227,15 @@ can show is marked as not measured.
     a Linux system has stand-ins for Arial and Helvetica and not the fonts, and the page's
     font list ends in no generic family. Sighurt's servo-fonts asks fontconfig for the
     stand-in, as other browsers do (`third_party/servo-fonts/SIGHURT-PATCH.md`).
+  - A text field of the page that was left could follow into the next. Servo reports a
+    focused field as an input-method control from the document's script thread and a new
+    document's commit from the constellation, and the two are not ordered: the field of the
+    old page, focused again as the address line gives the keyboard back, was at times
+    reported after the new page had committed, and Servo never withdraws it. The browser
+    then took the new page for one with a field focused, and a key bound outside fields
+    (`f` for the link hints) did nothing there: 5 of 13 runs of the `hints` scenario. The
+    adapter drops a control whose pipeline is that of the document just left, for two
+    seconds after the commit (`View::ime_left`, `LEFT_FIELD`).
   - github.com's home page keeps its first screen blank with adopted style sheets too (its
     script error is gone; fills that are `var()` in its SVG fall back to black). A
     repository's page renders well.

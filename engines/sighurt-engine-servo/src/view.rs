@@ -142,6 +142,12 @@ impl Paste {
 /// held for long.
 pub(crate) const LOAD_WAIT: Duration = Duration::from_secs(5);
 
+/// How long after a new document's commit a text field of the document before it, reported
+/// by Servo only now, is dropped (`View::ime_left`). The two reports are sent within moments
+/// of each other. The bound is for a history change that `navigation` takes for a new document
+/// although the page stayed (its limits): a field focused in that page later is the page's.
+pub(crate) const LEFT_FIELD: Duration = Duration::from_secs(2);
+
 /// A top-level load Servo may still be carrying out, which it would drop a new load for.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Load {
@@ -198,6 +204,16 @@ pub(crate) struct View<T: ServoTarget> {
     pub scroll: SmoothScroll,
     /// Servo's input-method request for the focused field, while there is one.
     pub ime: Option<EmbedderControlId>,
+    /// The last such request of the current document, withdrawn or not: its id names the
+    /// document (the pipeline) the field is in.
+    pub ime_last: Option<EmbedderControlId>,
+    /// The same for the document the view left last, and when it left it. Servo may report
+    /// a field of that document after the new one's commit: the report is the old document's
+    /// script's, the commit the constellation's, and the two are not ordered (the page
+    /// regains its focus when the address line gives the keyboard back, as the load it
+    /// started commits). Servo never withdraws such a report, so for [`LEFT_FIELD`] it is
+    /// not passed on.
+    pub ime_left: Option<(EmbedderControlId, Instant)>,
     pub requests: Vec<(RequestId, Pending)>,
     /// The user's paste, while it is under way.
     pub paste: Option<Paste>,
@@ -259,6 +275,8 @@ impl<T: ServoTarget> View<T> {
             composition: Composition::default(),
             scroll: SmoothScroll::new(smooth_scroll),
             ime: None,
+            ime_last: None,
+            ime_left: None,
             requests: Vec::new(),
             paste: None,
             downloads: Default::default(),
